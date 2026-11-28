@@ -56,6 +56,11 @@ futures-util = { version = "0.3", default-features = false }
 # tree as a dev-dependency.
 tempfile = "3"
 
+# The Claude Code provider: geteuid for the ownership check on the `claude`
+# binary, and kill(2) on its process group for Cancel. Already in the tree.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # MemoryStore: the MCP and assistant tests must never touch the real keychain.
 tuplenest-credential-store = { path = "../../../crates/credential-store", features = ["test-support"] }

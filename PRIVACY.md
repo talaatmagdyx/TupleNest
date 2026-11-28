@@ -32,7 +32,8 @@ Windows, `~/.local/share/app.tuplenest.desktop` on Linux.
 | What | Where | Notes |
 |---|---|---|
 | **Anthropic API key** (if you add one) | OS keychain | Stored the same way as database passwords: the value in the keychain, an opaque `tn-secret-*` reference in the SQLite settings. The window never receives the key or the reference back. Removing the provider in Settings › Assistant deletes the keychain entry. |
-| **Assistant settings** | `<data>` SQLite | Whether Ollama is on, its URL, whether a non-local Ollama is allowed, whether Ollama cloud models are allowed, the default model. **Assistant conversations are not stored** — they live in the panel until you clear it or close the app. |
+| **Assistant settings** | `<data>` SQLite | Whether Ollama is on, its URL, whether a non-local Ollama is allowed, whether Ollama cloud models are allowed, whether Claude via your Claude Code is on and the path to `claude` if you set one, the default model. **Assistant conversations are not stored** — they live in the panel until you clear it or close the app. |
+| **Claude Code run folder** (only if you turn it on) | `<cache>/claude-code/` | A private (0700) folder holding an always-empty working directory and a one-line settings file that turns hooks off. No prompt, answer or credential is ever written there; TupleNest empties it before each run. `<cache>` is the OS cache directory for the app. |
 | **Passwords and SSH key passphrases** | OS keychain | Keychain / Credential Manager / Secret Service. Never in the files below — the SQLite table has no password or passphrase column, only opaque references. |
 | **Connection profiles** | `<data>` SQLite | Host, port, database, username, TLS mode, SSH settings (including the key file's path, not the key). Not the password or the key's passphrase. |
 | **Query history** | `<data>` SQLite | Newest 1,000. **On prod-tagged connections the SQL text is not recorded** — only timing, row counts, and status. On other environments the SQL is stored with a best-effort scrub of secret literals (`PASSWORD '…'`, `IDENTIFIED BY '…'`, `key=…`, connection-string URLs → `[REDACTED]`). Add a `-- tuplenest:no-history` comment to a statement to skip its history row entirely. When a query fails, only a reduced error is stored (title, SQLSTATE, category); the server's DETAIL/HINT — which can quote row values like `Key (email)=(…)` — is shown on screen but **not** written to disk. |
@@ -99,10 +100,12 @@ TupleNest makes exactly these connections:
    from this app. If the check fails, nothing happens and you are not nagged.
 3. **The assistant's model, only when you ask it something** (or press Test
    in Settings › Assistant). Either `api.anthropic.com`, over HTTPS with your
-   own key, or the Ollama server whose URL you set — `http://localhost:11434`
-   by default. A local Ollama model never leaves this computer; an Ollama
-   *cloud* model does (it runs on `ollama.com`), and is only used once you
-   opt in. See below.
+   own key; or the Ollama server whose URL you set — `http://localhost:11434`
+   by default; or your own Claude Code, which TupleNest starts as a program on
+   this computer and which then talks to Anthropic (or the provider you set
+   it up with) itself. A local Ollama model never leaves this computer; an
+   Ollama *cloud* model does (it runs on `ollama.com`), and is only used once
+   you opt in. See below.
 4. **Nothing else.** Following a link in the About box hands the URL to your
    browser and is the only other outbound traffic, and only if you click it.
    Backup and restore run your own `pg_dump` and `pg_restore` against the
@@ -152,6 +155,7 @@ Use a local model for work where that matters.
 |---|---|---|
 | Claude (Anthropic API) | `https://api.anthropic.com/v1/messages`, with your key in the `x-api-key` header | You send a message, press Explain or Fix; Test sends a one-word request with no data of yours |
 | Ollama | The URL you set: `http://localhost:11434` unless you change it; for a cloud model, Ollama passes the request on to `ollama.com` (only with **Allow Ollama cloud models** on) | You send a message, press Explain or Fix; Test lists the models (`/api/tags`) |
+| Claude via your Claude Code (off by default) | Your installed `claude` program, given the request on its standard input. It sends it to Anthropic — or Amazon Bedrock, Google Cloud or Microsoft Foundry, if that is how you set Claude Code up — under your own sign-in, account and plan | You send a message, press Explain or Fix; Test sends a one-word question with no data of yours. Opening Settings only runs `claude --version` |
 
 The Ollama URL must be on this computer (`localhost`, `127.0.0.0/8` or `::1`)
 unless you turn on **Allow a server on another computer**; with it on, your
@@ -171,6 +175,31 @@ off at any time. What ollama.com does with a request is governed by Ollama's
 terms, not by this project.
 Anthropic's handling of what you send is governed by your agreement with
 Anthropic, not by this project.
+
+**Claude via your Claude Code.** Turned on in Settings › Assistant, the
+assistant runs the official Claude Code command-line tool that you installed
+and signed in to yourself, as a local program, once per question. It gets
+exactly the content listed above, built by the same code as for the other
+providers — never rows. TupleNest does not sign in, does not read, copy,
+store or pass on Claude Code's credentials, and adds none: Claude Code uses
+its own existing sign-in. So:
+
+- the request goes to Anthropic (or your Bedrock, Google Cloud or Foundry
+  setup) through **your** Claude Code, under **your** account and plan, and
+  counts against that plan's usage;
+- your Claude Code data, retention and telemetry settings apply to it, not
+  this project's — Claude Code may also send its own telemetry and error
+  reports as you have it configured;
+- Claude Code tells the model its working directory and the operating
+  system. The directory is TupleNest's empty `<cache>/claude-code/cwd`, whose
+  path contains your OS user name on most systems;
+- each question is a new session that Claude Code does not save
+  (`--no-session-persistence`) and is never resumed. Claude Code saves no
+  transcript and TupleNest writes none of it to disk; the panel holds the
+  conversation in memory until you clear it.
+
+What is turned off for these runs, and what cannot be, is listed in
+[docs/security](docs/security/README.md#claude-via-your-claude-code).
 
 Nothing the assistant suggests runs by itself. A suggestion goes into the
 editor only when you press Insert into editor or Apply the fix, and runs only

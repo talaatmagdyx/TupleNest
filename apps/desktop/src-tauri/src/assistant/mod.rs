@@ -1,4 +1,5 @@
-//! The in-app assistant: Anthropic (the user's own key) or a local Ollama.
+//! The in-app assistant: Anthropic (the user's own key), a local Ollama, or
+//! Claude through the user's own installed and signed-in Claude Code.
 //!
 //! Every request leaves from here, never from the WebView. The WebView sends
 //! what the user typed and the editor text; this module adds the schema
@@ -16,6 +17,7 @@ use tauri::{Emitter, Manager};
 use tokio::sync::Notify;
 
 pub mod anthropic;
+pub mod claude_code;
 pub mod config;
 pub mod context;
 pub mod http;
@@ -163,6 +165,38 @@ pub async fn assistant_ollama_test(
     http::ollama_tags(&http::client()?, &base).await
 }
 
+/// Where Claude Code's working directory and settings file live: a folder
+/// of TupleNest's own (see `claude_code::prepare`).
+fn claude_code_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_cache_dir()
+        .map(|d| d.join("claude-code"))
+        .map_err(|e| format!("No cache folder for Claude Code to run in: {e}"))
+}
+
+/// Settings › Assistant: which `claude` would run, and its version. Runs
+/// only `claude --version`; nothing is sent anywhere.
+#[tauri::command]
+pub async fn assistant_claude_code_status(
+    app: tauri::State<'_, crate::AppState>,
+) -> Result<claude_code::Status, String> {
+    let c = config::load(&app.store)?;
+    Ok(claude_code::status(c.claude_code_path.as_deref()).await)
+}
+
+/// Settings › Assistant › Test: one tiny run through the user's Claude Code,
+/// with none of their data in it. Says "signed in and working", or what
+/// Claude Code said (for example, to run `/login`).
+#[tauri::command]
+pub async fn assistant_claude_code_test(app: tauri::AppHandle) -> Result<String, String> {
+    let c = {
+        let state = app.state::<crate::AppState>();
+        config::load(&state.store)?
+    };
+    let base = claude_code_dir(&app)?;
+    claude_code::test(&base, c.claude_code_path.as_deref()).await
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
@@ -185,6 +219,8 @@ pub struct ModelsOut {
     /// Set when Ollama is turned on but could not be listed.
     pub ollama_error: Option<String>,
     pub ollama_allow_cloud: bool,
+    /// Set when Claude Code is turned on but no usable `claude` was found.
+    pub claude_code_error: Option<String>,
 }
 
 fn anthropic_options() -> Vec<ModelOption> {
@@ -194,6 +230,19 @@ fn anthropic_options() -> Vec<ModelOption> {
             provider: Provider::Anthropic,
             model: id.to_string(),
             label: format!("{label} · your key"),
+            cloud: false,
+            available: true,
+        })
+        .collect()
+}
+
+fn claude_code_options() -> Vec<ModelOption> {
+    claude_code::MODELS
+        .iter()
+        .map(|(id, label)| ModelOption {
+            provider: Provider::ClaudeCode,
+            model: id.to_string(),
+            label: format!("{label} · via your Claude Code"),
             cloud: false,
             available: true,
         })
@@ -253,6 +302,14 @@ pub async fn assistant_models(app: tauri::State<'_, crate::AppState>) -> Result<
             Err(e) => ollama_error = Some(e),
         }
     }
+    let mut claude_code_error = None;
+    if c.claude_code_enabled {
+        // A file check only; nothing runs until a question is asked.
+        match claude_code::locate(c.claude_code_path.as_deref()) {
+            Ok(_) => options.extend(claude_code_options()),
+            Err(e) => claude_code_error = Some(e),
+        }
+    }
     let (default_provider, default_model) =
         safe_default(&options, c.default_provider, c.default_model);
     Ok(ModelsOut {
@@ -261,6 +318,7 @@ pub async fn assistant_models(app: tauri::State<'_, crate::AppState>) -> Result<
         default_model,
         ollama_error,
         ollama_allow_cloud: c.ollama_allow_cloud,
+        claude_code_error,
     })
 }
 
@@ -298,6 +356,17 @@ pub async fn assistant_ask(
         Provider::Ollama if !ollama::is_valid_model(&model) => {
             return Err("That is not an Ollama model name.".into())
         }
+        Provider::ClaudeCode if !c.claude_code_enabled => {
+            return Err(
+                "Claude via your Claude Code is turned off. Turn it on in Settings › Assistant."
+                    .into(),
+            )
+        }
+        Provider::ClaudeCode if !claude_code::is_known_model(&model) => {
+            return Err(format!(
+                "{model} is not one of the offered Claude Code models."
+            ))
+        }
         Provider::Ollama => {
             // A cloud model sends the prompt to ollama.com: refused, before
             // the schema is even read, unless the user opted in.
@@ -323,9 +392,9 @@ pub async fn assistant_ask(
         let _ = app.emit(CHUNK_EVENT, Chunk { id: &id, text });
     };
     let result = async {
-        let client = http::client()?;
         match provider {
             Provider::Anthropic => {
+                let client = http::client()?;
                 let handle = app.clone();
                 let key = blocking(move || {
                     let s = handle.state::<crate::AppState>();
@@ -344,8 +413,22 @@ pub async fn assistant_ask(
                 .await
             }
             Provider::Ollama => {
+                let client = http::client()?;
                 let base = ollama::validate_url(&c.ollama_url, c.ollama_allow_remote)?;
                 http::ollama_ask(&client, &base, &model, &prompt, &cancel, emit).await
+            }
+            Provider::ClaudeCode => {
+                // The same prompt as the other providers, from build_prompt.
+                let base = claude_code_dir(&app)?;
+                claude_code::ask(
+                    &base,
+                    c.claude_code_path.as_deref(),
+                    &model,
+                    &prompt,
+                    &cancel,
+                    emit,
+                )
+                .await
             }
         }
     }
@@ -393,6 +476,21 @@ mod tests {
         s.finish("r1");
         assert!(!s.cancel("r1"));
         assert!(s.start("r1").is_ok());
+    }
+
+    #[test]
+    fn claude_code_options_say_where_they_run() {
+        let o = claude_code_options();
+        assert_eq!(o.len(), claude_code::MODELS.len());
+        assert_eq!(o[0].model, claude_code::DEFAULT_MODEL);
+        assert!(o
+            .iter()
+            .all(|m| m.provider == Provider::ClaudeCode && !m.cloud));
+        assert!(o
+            .iter()
+            .all(|m| m.label.ends_with("· via your Claude Code")));
+        let json = serde_json::to_string(&o[0]).unwrap();
+        assert!(json.contains("\"provider\":\"claudecode\""), "{json}");
     }
 
     #[test]

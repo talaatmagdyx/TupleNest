@@ -117,6 +117,25 @@ describe("AssistantPanel — asking", () => {
     expect(screen.getByRole("note")).toHaveTextContent("runs on ollama.com");
   });
 
+  it("groups Claude Code models apart and asks through them", async () => {
+    const cc = { provider: "claudecode", model: "default", label: "Your Claude Code default · via your Claude Code" };
+    be.on("assistant_models", () => ({ ...CONFIGURED, options: [...CONFIGURED.options, cc] }));
+    answerWith("SELECT 1;");
+    const user = userEvent.setup();
+    render(<AssistantPanel {...props()} />);
+    const select = (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+    expect(select.querySelector('optgroup[label="Claude · via your Claude Code"]')).not.toBeNull();
+    await user.selectOptions(select, "claudecode:default");
+    await user.type(screen.getByRole("textbox", { name: "Ask the assistant" }), "one{Enter}");
+    await waitFor(() => expect(be.sent("assistant_ask")[0]).toMatchObject({ provider: "claudecode", model: "default" }));
+  });
+
+  it("says when Claude Code is on but cannot be found", async () => {
+    be.on("assistant_models", () => ({ ...CONFIGURED, options: [], claudeCodeError: "Claude Code was not found on this computer." }));
+    render(<AssistantPanel {...props()} />);
+    expect(await screen.findByText("Claude Code was not found on this computer.")).toBeInTheDocument();
+  });
+
   it("falls back to the first model when the default is gone", async () => {
     be.on("assistant_models", () => ({ ...CONFIGURED, defaultProvider: null, defaultModel: null }));
     render(<AssistantPanel {...props()} />);

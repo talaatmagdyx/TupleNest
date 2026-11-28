@@ -95,10 +95,22 @@ tables, have it **explain** a query, **write SQL** from a plain request, or
   - Ollama *cloud* models run on ollama.com. They are labelled as leaving this
     computer, are never the default, and are refused until you turn on
     *Allow Ollama cloud models*.
+- **Claude via your Claude Code.** Off by default. If you already have
+  [Claude Code](https://code.claude.com/docs/en/setup) installed and signed in,
+  turn this on and the assistant runs Claude Code on this computer to answer,
+  using your existing sign-in. No API key is needed and TupleNest never signs
+  in for you: if Claude Code is not signed in, run `claude` in a terminal and
+  use `/login`, then press *Test*. Settings shows which `claude` it found and
+  its version; set the full path if yours is somewhere unusual. Usage counts
+  against your own Claude plan. Each question is a new, unsaved session with
+  no tools, so it can only answer, never act. Your Claude Code settings file is
+  not loaded, so a sign-in set up there (an `apiKeyHelper`, or Bedrock or
+  Vertex in its `env` block) does not apply; `/login`, or the same values as
+  environment variables, does.
 
 What is sent and never sent is listed in
 [PRIVACY.md](../../PRIVACY.md#the-assistant). Requests are made by the Rust
-core, so the window never holds your key. A suggestion reaches the editor only
+core, so the window never holds your key or talks to Claude Code itself. A suggestion reaches the editor only
 when you press *Insert into editor* or *Apply the fix*. It runs only when you
 press Run, through the same checks as anything you type.
 

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ANTHROPIC_MODELS,
+  CLAUDE_CODE_MODELS,
+  claudeCodeStatus,
   errorText,
   getSettings,
   ollamaLabel,
@@ -8,8 +10,10 @@ import {
   saveKey,
   setSettings,
   testAnthropic,
+  testClaudeCode,
   testOllama,
   type AssistantSettings as Settings,
+  type ClaudeCodeStatus,
   type OllamaModel,
   type Provider,
 } from "../assistant/api";
@@ -42,6 +46,10 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
   const [ollamaBusy, setOllamaBusy] = useState(false);
   const [ollamaModels, setOllamaModels] = useState<OllamaModel[]>([]);
   const [saveNote, setSaveNote] = useState<Note>(null);
+  const [ccPath, setCcPath] = useState("");
+  const [ccStatus, setCcStatus] = useState<ClaudeCodeStatus | null>(null);
+  const [ccNote, setCcNote] = useState<Note>(null);
+  const [ccBusy, setCcBusy] = useState(false);
   const ref = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -49,6 +57,7 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
       .then((v) => {
         setS(v);
         setUrl(v.ollamaUrl);
+        setCcPath(v.claudeCodePath ?? "");
       })
       .catch((e) => setLoadError(errorText(e)));
   }, []);
@@ -73,6 +82,21 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
       live = false;
     };
   }, [enabled, savedUrl, allowRemote]);
+
+  // With Claude Code on, say which `claude` would run and its version. Only
+  // `claude --version` runs; nothing is sent anywhere.
+  const ccEnabled = s?.claudeCodeEnabled ?? false;
+  const ccSaved = s?.claudeCodePath ?? null;
+  useEffect(() => {
+    if (!ccEnabled) return;
+    let live = true;
+    claudeCodeStatus()
+      .then((st) => live && setCcStatus(st))
+      .catch((e) => live && setCcStatus({ path: null, version: null, error: errorText(e) }));
+    return () => {
+      live = false;
+    };
+  }, [ccEnabled, ccSaved]);
 
   useEffect(() => {
     if (p.focus && ref.current && typeof ref.current.scrollIntoView === "function") {
@@ -105,11 +129,14 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
         ollamaUrl: next.ollamaUrl,
         ollamaAllowRemote: next.ollamaAllowRemote,
         ollamaAllowCloud: next.ollamaAllowCloud ?? false,
+        claudeCodeEnabled: next.claudeCodeEnabled ?? false,
+        claudeCodePath: next.claudeCodePath ?? null,
         defaultProvider: next.defaultProvider,
         defaultModel: next.defaultModel,
       });
       setS(out);
       setUrl(out.ollamaUrl);
+      setCcPath(out.claudeCodePath ?? "");
       setSaveNote(okText ? { ok: true, text: okText } : null);
       p.onChanged?.();
       return true;
@@ -174,11 +201,28 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
     }
   };
 
+  const doTestClaudeCode = async () => {
+    setCcBusy(true);
+    setCcNote(null);
+    try {
+      setCcNote({ ok: true, text: await testClaudeCode() });
+    } catch (e) {
+      setCcNote({ ok: false, text: errorText(e) });
+    } finally {
+      setCcBusy(false);
+    }
+  };
+
   // The default-model picker: what is configured, plus the current default
   // even when Ollama has not been listed in this dialog.
   const defaults: { provider: Provider; model: string; label: string }[] = [];
   if (s.anthropicConfigured) {
     for (const m of ANTHROPIC_MODELS) defaults.push({ provider: "anthropic", model: m.model, label: `${m.label} · your key` });
+  }
+  if (s.claudeCodeEnabled) {
+    for (const m of CLAUDE_CODE_MODELS) {
+      defaults.push({ provider: "claudecode", model: m.model, label: `${m.label} · via your Claude Code` });
+    }
   }
   if (s.ollamaEnabled) {
     // Cloud models are never offered as the default: they send the prompt
@@ -193,8 +237,9 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
     <section className="as-section" aria-labelledby="as-title" ref={ref}>
       <h3 id="as-title" className="as-title">Assistant</h3>
       <p className="as-muted">
-        Use your own Anthropic key, a model on this computer, or both. Keys are kept in the OS keychain. The
-        assistant is sent your question, the query and the names of tables and columns — never row data.
+        Use your own Anthropic key, a model on this computer, the Claude Code you already use, or any of them.
+        Keys are kept in the OS keychain. The assistant is sent your question, the query and the names of tables and
+        columns — never row data.
       </p>
 
       <div className="as-card">
@@ -233,6 +278,71 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
           </div>
         )}
         <div className="as-hint">Test sends one tiny request to api.anthropic.com. It does not include any of your data.</div>
+      </div>
+
+      <div className="as-card">
+        <div className="as-card-head">
+          <span className="as-card-title">Claude via your Claude Code</span>
+          <button
+            className={`toggle ${s.claudeCodeEnabled ? "on" : ""}`}
+            role="switch"
+            aria-checked={s.claudeCodeEnabled}
+            aria-label="Use Claude via your Claude Code"
+            onClick={() => void persist({ claudeCodeEnabled: !s.claudeCodeEnabled })}
+          >
+            <span className="knob" aria-hidden />
+          </button>
+        </div>
+        <div className="as-hint">
+          Runs Claude Code, the official command-line tool from Anthropic, already installed and signed in on this
+          computer. TupleNest does not sign in for you and never reads its credentials; if it is not signed in, run{" "}
+          <code>claude</code> in a terminal and use <code>/login</code>. Your question, the query and table names go to
+          Anthropic through it, under your own account and plan, and count against that plan. Each question is a new
+          session with no tools, which is not saved.
+        </div>
+        {s.claudeCodeEnabled && (
+          <>
+            <div className="as-row">
+              <input
+                className="as-input mono"
+                aria-label="Path to claude"
+                placeholder="Found automatically. Or the full path to claude"
+                value={ccPath}
+                spellCheck={false}
+                onChange={(e) => setCcPath(e.target.value)}
+              />
+              <button
+                className="btn xs"
+                disabled={ccPath.trim() === (s.claudeCodePath ?? "")}
+                onClick={() => void persist({ claudeCodePath: ccPath.trim() || null }, "Saved.")}
+              >
+                Save path
+              </button>
+              <button className="btn xs" aria-label="Test Claude Code" disabled={ccBusy} onClick={doTestClaudeCode}>
+                Test
+              </button>
+            </div>
+            {ccStatus && (
+              <div className={ccStatus.error ? "as-err" : "as-muted"} aria-label="Claude Code found">
+                {ccStatus.path ? (
+                  <>
+                    <span className="mono">{ccStatus.path}</span>
+                    {ccStatus.version ? ` · ${ccStatus.version}` : ""}
+                    {ccStatus.error ? ` · ${ccStatus.error}` : ""}
+                  </>
+                ) : (
+                  ccStatus.error
+                )}
+              </div>
+            )}
+            {ccNote && (
+              <div role="status" className={ccNote.ok ? "as-ok" : "as-err"}>
+                {ccNote.text}
+              </div>
+            )}
+            <div className="as-hint">Test asks Claude Code one tiny question with none of your data in it.</div>
+          </>
+        )}
       </div>
 
       <div className="as-card">

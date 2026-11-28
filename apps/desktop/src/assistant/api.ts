@@ -6,7 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
  * and the editor's text, and never sees the API key or its keychain ref.
  */
 
-export type Provider = "anthropic" | "ollama";
+/** `claudecode`: the user's own installed and signed-in Claude Code CLI. */
+export type Provider = "anthropic" | "ollama" | "claudecode";
 export type Action = "chat" | "explain" | "fix" | "write";
 export type Role = "user" | "assistant";
 
@@ -24,6 +25,10 @@ export type AssistantSettings = {
   ollamaAllowRemote: boolean;
   /** Opt-in to Ollama's cloud models, which run on ollama.com. Enforced in Rust. */
   ollamaAllowCloud: boolean;
+  /** Claude via the user's own Claude Code. Off by default. */
+  claudeCodeEnabled: boolean;
+  /** An explicit path to `claude`; null means search PATH and the usual places. */
+  claudeCodePath: string | null;
   defaultProvider: Provider | null;
   defaultModel: string | null;
 };
@@ -41,7 +46,12 @@ export type ModelsOut = {
   defaultModel: string | null;
   ollamaError: string | null;
   ollamaAllowCloud?: boolean;
+  /** Set when Claude Code is turned on but no usable `claude` was found. */
+  claudeCodeError?: string | null;
 };
+
+/** Which `claude` would run, and its `--version`, or why none can. */
+export type ClaudeCodeStatus = { path: string | null; version: string | null; error: string | null };
 
 /** One model from Ollama's `/api/tags`, as the Rust side parsed it. */
 export type OllamaModel = { name: string; cloud: boolean; remoteHost: string | null };
@@ -71,6 +81,14 @@ export const ANTHROPIC_MODELS: { model: string; label: string }[] = [
   { model: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
 ];
 
+/** The Claude Code CLI's model aliases; `default` uses what Claude Code is set to. */
+export const CLAUDE_CODE_MODELS: { model: string; label: string }[] = [
+  { model: "default", label: "Your Claude Code default" },
+  { model: "sonnet", label: "Claude Sonnet" },
+  { model: "opus", label: "Claude Opus" },
+  { model: "haiku", label: "Claude Haiku" },
+];
+
 export const getSettings = () => invoke<AssistantSettings>("assistant_settings_get");
 export const setSettings = (settings: AssistantSettingsInput) =>
   invoke<AssistantSettings>("assistant_settings_set", { settings });
@@ -79,6 +97,8 @@ export const removeKey = () => invoke<AssistantSettings>("assistant_key_remove")
 export const testAnthropic = (key: string | null) => invoke<string>("assistant_anthropic_test", { key });
 export const testOllama = (url: string, allowRemote: boolean) =>
   invoke<OllamaModel[]>("assistant_ollama_test", { url, allowRemote });
+export const claudeCodeStatus = () => invoke<ClaudeCodeStatus>("assistant_claude_code_status");
+export const testClaudeCode = () => invoke<string>("assistant_claude_code_test");
 export const listModels = () => invoke<ModelsOut>("assistant_models");
 export const ask = (id: string, provider: Provider, model: string, input: AskInput) =>
   invoke<{ cancelled: boolean }>("assistant_ask", { id, provider, model, input });
