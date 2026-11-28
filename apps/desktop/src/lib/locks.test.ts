@@ -1,12 +1,74 @@
 import { describe, expect, it } from "vitest";
-import { BLOCKS_ALL, BLOCKS_NONE, BLOCKS_WRITES, lockInfo, lockWarning } from "./locks";
+import { BLOCKS_ALL, BLOCKS_NONE, BLOCKS_WRITES, lockInfo, lockWarning, stepTabName, type SaferForm } from "./locks";
 import { guardReason, guardTarget } from "./sql";
+import { maskLiterals } from "./complete";
 
 const L = (sql: string) => {
   const i = lockInfo(sql);
   if (!i) throw new Error(`no lock info for ${sql}`);
   return i;
 };
+
+/** How many statements a text is, by top-level `;` on masked text. A
+ *  `;` inside a string or comment does not count. */
+function statementCount(sql: string): number {
+  return maskLiterals(sql)
+    .split(";")
+    .filter((part) => part.trim() !== "").length;
+}
+
+/** A one-statement form: its text. */
+const replaced = (f: SaferForm | null) => {
+  if (f?.kind !== "replace") throw new Error(`expected a replace form, got ${JSON.stringify(f)}`);
+  expect(statementCount(f.sql)).toBe(1);
+  return f.sql;
+};
+
+/** A multi-step form: each step's text, after checking each is one statement. */
+const stepSql = (f: SaferForm | null) => {
+  if (f?.kind !== "steps") throw new Error(`expected a steps form, got ${JSON.stringify(f)}`);
+  for (const st of f.steps) expect(statementCount(st.sql), st.sql).toBe(1);
+  return f.steps.map((st) => st.sql);
+};
+
+const labels = (f: SaferForm | null) => (f?.kind === "steps" ? f.steps.map((st) => st.label) : []);
+
+describe("statementCount (the test's own splitter)", () => {
+  it("counts top-level statements only", () => {
+    expect(statementCount("select 1")).toBe(1);
+    expect(statementCount("select 1;")).toBe(1);
+    expect(statementCount("select ';'; -- ; \n")).toBe(1);
+    expect(statementCount("set x = 1; select 1")).toBe(2);
+  });
+});
+
+describe("stepTabName", () => {
+  it("names a step's tab", () => {
+    expect(stepTabName(0, 3, "add constraint NOT VALID")).toBe("step 1 of 3 · add constraint NOT VALID.sql");
+    expect(stepTabName(1, 2, "validate")).toBe("step 2 of 2 · validate.sql");
+  });
+});
+
+describe("lock_timeout, as three steps", () => {
+  it.each([
+    ["TRUNCATE orders", "SET", "RESET", "truncate"],
+    ['drop index "S"."Ix"', "set", "reset", "drop index"],
+    ["ALTER TABLE t RENAME COLUMN a TO b;", "SET", "RESET", "alter table"],
+  ])("%s: SET, the statement as typed, RESET", (sql, set, reset, label) => {
+    const f = L(sql).lockTimeout;
+    expect(stepSql(f)).toEqual([`${set} lock_timeout = '5s';`, sql, `${reset} lock_timeout;`]);
+    expect(labels(f)).toEqual(["set lock_timeout", label, "reset lock_timeout"]);
+  });
+
+  it("keeps a leading and a trailing comment with the statement", () => {
+    expect(stepSql(L("-- weekly\nTRUNCATE t; -- done").lockTimeout)[1]).toBe("-- weekly\nTRUNCATE t; -- done");
+  });
+
+  it("is not offered below ACCESS EXCLUSIVE", () => {
+    expect(L("CREATE INDEX i ON t (a)").lockTimeout).toBeNull();
+    expect(L("ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES u (id)").lockTimeout).toBeNull();
+  });
+});
 
 describe("lockWarning — where the section shows", () => {
   it.each(["prod", "staging"])("shows on %s PostgreSQL", (env) => {
@@ -26,26 +88,26 @@ describe("lockWarning — where the section shows", () => {
 describe("CREATE INDEX", () => {
   it("takes SHARE, blocks writes, and offers CONCURRENTLY", () => {
     const i = L("CREATE INDEX orders_by_customer ON orders (customer_id)");
-    expect(i).toMatchObject({ lock: "SHARE", certain: true, blocks: BLOCKS_WRITES, lockTimeout: null, saferSteps: 1 });
+    expect(i).toMatchObject({ lock: "SHARE", certain: true, blocks: BLOCKS_WRITES, lockTimeout: null });
     expect(i.advice).toMatch(/CONCURRENTLY builds it without blocking writes/);
     expect(i.advice).toMatch(/can't run inside a transaction block/);
-    expect(i.safer).toBe("CREATE INDEX CONCURRENTLY orders_by_customer ON orders (customer_id)");
+    expect(replaced(i.safer)).toBe("CREATE INDEX CONCURRENTLY orders_by_customer ON orders (customer_id)");
   });
 
   it("keeps UNIQUE, IF NOT EXISTS, quoting, schema and a trailing semicolon", () => {
-    expect(L('CREATE UNIQUE INDEX IF NOT EXISTS "Ix" ON "Sales"."Order Lines" ("Id");').safer).toBe(
+    expect(replaced(L('CREATE UNIQUE INDEX IF NOT EXISTS "Ix" ON "Sales"."Order Lines" ("Id");').safer)).toBe(
       'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "Ix" ON "Sales"."Order Lines" ("Id");',
     );
   });
 
   it("lowercase in, lowercase out; comments are skipped and kept", () => {
-    expect(L("-- for the report\ncreate /* hot */ index i on t (a)").safer).toBe(
+    expect(replaced(L("-- for the report\ncreate /* hot */ index i on t (a)").safer)).toBe(
       "-- for the report\ncreate /* hot */ index concurrently i on t (a)",
     );
   });
 
   it("an index without a name still gets the rewrite", () => {
-    expect(L("create index on t (a)").safer).toBe("create index concurrently on t (a)");
+    expect(replaced(L("create index on t (a)").safer)).toBe("create index concurrently on t (a)");
   });
 
   it("ON ONLY (a partitioned parent) gets no rewrite", () => {
@@ -68,14 +130,14 @@ describe("DROP INDEX", () => {
   it("takes ACCESS EXCLUSIVE on the table and offers CONCURRENTLY", () => {
     const i = L('DROP INDEX IF EXISTS "public"."Ix"');
     expect(i).toMatchObject({ lock: "ACCESS EXCLUSIVE", on: "on the index's table", blocks: BLOCKS_ALL });
-    expect(i.safer).toBe('DROP INDEX CONCURRENTLY IF EXISTS "public"."Ix"');
-    expect(i.lockTimeout).toBe(`SET lock_timeout = '5s';\nDROP INDEX IF EXISTS "public"."Ix"`);
+    expect(replaced(i.safer)).toBe('DROP INDEX CONCURRENTLY IF EXISTS "public"."Ix"');
+    expect(stepSql(i.lockTimeout)[1]).toBe('DROP INDEX IF EXISTS "public"."Ix"');
   });
 
   it("no rewrite for several indexes or CASCADE, which CONCURRENTLY refuses", () => {
     expect(L("drop index a, b").safer).toBeNull();
     expect(L("drop index a cascade").safer).toBeNull();
-    expect(L("drop index a restrict").safer).toBe("drop index concurrently a restrict");
+    expect(replaced(L("drop index a restrict").safer)).toBe("drop index concurrently a restrict");
   });
 
   it("already CONCURRENTLY: no rewrite", () => {
@@ -88,12 +150,12 @@ describe("REINDEX", () => {
     const i = L('REINDEX INDEX "S"."Ix"');
     expect(i).toMatchObject({ lock: "ACCESS EXCLUSIVE", on: "on the index, and SHARE on its table" });
     expect(i.blocks).toBe("writes, and reads that use the index");
-    expect(i.safer).toBe('REINDEX INDEX CONCURRENTLY "S"."Ix"');
+    expect(replaced(i.safer)).toBe('REINDEX INDEX CONCURRENTLY "S"."Ix"');
     expect(i.lockTimeout).not.toBeNull();
   });
 
   it("TABLE, with an option list, lowercase", () => {
-    expect(L("reindex (verbose) table orders").safer).toBe("reindex (verbose) table concurrently orders");
+    expect(replaced(L("reindex (verbose) table orders").safer)).toBe("reindex (verbose) table concurrently orders");
   });
 
   it("SYSTEM can't be concurrent", () => {
@@ -111,30 +173,37 @@ describe("REINDEX", () => {
 describe("ALTER TABLE … ADD CONSTRAINT FOREIGN KEY / CHECK", () => {
   it("FOREIGN KEY: SHARE ROW EXCLUSIVE on both tables, then NOT VALID + VALIDATE", () => {
     const i = L('ALTER TABLE "Sales"."Orders" ADD CONSTRAINT "Orders_Customer_fk" FOREIGN KEY ("CustomerId") REFERENCES "Sales"."Customers" ("Id");');
-    expect(i).toMatchObject({ lock: "SHARE ROW EXCLUSIVE", on: "on the table and the table it references", blocks: "writes on both tables; reads go on", saferSteps: 2 });
+    expect(i).toMatchObject({ lock: "SHARE ROW EXCLUSIVE", on: "on the table and the table it references", blocks: "writes on both tables; reads go on" });
     expect(i.lockTimeout).toBeNull();
     expect(i.notes.join(" ")).toMatch(/checked against the referenced table/);
     expect(i.advice).toMatch(/NOT VALID/);
-    expect(i.safer).toBe(
-      'ALTER TABLE "Sales"."Orders" ADD CONSTRAINT "Orders_Customer_fk" FOREIGN KEY ("CustomerId") REFERENCES "Sales"."Customers" ("Id") NOT VALID;\n' +
-        'ALTER TABLE "Sales"."Orders" VALIDATE CONSTRAINT "Orders_Customer_fk";',
-    );
+    expect(stepSql(i.safer)).toEqual([
+      'ALTER TABLE "Sales"."Orders" ADD CONSTRAINT "Orders_Customer_fk" FOREIGN KEY ("CustomerId") REFERENCES "Sales"."Customers" ("Id") NOT VALID;',
+      'ALTER TABLE "Sales"."Orders" VALIDATE CONSTRAINT "Orders_Customer_fk";',
+    ]);
+    expect(labels(i.safer)).toEqual(["add constraint NOT VALID", "validate"]);
   });
 
   it("CHECK: ACCESS EXCLUSIVE, lowercase, with IF EXISTS ONLY kept", () => {
     const i = L("alter table if exists only orders add constraint qty_pos check (qty > 0) -- no negatives");
     expect(i).toMatchObject({ lock: "ACCESS EXCLUSIVE", blocks: BLOCKS_ALL });
-    expect(i.safer).toBe(
-      "alter table if exists only orders add constraint qty_pos check (qty > 0) not valid;\n" +
-        "alter table if exists only orders validate constraint qty_pos; -- no negatives",
-    );
-    expect(i.lockTimeout).toBe("set lock_timeout = '5s';\nalter table if exists only orders add constraint qty_pos check (qty > 0) -- no negatives");
+    // The comment stays with the statement it was written on.
+    expect(stepSql(i.safer)).toEqual([
+      "alter table if exists only orders add constraint qty_pos check (qty > 0) not valid; -- no negatives",
+      "alter table if exists only orders validate constraint qty_pos;",
+    ]);
+    expect(stepSql(i.lockTimeout)).toEqual([
+      "set lock_timeout = '5s';",
+      "alter table if exists only orders add constraint qty_pos check (qty > 0) -- no negatives",
+      "reset lock_timeout;",
+    ]);
   });
 
-  it("a string with a comma or a keyword in the CHECK does not split it", () => {
-    expect(L("ALTER TABLE t ADD CONSTRAINT c CHECK (s <> 'a, not valid')").safer).toBe(
-      "ALTER TABLE t ADD CONSTRAINT c CHECK (s <> 'a, not valid') NOT VALID;\nALTER TABLE t VALIDATE CONSTRAINT c;",
-    );
+  it("a string with a comma, a keyword or a semicolon in the CHECK does not split it", () => {
+    expect(stepSql(L("ALTER TABLE t ADD CONSTRAINT c CHECK (s <> 'a, not valid;')").safer)).toEqual([
+      "ALTER TABLE t ADD CONSTRAINT c CHECK (s <> 'a, not valid;') NOT VALID;",
+      "ALTER TABLE t VALIDATE CONSTRAINT c;",
+    ]);
   });
 
   it("unnamed: advice to name it, no rewrite", () => {
@@ -153,28 +222,24 @@ describe("ALTER TABLE … ADD CONSTRAINT FOREIGN KEY / CHECK", () => {
 describe("ALTER TABLE … SET NOT NULL", () => {
   it("ACCESS EXCLUSIVE and a scan; the CHECK route, quoting kept", () => {
     const i = L('ALTER TABLE "S"."Users" ALTER COLUMN "Email" SET NOT NULL;');
-    expect(i).toMatchObject({ lock: "ACCESS EXCLUSIVE", blocks: BLOCKS_ALL, saferSteps: 4 });
+    expect(i).toMatchObject({ lock: "ACCESS EXCLUSIVE", blocks: BLOCKS_ALL });
     expect(i.notes.join(" ")).toMatch(/scanned for NULLs/);
-    expect(i.safer).toBe(
-      [
-        'ALTER TABLE "S"."Users" ADD CONSTRAINT "Email_not_null" CHECK ("Email" IS NOT NULL) NOT VALID;',
-        'ALTER TABLE "S"."Users" VALIDATE CONSTRAINT "Email_not_null";',
-        'ALTER TABLE "S"."Users" ALTER COLUMN "Email" SET NOT NULL;',
-        'ALTER TABLE "S"."Users" DROP CONSTRAINT "Email_not_null";',
-      ].join("\n"),
-    );
+    expect(stepSql(i.safer)).toEqual([
+      'ALTER TABLE "S"."Users" ADD CONSTRAINT "Email_not_null" CHECK ("Email" IS NOT NULL) NOT VALID;',
+      'ALTER TABLE "S"."Users" VALIDATE CONSTRAINT "Email_not_null";',
+      'ALTER TABLE "S"."Users" ALTER COLUMN "Email" SET NOT NULL;',
+      'ALTER TABLE "S"."Users" DROP CONSTRAINT "Email_not_null";',
+    ]);
+    expect(labels(i.safer)).toEqual(["add check NOT VALID", "validate", "set not null", "drop check"]);
   });
 
-  it("lowercase, without COLUMN, a leading comment kept on top", () => {
-    expect(L("-- step 3\nalter table users alter email set not null").safer).toBe(
-      [
-        "-- step 3",
-        "alter table users add constraint email_not_null check (email is not null) not valid;",
-        "alter table users validate constraint email_not_null;",
-        "alter table users alter email set not null;",
-        "alter table users drop constraint email_not_null;",
-      ].join("\n"),
-    );
+  it("lowercase, without COLUMN, the leading comment kept with the user's own statement", () => {
+    expect(stepSql(L("-- make it required\nalter table users alter email set not null").safer)).toEqual([
+      "alter table users add constraint email_not_null check (email is not null) not valid;",
+      "alter table users validate constraint email_not_null;",
+      "-- make it required\nalter table users alter email set not null;",
+      "alter table users drop constraint email_not_null;",
+    ]);
   });
 });
 
@@ -235,7 +300,7 @@ describe("ALTER TABLE — other actions", () => {
   it("an action it does not know: may take ACCESS EXCLUSIVE", () => {
     const i = L("ALTER TABLE t RENAME COLUMN a TO b");
     expect(i).toMatchObject({ lock: "ACCESS EXCLUSIVE", certain: false, safer: null });
-    expect(i.lockTimeout).toBe("SET lock_timeout = '5s';\nALTER TABLE t RENAME COLUMN a TO b");
+    expect(stepSql(i.lockTimeout)[1]).toBe("ALTER TABLE t RENAME COLUMN a TO b");
   });
 
   it("several actions: the strongest lock, no rewrite", () => {
@@ -270,7 +335,7 @@ describe("VACUUM FULL, CLUSTER, TRUNCATE, DROP TABLE", () => {
 
   it("TRUNCATE and DROP TABLE: ACCESS EXCLUSIVE, lock_timeout only", () => {
     expect(L('TRUNCATE "S"."T"')).toMatchObject({ lock: "ACCESS EXCLUSIVE", on: "on each table it empties", safer: null });
-    expect(L('TRUNCATE "S"."T"').lockTimeout).toBe(`SET lock_timeout = '5s';\nTRUNCATE "S"."T"`);
+    expect(stepSql(L('TRUNCATE "S"."T"').lockTimeout)[1]).toBe('TRUNCATE "S"."T"');
     expect(L("drop table if exists a, b")).toMatchObject({ lock: "ACCESS EXCLUSIVE", on: "on each table it drops" });
   });
 });

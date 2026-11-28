@@ -8,6 +8,31 @@ const three = [
   { id: "t-c", name: "c.sql", sql: "select 3", dirty: false },
 ];
 
+describe("useQueryTabs — several new tabs at once", () => {
+  it("appends them in order, focuses the first, and leaves the others alone", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => result.current.setActiveTab(1));
+    act(() =>
+      result.current.newTabs([
+        { name: "step 1 of 2 · x.sql", sql: "set a = 1;", dirty: true },
+        { name: "step 2 of 2 · y.sql", sql: "select 1;", dirty: true },
+      ]),
+    );
+    expect(result.current.tabs.map((t) => t.name)).toEqual(["a.sql", "b.sql", "c.sql", "step 1 of 2 · x.sql", "step 2 of 2 · y.sql"]);
+    expect(result.current.tabs.slice(0, 3)).toEqual(three);
+    expect(result.current.activeTab).toBe(3);
+    expect(result.current.activeSql).toBe("set a = 1;");
+    expect(new Set(result.current.tabs.map((t) => t.id)).size).toBe(5);
+  });
+
+  it("does nothing for none", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => result.current.newTabs([]));
+    expect(result.current.tabs).toEqual(three);
+    expect(result.current.activeTab).toBe(0);
+  });
+});
+
 describe("useQueryTabs — defaults", () => {
   it("opens with one tab, active", () => {
     const { result } = renderHook(() => useQueryTabs());

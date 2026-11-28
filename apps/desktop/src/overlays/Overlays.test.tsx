@@ -509,18 +509,39 @@ describe("Guard", () => {
       const onUseSafer = vi.fn();
       render(<Guard sql={ddl} env="prod" engine="postgres" onRun={onRun} onCancel={onCancel} onUseSafer={onUseSafer} />);
       await userEvent.click(screen.getByRole("button", { name: "Use the safer form" }));
-      expect(onUseSafer).toHaveBeenCalledWith('CREATE INDEX CONCURRENTLY "Ix" ON "S"."T" (a)');
+      expect(onUseSafer).toHaveBeenCalledWith({ kind: "replace", sql: 'CREATE INDEX CONCURRENTLY "Ix" ON "S"."T" (a)' });
       expect(onRun).not.toHaveBeenCalled();
-      expect(screen.getByText(/nothing runs until you press Run/)).toBeInTheDocument();
+      expect(screen.getByText(/replaces the statement in the editor\. Nothing runs until you press Run/)).toBeInTheDocument();
     });
 
-    it("an ACCESS EXCLUSIVE statement offers lock_timeout, prepended", async () => {
+    it("an ACCESS EXCLUSIVE statement offers lock_timeout as three steps", async () => {
       const onUseSafer = vi.fn();
-      render(<Guard {...base} sql="TRUNCATE orders" env="staging" engine="postgres" onUseSafer={onUseSafer} />);
+      const onRun = vi.fn();
+      render(<Guard {...base} sql="TRUNCATE orders" env="staging" engine="postgres" onRun={onRun} onUseSafer={onUseSafer} />);
       expect(screen.queryByRole("button", { name: "Use the safer form" })).not.toBeInTheDocument();
+      expect(locks()).toHaveTextContent(/One session serves every tab, so the SET in step 1 applies to the statement in step 2/);
       await userEvent.click(screen.getByRole("button", { name: "Add lock_timeout" }));
-      expect(onUseSafer).toHaveBeenCalledWith("SET lock_timeout = '5s';\nTRUNCATE orders");
-      expect(screen.getByText(/run them one at a time/)).toBeInTheDocument();
+      expect(onUseSafer).toHaveBeenCalledWith({
+        kind: "steps",
+        steps: [
+          { label: "set lock_timeout", sql: "SET lock_timeout = '5s';" },
+          { label: "truncate", sql: "TRUNCATE orders" },
+          { label: "reset lock_timeout", sql: "RESET lock_timeout;" },
+        ],
+      });
+      expect(onRun).not.toHaveBeenCalled();
+      expect(screen.getByText(/Add lock_timeout opens 3 new tabs, one statement each/)).toBeInTheDocument();
+    });
+
+    it("a multi-step safer form says it opens tabs", async () => {
+      const onUseSafer = vi.fn();
+      render(
+        <Guard {...base} sql="ALTER TABLE t ALTER COLUMN a SET NOT NULL" env="prod" engine="postgres" onUseSafer={onUseSafer} />,
+      );
+      expect(screen.getByText(/The safer form opens 4 new tabs, one statement each/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Use the safer form" }));
+      expect(onUseSafer.mock.calls[0][0]).toMatchObject({ kind: "steps" });
+      expect(onUseSafer.mock.calls[0][0].steps).toHaveLength(4);
     });
 
     it("VACUUM FULL names pg_repack and offers no rewrite", () => {

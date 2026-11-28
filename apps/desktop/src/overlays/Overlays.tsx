@@ -4,7 +4,7 @@ import { SHORTCUTS } from "../lib/shortcuts";
 import { BrandMark, OfflineIcon, WarnIcon } from "../lib/icons";
 import { prettyJson } from "../lib/text";
 import { guardReason, guardTarget } from "../lib/sql";
-import { lockWarning, type LockInfo } from "../lib/locks";
+import { lockWarning, type LockInfo, type SaferForm } from "../lib/locks";
 import type { Engine } from "../lib/engine";
 import { BUILD_SHA } from "../lib/build";
 
@@ -484,9 +484,9 @@ export function Guard(p: {
   engine?: Engine | null;
   onCancel: () => void;
   onRun: () => void;
-  /** Put this text in the editor in place of the guarded statement and close,
-   *  running nothing. */
-  onUseSafer?: (sql: string) => void;
+  /** Put this safer form in the editor (one statement, in the guarded one's
+   *  place) or in new tabs (one per step), and close. Runs nothing. */
+  onUseSafer?: (form: SaferForm) => void;
 }) {
   // The same judgement that opened this dialog, so it says why it opened.
   // It used to say "Statement has no WHERE clause … this UPDATE will affect
@@ -556,16 +556,16 @@ export function Guard(p: {
 
 /**
  * The guard's Locks section: the lock a schema change takes, what waits on
- * it, and a safer way to write it. The buttons only put text in the editor;
- * running it is still the user's Run, through the guard again.
+ * it, and a safer way to write it. The buttons only put text in the editor,
+ * or in new tabs one statement each; running it is still the user's Run,
+ * through the guard again.
  */
-function Locks(p: { info: LockInfo; onUse?: (sql: string) => void }) {
+function Locks(p: { info: LockInfo; onUse?: (form: SaferForm) => void }) {
   const { info, onUse } = p;
   const id = useId();
   const offers = info.safer !== null || info.lockTimeout !== null;
-  // The editor sends one statement per Run, so a form of several has to be
-  // run a statement at a time; saying so beats a server error about it.
-  const several = info.lockTimeout !== null || info.saferSteps > 1;
+  const stepCount = (f: SaferForm | null) => (f?.kind === "steps" ? f.steps.length : 0);
+  const saferSteps = stepCount(info.safer);
   return (
     <section className="d-locks" aria-labelledby={id}>
       <h3 id={id}>Locks</h3>
@@ -586,8 +586,8 @@ function Locks(p: { info: LockInfo; onUse?: (sql: string) => void }) {
       {info.lockTimeout && (
         <p>
           While it waits for this lock, every later query on the table queues behind it.{" "}
-          <code className="mono">SET lock_timeout = &apos;5s&apos;</code> makes it give up instead; the setting lasts for the
-          session.
+          <code className="mono">SET lock_timeout = &apos;5s&apos;</code> makes it give up instead. One session serves every tab,
+          so the SET in step 1 applies to the statement in step 2, and the RESET in step 3 puts the session back.
         </p>
       )}
       {onUse && offers && (
@@ -605,8 +605,13 @@ function Locks(p: { info: LockInfo; onUse?: (sql: string) => void }) {
             )}
           </div>
           <p className="d-note">
-            This only changes the editor&apos;s text: nothing runs until you press Run.
-            {several && " A form of several statements runs one statement per Run: run them one at a time, in order."}
+            {info.safer?.kind === "replace"
+              ? "The safer form replaces the statement in the editor. "
+              : saferSteps > 0
+                ? `The safer form opens ${saferSteps} new tabs, one statement each. `
+                : ""}
+            {info.lockTimeout && `Add lock_timeout opens ${stepCount(info.lockTimeout)} new tabs, one statement each. `}
+            Nothing runs until you press Run.
           </p>
         </>
       )}

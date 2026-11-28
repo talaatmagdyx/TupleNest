@@ -103,6 +103,7 @@ import {
   rowCountNote,
   type ExportKind,
 } from "./lib/sql";
+import { stepTabName } from "./lib/locks";
 import type {
   AppInfo,
   ConnectionRecord,
@@ -202,7 +203,7 @@ export default function App() {
   // Workspace / UI
   // Tabs live in a hook so their invariants (valid active index, dirty means
   // "user edited", never zero tabs) are stated and tested in one place.
-  const { tabs, activeTab, setActiveTab, setActiveSql, newTab, closeTab, setTabs } = useQueryTabs();
+  const { tabs, activeTab, setActiveTab, setActiveSql, newTab, newTabs, closeTab, setTabs } = useQueryTabs();
   /* The welcome screen holds the main area until there is something to work
      on: a first connection, or a tab the user opened, picked or edited. Once
      gone it stays gone for the session — a dropped connection must not hide
@@ -2390,22 +2391,32 @@ export default function App() {
           sql={guardSql}
           env={connectedEnv}
           engine={liveEngine}
-          onUseSafer={(safer) => {
+          onUseSafer={(form) => {
             const guarded = guardSql;
-            // The safer form takes the guarded statement's place in the
-            // editor; nothing is sent. A statement that is not in the editor
-            // (a re-run of the last one) replaces the editor's text.
+            setGuardSql(null);
+            setOverlay(null);
+            // Nothing is sent either way. The editor runs one statement per
+            // Run, so a form of several never lands in one editor: each step
+            // gets a tab of its own, in order, and the original tab is left
+            // as it was.
+            if (form.kind === "steps") {
+              newTabs(
+                form.steps.map((st, i) => ({ name: stepTabName(i, form.steps.length, st.label), sql: st.sql, dirty: true })),
+              );
+              showToast(`Opened ${form.steps.length} steps in new tabs. Run them in order. Nothing was run.`);
+              return;
+            }
+            // One statement takes the guarded statement's place. One that is
+            // not in the editor (a re-run of the last) replaces its text.
             setTabs((ts) => {
               const out = [...ts];
               const cur = out[activeTab];
               if (!cur) return out;
               const at = cur.sql.indexOf(guarded);
-              const sql = at === -1 ? safer : cur.sql.slice(0, at) + safer + cur.sql.slice(at + guarded.length);
+              const sql = at === -1 ? form.sql : cur.sql.slice(0, at) + form.sql + cur.sql.slice(at + guarded.length);
               out[activeTab] = { ...cur, sql, dirty: true };
               return out;
             });
-            setGuardSql(null);
-            setOverlay(null);
             showToast("Safer form in the editor — nothing was run");
           }}
           onCancel={() => {

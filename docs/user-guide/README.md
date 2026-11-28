@@ -71,13 +71,19 @@ Screenshots are from the app, taken on the demo data described in
   | `VACUUM FULL`, `CLUSTER` | ACCESS EXCLUSIVE, a rewrite | `pg_repack` is named, as an external tool |
   | `TRUNCATE`, `DROP TABLE` | ACCESS EXCLUSIVE | |
 
-  **Use the safer form** replaces the statement in the editor. For any
-  ACCESS EXCLUSIVE lock, **Add lock_timeout** puts
-  `SET lock_timeout = '5s';` in front, so the statement gives up instead of
-  queueing behind a long transaction with every other query queued behind
-  it; the setting lasts for the session. Neither button runs anything. The
-  editor sends one statement per Run, so a form of several statements is run
-  one statement at a time, in order.
+  **Use the safer form** runs nothing. A one-statement form (adding
+  `CONCURRENTLY`) replaces the statement in the editor. The editor sends one
+  statement per Run, so a form of several statements opens **one new query
+  tab per step**, in order, named like `step 1 of 2 · add constraint NOT
+  VALID.sql`, with the first in front and your original tab left as it was.
+  Run the tabs in order; each goes through Run and the guard by itself.
+
+  For any ACCESS EXCLUSIVE lock, **Add lock_timeout** opens three such tabs:
+  `SET lock_timeout = '5s';`, your statement, then `RESET lock_timeout;`.
+  One session serves every tab, so the SET applies to step 2, which then
+  gives up after 5 seconds instead of queueing behind a long transaction
+  with every other query on the table queued behind it. The RESET puts the
+  session back.
 
 ## Results
 

@@ -41,14 +41,30 @@ export type LockInfo = {
   notes: string[];
   /** The safer alternative, in one line, or null when there is none to give. */
   advice: string | null;
-  /** The whole editor text written the safer way, or null when there is no
-   *  automatic rewrite (a type change, VACUUM FULL, an unnamed constraint). */
-  safer: string | null;
-  /** How many statements `safer` is: 1 for a keyword added in place. */
-  saferSteps: number;
-  /** The text with `SET lock_timeout` in front, for an ACCESS EXCLUSIVE lock. */
-  lockTimeout: string | null;
+  /** The statement written the safer way, or null when there is no automatic
+   *  rewrite (a type change, VACUUM FULL, an unnamed constraint). */
+  safer: SaferForm | null;
+  /** For an ACCESS EXCLUSIVE lock: `SET lock_timeout`, the statement, then
+   *  `RESET lock_timeout`, as three steps. */
+  lockTimeout: SaferForm | null;
 };
+
+/** One statement of a multi-step form, and the name of the tab it opens in. */
+export type Step = { label: string; sql: string };
+
+/**
+ * A safer form. The editor sends one statement per Run, so a button must
+ * never leave several statements in one editor (they would fail together):
+ *   - `replace`: one statement, put in the guarded statement's place;
+ *   - `steps`: one statement per step, each opened in a tab of its own, in
+ *     order, so each goes through Run and the guard by itself.
+ */
+export type SaferForm = { kind: "replace"; sql: string } | { kind: "steps"; steps: Step[] };
+
+/** The tab a step opens in: `step 1 of 3 · set lock_timeout.sql`. */
+export function stepTabName(index: number, count: number, label: string): string {
+  return `step ${index + 1} of ${count} · ${label}.sql`;
+}
 
 export const BLOCKS_WRITES = "writes (INSERT, UPDATE, DELETE); reads go on";
 export const BLOCKS_ALL = "reads and writes: every query on the table waits";
@@ -109,20 +125,42 @@ const kw = (s: Shape, word: string) => (s.lower ? word.toLowerCase() : word);
 /** The statement's code, comments before and after kept where they were. */
 const body = (s: Shape) => s.sql.slice(s.start, s.end);
 
-/** Several statements in place of one, each on its own line, each ending in `;`. */
-function compose(s: Shape, statements: string[]): string {
-  return s.lead + statements.map((x) => `${x};`).join("\n") + s.tail;
+/** A step of an ALTER TABLE rewrite. `original` marks the one that is the
+ *  user's statement (or grows from it): it keeps their comments. */
+type Draft = { label: string; sql: string; original?: boolean };
+
+/** Drafts as steps, one statement each, ending in `;`. */
+function steps(s: Shape, drafts: Draft[]): SaferForm {
+  return {
+    kind: "steps",
+    steps: drafts.map((d) => ({
+      label: d.label,
+      sql: d.original ? `${s.lead}${d.sql};${s.tail}` : `${d.sql};`,
+    })),
+  };
 }
 
-/** The text with a keyword inserted after offset `at` (a space before it). */
-const insertAt = (s: Shape, at: number, word: string) => s.sql.slice(0, at) + " " + kw(s, word) + s.sql.slice(at);
+/** The statement with a keyword inserted after offset `at` (a space before it). */
+const insertAt = (s: Shape, at: number, word: string): SaferForm => ({
+  kind: "replace",
+  sql: s.sql.slice(0, at) + " " + kw(s, word) + s.sql.slice(at),
+});
 
-/** `SET lock_timeout` in front of the statement, as typed. */
-function withLockTimeout(s: Shape): string {
+/** `SET lock_timeout`, the statement as typed, `RESET lock_timeout`. */
+function withLockTimeout(s: Shape, what: string): SaferForm {
   // Client Connection Defaults › Statement Behavior, lock_timeout: a
   // statement waiting longer than this for a lock is cancelled, rather than
-  // waiting in the queue, where everything after it waits behind it.
-  return `${kw(s, "SET")} lock_timeout = '5s';\n${s.sql}`;
+  // waiting in the queue, where everything after it waits behind it. One
+  // session serves every tab, so the SET reaches step 2, and the RESET puts
+  // the session back to its default.
+  return {
+    kind: "steps",
+    steps: [
+      { label: "set lock_timeout", sql: `${kw(s, "SET")} lock_timeout = '5s';` },
+      { label: what.toLowerCase(), sql: s.sql.trimEnd() },
+      { label: "reset lock_timeout", sql: `${kw(s, "RESET")} lock_timeout;` },
+    ],
+  };
 }
 
 type Given = Pick<LockInfo, "what" | "lock" | "certain" | "blocks"> & Partial<Omit<LockInfo, "lockTimeout">>;
@@ -133,9 +171,8 @@ function info(s: Shape, i: Given): LockInfo {
     notes: [],
     advice: null,
     safer: null,
-    saferSteps: i.safer ? 1 : 0,
     ...i,
-    lockTimeout: i.lock === "ACCESS EXCLUSIVE" ? withLockTimeout(s) : null,
+    lockTimeout: i.lock === "ACCESS EXCLUSIVE" ? withLockTimeout(s, i.what) : null,
   };
 }
 
@@ -308,7 +345,7 @@ type Action = {
   notes: string[];
   advice: string | null;
   /** The safer statements, when this is the statement's only action. */
-  safer: ((head: string) => string[]) | null;
+  safer: ((head: string) => Draft[]) | null;
 };
 
 /**
@@ -326,7 +363,7 @@ function alterTable(s: Shape): LockInfo | null {
 
   const top = actions.reduce((a, b) => ((RANK[b.lock] ?? 0) > (RANK[a.lock] ?? 0) ? b : a));
   const one = actions.length === 1 ? actions[0] : null;
-  const steps = one?.safer?.(head) ?? null;
+  const drafts = one?.safer?.(head) ?? null;
   return info(s, {
     what: "ALTER TABLE",
     lock: top.lock,
@@ -335,8 +372,7 @@ function alterTable(s: Shape): LockInfo | null {
     blocks: top.blocks,
     notes: [...new Set(actions.flatMap((a) => a.notes))],
     advice: one ? one.advice : "Write one ALTER TABLE per change to see a safer form for each.",
-    safer: steps ? compose(s, steps) : null,
-    saferSteps: steps?.length ?? 0,
+    safer: drafts ? steps(s, drafts) : null,
   });
 }
 
@@ -406,7 +442,10 @@ function action(s: Shape, from: number, to: number): Action {
         "Add it NOT VALID (a brief lock, no check of existing rows), then VALIDATE CONSTRAINT as a second statement, which blocks neither reads nor writes." +
         (name ? "" : " Name the constraint (ADD CONSTRAINT name …) to get the rewrite."),
       safer: name
-        ? (head) => [`${body(s)} ${kw(s, "NOT VALID")}`, `${head} ${kw(s, "VALIDATE CONSTRAINT")} ${name}`]
+        ? (head) => [
+            { label: "add constraint NOT VALID", sql: `${body(s)} ${kw(s, "NOT VALID")}`, original: true },
+            { label: "validate", sql: `${head} ${kw(s, "VALIDATE CONSTRAINT")} ${name}` },
+          ]
         : null,
     };
   }
@@ -441,10 +480,13 @@ function action(s: Shape, from: number, to: number): Action {
       advice:
         "Add CHECK (column IS NOT NULL) NOT VALID, VALIDATE it (no blocking lock), then SET NOT NULL, which trusts the validated check instead of scanning (PostgreSQL 12 and later), and drop the check.",
       safer: (head) => [
-        `${head} ${kw(s, "ADD CONSTRAINT")} ${check} ${kw(s, "CHECK")} (${col} ${kw(s, "IS NOT NULL")}) ${kw(s, "NOT VALID")}`,
-        `${head} ${kw(s, "VALIDATE CONSTRAINT")} ${check}`,
-        body(s),
-        `${head} ${kw(s, "DROP CONSTRAINT")} ${check}`,
+        {
+          label: "add check NOT VALID",
+          sql: `${head} ${kw(s, "ADD CONSTRAINT")} ${check} ${kw(s, "CHECK")} (${col} ${kw(s, "IS NOT NULL")}) ${kw(s, "NOT VALID")}`,
+        },
+        { label: "validate", sql: `${head} ${kw(s, "VALIDATE CONSTRAINT")} ${check}` },
+        { label: "set not null", sql: body(s), original: true },
+        { label: "drop check", sql: `${head} ${kw(s, "DROP CONSTRAINT")} ${check}` },
       ],
     };
   }

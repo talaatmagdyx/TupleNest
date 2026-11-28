@@ -18,6 +18,8 @@ export type QueryTabs = {
    *  (a history entry, a generated script) rather than text the user typed. */
   setActiveSql: (sql: string, opts?: { markClean?: boolean }) => void;
   newTab: (init?: { name?: string; sql?: string; dirty?: boolean }) => void;
+  /** Open several tabs at the end, in order, and focus the first of them. */
+  newTabs: (inits: { name: string; sql: string; dirty?: boolean }[]) => void;
   closeTab: (i: number) => void;
   setTabs: React.Dispatch<React.SetStateAction<QueryTab[]>>;
 };
@@ -78,6 +80,16 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
     });
   }, []);
 
+  const newTabs = useCallback((inits: { name: string; sql: string; dirty?: boolean }[]) => {
+    if (inits.length === 0) return;
+    // One setTabs for all of them, for the reason `newTab` gives.
+    setTabs((ts) => {
+      const added = inits.map((t) => ({ id: tabId(), name: t.name, sql: t.sql, dirty: t.dirty ?? false }));
+      setActiveTabRaw(ts.length);
+      return [...ts, ...added];
+    });
+  }, []);
+
   const closeTab = useCallback((i: number) => {
     setTabs((ts) => {
       const next = ts.filter((_, x) => x !== i);
@@ -98,6 +110,7 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
     setActiveTab,
     setActiveSql,
     newTab,
+    newTabs,
     closeTab,
     setTabs,
   };

@@ -123,6 +123,34 @@ describe("App — the write guard", () => {
     expect(be.sent("pg_query")).toHaveLength(0);
   });
 
+  it("opens a multi-step form as one tab per step, in order, and runs nothing (Locks, prod)", async () => {
+    const user = await connectedProd();
+    await type(user, "drop index orders_by_customer");
+    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await screen.findByRole("region", { name: "Locks" });
+    await user.click(screen.getByRole("button", { name: "Add lock_timeout" }));
+
+    const names = ["step 1 of 3 · set lock_timeout.sql", "step 2 of 3 · drop index.sql", "step 3 of 3 · reset lock_timeout.sql"];
+    const texts = ["set lock_timeout = '5s';", "drop index orders_by_customer", "reset lock_timeout;"];
+    const tabs = within(screen.getByRole("tablist", { name: "Query tabs" })).getAllByRole("tab");
+    expect(tabs.slice(-3).map((t) => t.textContent?.replace(", unsaved changes", "").replace("×", ""))).toEqual(names);
+    // The first new tab is the one in front.
+    expect(screen.getByRole("tab", { name: new RegExp(names[0]) })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("Opened 3 steps in new tabs. Run them in order. Nothing was run.")).toBeInTheDocument();
+
+    const editor = () => screen.getByRole("textbox", { name: /sql editor/i }) as HTMLTextAreaElement;
+    for (let i = 0; i < names.length; i++) {
+      await user.click(screen.getByRole("tab", { name: new RegExp(names[i]) }));
+      expect(editor()).toHaveValue(texts[i]);
+      // One statement per tab: no top-level `;` with code after it.
+      expect(editor().value.split(";").filter((s) => s.trim() !== "")).toHaveLength(1);
+    }
+    // The tab the statement came from is left as it was.
+    await user.click(tabs[0]);
+    expect(editor()).toHaveValue("drop index orders_by_customer");
+    expect(be.sent("pg_query")).toHaveLength(0);
+  });
+
   it("shows no Locks section off prod and staging", async () => {
     const user = await connected();
     await type(user, "drop table users");
