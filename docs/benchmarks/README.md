@@ -80,8 +80,8 @@ one table, `events(id integer primary key, ts text, kind text, page text, ms int
 | PostgreSQL, 10,000 tables: `ListObjects` (section 6) | 48.8 ms | 171 ms | 408 ms | 100 |
 | PostgreSQL, 10,000 tables: full walk, 10,004 requests | 10.3 s | | | 5 |
 | SQLite, 10,000 tables: full walk, 10,004 requests (after the fix, 2026-11-28; 70.9 s before) | 6.5 s / 7.0 s (two rounds) | | | 3 |
-| PostgreSQL at +80 ms RTT: `SELECT 1` on a read-only session (section 8) | 343 ms | 368 ms | 379 ms | 20 |
-| PostgreSQL at +80 ms RTT: 20,000-row read, stored | 883 ms | 894 ms | 900 ms | 20 |
+| PostgreSQL at +80 ms RTT: `SELECT 1` on a read-only session (section 8) | 170 ms | 172 ms | 177 ms | 20 |
+| PostgreSQL at +80 ms RTT: 20,000-row read, stored | 707 ms | 723 ms | 763 ms | 20 |
 | PostgreSQL at +80 ms RTT, TLS: connect | 522 ms | 545 ms | 548 ms | 20 |
 | Idle app, 30 min: footprint from minute 5 to the end (section 9) | 118.0 to 119.2 MB, no growth | | | 60 samples |
 | Driver soak, 20 min: resident size from 30 s to the end | 9.8 to 10.5 MB, no growth | | | 41 samples |
@@ -420,7 +420,7 @@ number to compare against after a change to the grid.
 ### 8. Remote PostgreSQL: added latency and TLS
 
 The driver connects to `127.0.0.1:<port>` of a TCP proxy written for the
-benchmark (`latency_proxy` in `tests/bench_pg.rs`, tokio, no new
+benchmark (`latency_proxy` in `tests/support/mod.rs`, tokio, no new
 dependencies), which forwards to the local server and holds every chunk of
 bytes for half the round-trip time in each direction. Chunks are delayed,
 not queued behind each other, so bandwidth is not limited: this models
@@ -443,8 +443,8 @@ the start, 12 at the end.
 | Median (p95) | +0 ms | +20 ms | +80 ms | +80 ms, TLS |
 | --- | --- | --- | --- | --- |
 | Connect | 18.1 (158) ms; TLS 6.1 (11.1) | 105 (108) ms; TLS 157 (178) | 350 (395) ms | 522 (545) ms |
-| `SELECT 1` | 1.30 (6.33) ms; TLS 0.42 (0.93) | 102 (105) ms; TLS 101 (106) | 343 (368) ms | 341 (394) ms |
-| `SELECT * FROM orders`, row limit 20,000, stored | 44.0 (72.6) ms; TLS 21.9 (28.4) | 288 (300) ms; TLS 272 (293) | 883 (894) ms | 879 (911) ms |
+| `SELECT 1` | 1.30 (6.33) ms; TLS 0.42 (0.93) | 102 (105) ms; TLS 101 (106) | 170 (172) ms; was 343 (368) | 171 (174) ms; was 341 (394) |
+| `SELECT * FROM orders`, row limit 20,000, stored | 44.0 (72.6) ms; TLS 21.9 (28.4) | 288 (300) ms; TLS 272 (293) | 707 (723) ms; was 883 (894) | 704 (717) ms; was 879 (911) |
 | Schema walk of `shop` (12 requests) | 28.5 (113) ms; TLS 6.65 (10.9) | 1.45 (1.46) s; TLS 2.72 (3.53) | 4.82 (4.95) s | 4.82 (4.84) s |
 | Cancel, call to `execute` returning | 4.85 (88.9) ms; TLS 10.1 (31.8) | 27.0 (29.1) ms; TLS 91.1 (134) | 86.9 (101) ms | 262 (272) ms |
 
@@ -454,24 +454,35 @@ faster than plain TCP, the order of the runs is. The +20 ms TLS schema walk
 was bimodal (min 1.45 s, like plain TCP, median 2.72 s) and was not
 investigated.
 
+The `SELECT 1` and 20,000-row cells at +80 ms were measured again after the
+read-only check was cut from two round trips to none of its own (below),
+the same day, same machine, `TUPLENEST_BENCH_PG_RTTS=80`, n=20. A rerun of
+the old code just before gave 348 (382) ms and 337 (354) ms with TLS for
+`SELECT 1`, so the old cells still stand as the "was" figures.
+
 What the round-trip counts say (time at +80 ms divided by 80 ms):
 
-- **Every statement on a read-only session costs about 4 round trips**,
-  even `SELECT 1`: 343 ms at +80 ms. Before each statement the driver runs
-  `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` and reads back
-  `transaction_read_only` (`ensure_read_only` in
-  `crates/driver-postgres/src/lib.rs`, two round trips by design, see its
-  comment), then prepares and executes. On a local server this is invisible;
-  at 80 ms it is a third of a second per statement. A read-write session
-  skips the check (it is inside `if self.read_only` in `execute`), so it
-  should be 2 round trips cheaper per statement; read-write sessions were not
-  measured.
-- The app's 20,000-row read is about 10 round trips (883 ms at +80 ms,
-  44 ms of it work), because a capped read goes through a cursor. Reading
-  `run_cursor` in `crates/driver-postgres/src/lib.rs`: the two-step read-only
-  check, a prepare of the statement, `BEGIN`, a prepare and execute of the
-  `DECLARE`, a prepare and execute of one `FETCH` for all the rows, and the
-  `COMMIT`. That is 9 round trips; the measurement agrees to within one.
+- **Every statement on a read-only session costs 2 round trips**, the same
+  as on a read-write one: `SELECT 1` takes 170 ms at +80 ms. It used to be
+  4 (343 ms): before each statement the driver ran
+  `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` and then read back
+  `transaction_read_only`, two round trips, before it prepared and executed.
+  Now `ensure_read_only` (`crates/driver-postgres/src/lib.rs`, see its
+  comment) reads the transaction's mode, the default and whether a
+  transaction block is open, and restores the default, all in one message,
+  and `execute` pipelines the prepare right behind it on the same
+  connection; the statement itself is sent only after the check has
+  answered. Right after a statement flipped the default, outside a
+  transaction, the check asks the server once more: 3 round trips for that
+  one statement. `round_trips_per_statement_on_a_read_only_session` in
+  `tests/live_pg.rs` counts these through the same proxy at +100 ms.
+- The app's 20,000-row read is about 8 round trips (707 ms at +80 ms, about
+  44 ms of it work; it was 883 ms), because a capped read goes through a
+  cursor. Reading `run_cursor` in `crates/driver-postgres/src/lib.rs`: the
+  read-only check together with the prepare of the statement, `BEGIN`, a
+  prepare and execute of the `DECLARE`, a prepare and execute of one `FETCH`
+  for all the rows, and the `COMMIT`. That is 7 round trips; the
+  measurement agrees to within one, as it did before at 9.
 - Metadata requests are about 5 round trips each: the 12-request walk of
   `shop` took 4.8 s at +80 ms. At 10,000 tables (section 6) the walk would be
   roughly 10,000 × 5 × RTT, over an hour at 80 ms; that was not run.
@@ -479,8 +490,8 @@ What the round-trip counts say (time at +80 ms divided by 80 ms):
 - Cancel is about 1 round trip without TLS and about 3 with it (the cancel
   connection does its own TLS handshake).
 
-These are counts, not recommendations: whether to pipeline the read-only
-check or batch metadata is a design decision outside this measurement.
+These are counts, not recommendations: whether to batch metadata is a
+design decision outside this measurement.
 
 SSH tunnels: **not measured.** The app's SSH tunnel needs an SSH server and
 credentials, and there was none to use without touching the user's
