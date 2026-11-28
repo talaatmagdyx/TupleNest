@@ -66,7 +66,9 @@ def _point(b):
 
 
 _GY = 4 * pow(5, P - 2, P) % P
-G = (_x(_GY, 0), _GY, 1, _x(_GY, 0) * _GY % P)
+_GX = _x(_GY, 0)
+assert _GX is not None
+G = (_GX, _GY, 1, _GX * _GY % P)
 
 
 def ed25519_verify(pub, msg, sig):
