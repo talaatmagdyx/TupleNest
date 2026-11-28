@@ -7,6 +7,8 @@
  * too, but this says why.
  */
 
+import { appReady, openEditor, shownText, welcomeScreen } from "../support/app.js";
+
 describe("the app comes up", () => {
   it("renders the shell rather than a blank window", async () => {
     // A blank WebView is the specific failure this whole suite exists to
@@ -29,16 +31,28 @@ describe("the app comes up", () => {
   });
 
   it("starts disconnected, and says so", async () => {
-    await expect($(".titlebar")).toHaveText(expect.stringContaining("Not connected"));
+    // The connection switcher's own label rather than the whole titlebar. The
+    // name is what gives way first in a narrow window, so this also fails if
+    // it is squeezed out or cut short. `shownText` explains why not getText.
+    await browser.waitUntil(async () => (await shownText(".titlebar .conn-switch .name")) === "Not connected", {
+      timeoutMsg: 'expected the titlebar to show "Not connected" in full',
+    });
   });
 });
 
 describe("the editor works with no server", () => {
+  // On a fresh install the first-run tour sits over everything.
+  before(appReady);
+
   it("accepts typing while disconnected", async () => {
     // This regressed once already: the editor was disabled until a connection
     // was up, which is exactly when you want to draft a query.
-    const editor = await $('textarea[aria-label="SQL editor"]');
-    await editor.waitForExist();
+    //
+    // Disconnected, the main area opens on the Welcome screen, and the editor
+    // is not mounted behind it. Getting past it is part of what is proved: a
+    // user with no server can still reach the editor, by clicking the tab.
+    await expect(welcomeScreen()).toBeDisplayed();
+    const editor = await openEditor();
     await editor.setValue("select 1 -- typed by the smoke test");
     await expect(editor).toHaveValue(/typed by the smoke test/);
   });
@@ -52,15 +66,41 @@ describe("the editor works with no server", () => {
     // The label sits in a child the driver does not return from getText on the
     // container — the palette reads as "⌕📋ACTION" — so a text assertion here
     // would be testing the driver, not the filtering.
+    //
+    // Whenever anything is typed, the palette also offers "Ask the assistant:
+    // …" as a row of its own, in its own group, whatever the text. That row is
+    // not a match, so it is counted apart: the filter must leave exactly one
+    // command, and nothing besides that offer.
     await search.setValue("Analyze");
-    await browser.waitUntil(async () => (await $$(".pal-item")).length === 1, {
-      timeoutMsg: "expected exactly one command to survive the filter",
-    });
+    await browser.waitUntil(
+      async () => {
+        const r = await paletteRows();
+        return r.matches === 1 && r.assistant === 1;
+      },
+      { timeoutMsg: "expected exactly one command to survive the filter" },
+    );
 
     await search.setValue("zzzz-no-such-command");
-    await browser.waitUntil(async () => (await $$(".pal-item")).length === 0, {
-      timeoutMsg: "expected a nonsense query to match nothing",
-    });
+    await browser.waitUntil(
+      async () => {
+        const r = await paletteRows();
+        return r.matches === 0 && r.assistant === 1;
+      },
+      { timeoutMsg: "expected a nonsense query to match nothing" },
+    );
     await browser.keys(["Escape"]);
   });
 });
+
+/** The palette's rows, split into real matches and the assistant offer, told
+ *  apart by the type tag the palette puts on each row's icon (`t-<type>`). */
+async function paletteRows() {
+  const rows = await $$('[role="listbox"][aria-label="Commands and tables"] .pal-item');
+  let matches = 0;
+  let assistant = 0;
+  for (const row of rows) {
+    if (await row.$(".pic.t-assistant").isExisting()) assistant++;
+    else matches++;
+  }
+  return { matches, assistant };
+}

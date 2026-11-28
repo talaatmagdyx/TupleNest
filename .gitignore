@@ -17,3 +17,6 @@ coverage
 *.key
 *.key.pub
 .tuplenest-keys/
+
+# Failure screenshots from the WebDriver smoke suite.
+e2e/screenshots/

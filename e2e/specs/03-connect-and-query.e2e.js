@@ -11,6 +11,8 @@
  * particular host.
  */
 
+import { appReady, shownText } from "../support/app.js";
+
 const PG = {
   host: process.env.PGHOST || "localhost",
   port: process.env.PGPORT || "5432",
@@ -45,6 +47,10 @@ const byLabel = async (text) => {
 };
 
 describe("connecting to a real server", () => {
+  // Nothing may sit over the form: the tour's text mentions PostgreSQL too,
+  // and an open tour would also take the clicks.
+  before(appReady);
+
   it("opens the connection editor", async () => {
     const plus = await $('button.plus[title="New connection"]');
     await plus.waitForExist();
@@ -70,7 +76,13 @@ describe("connecting to a real server", () => {
     // Test runs the staged probe (DNS, TCP, then a real handshake). Waiting on
     // the server version rather than a generic "ok" means a probe that passed
     // DNS and stopped cannot satisfy this.
-    await expect($(".modal")).toHaveText(expect.stringContaining("PostgreSQL"), { timeout: 60000 });
+    //
+    // Read from the form's own test panel. This used to read the whole modal
+    // for "PostgreSQL", and the form says "PostgreSQL" in its static copy, so
+    // that passed before the probe had answered at all. The panel's summary is
+    // "OK — server <version>" only once every stage, the version query
+    // included, has passed.
+    await expect($(".modal .test-panel")).toHaveText(/OK — server \d+/, { timeout: 60000 });
   });
 
   it("saves the password to the OS credential store and connects", async () => {
@@ -78,7 +90,11 @@ describe("connecting to a real server", () => {
     // Connected state is what the titlebar and the ambient window frame both
     // key off; `.env-frame` only appears once a session is live.
     await expect($(".shell")).toHaveElementClass("env-frame", { timeout: 60000 });
-    await expect($(".titlebar")).toHaveText(expect.stringContaining("smoke"));
+    // The switcher names the live connection, in full. `shownText` explains
+    // why this is not getText.
+    await browser.waitUntil(async () => (await shownText(".titlebar .conn-switch .name")) === "smoke", {
+      timeoutMsg: 'expected the titlebar to show the connection name "smoke"',
+    });
   });
 
   it("names the server and the platform once a session is live", async () => {

@@ -1,7 +1,7 @@
 import os from "os";
 import path from "path";
 import { spawn } from "child_process";
-import { existsSync } from "fs";
+import { existsSync, mkdirSync } from "fs";
 
 /**
  * WebdriverIO config for the TupleNest smoke tests.
@@ -104,8 +104,21 @@ export const config = {
     });
   },
 
+  // What the window looked like when a test failed. The workflow uploads the
+  // directory; a WebDriver error says what was missing, the picture says why.
+  afterTest: async (test, _context, { passed }) => {
+    if (passed) return;
+    mkdirSync(SCREENSHOTS, { recursive: true });
+    const name = `${test.parent} ${test.title}`.replace(/[^\w.-]+/g, "_").slice(0, 120);
+    await browser.saveScreenshot(path.join(SCREENSHOTS, `${name}.png`)).catch((e) => {
+      console.error("could not save a failure screenshot:", e.message);
+    });
+  },
+
   afterSession: () => stopDriver(),
 };
+
+const SCREENSHOTS = path.resolve("screenshots");
 
 let tauriDriver;
 let exiting = false;

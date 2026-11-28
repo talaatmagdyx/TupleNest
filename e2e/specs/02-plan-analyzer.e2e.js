@@ -10,6 +10,8 @@
  * The plan below is written by hand, not captured from a real database.
  */
 
+import { appReady } from "../support/app.js";
+
 const PLAN = [
   "Hash Join  (cost=1.09..2.34 rows=4 width=68) (actual time=0.041..0.093 rows=4 loops=1)",
   "  Hash Cond: (o.customer_id = c.id)",
@@ -23,6 +25,9 @@ const PLAN = [
 ].join("\n");
 
 describe("analysing a pasted plan", () => {
+  // A start-up dialog (the first-run tour) would take the rail's click.
+  before(appReady);
+
   it("opens from the activity rail without a connection", async () => {
     const rail = await $('button.rail-btn[title="Analyze a pasted plan"]');
     await rail.waitForExist();
@@ -52,7 +57,8 @@ describe("analysing a pasted plan", () => {
     );
     // The format chip going green is the parser's own verdict on the input,
     // reached before anything is rendered.
-    await expect($(".fmt-chip.ok")).toExist();
+    // And it read it as text, the format this plan is in, not as JSON.
+    await expect($(".fmt-chip.ok")).toHaveText("TEXT PLAN");
   });
 
   it("renders the tree, including the node that discarded rows", async () => {

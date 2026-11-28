@@ -281,8 +281,21 @@ jobs:
             # be non-empty: an empty one does not create the login keyring, so
             # the daemon owns the bus name but has no collection to store into.
             eval "$(echo -n smoke | gnome-keyring-daemon --unlock --daemonize --components=secrets)"
-            xvfb-run --auto-servernum npm test
+            # A laptop-sized screen. xvfb-run defaults to 640x480, smaller than
+            # the 1200x800 window the app asks for, so the window hung off the
+            # edge of the display. The layout specs should run on a screen a
+            # user could have.
+            xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" npm test
           '
+
+      - name: Keep the failure screenshots (Linux)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-screenshots-linux
+          path: e2e/screenshots/*.png
+          retention-days: 3
+          if-no-files-found: ignore
 
       # The app's own log is far more useful than the WebDriver transcript when
       # the window opened and then something inside it went wrong.
