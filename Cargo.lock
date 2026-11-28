@@ -6449,6 +6449,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "icu_collator",
+ "libc",
  "reqwest",
  "rusqlite",
  "rustls",

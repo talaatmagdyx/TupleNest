@@ -15,7 +15,7 @@ use tuplenest_credential_store::{CredentialStore, Secret};
 use tuplenest_driver_api::SecretRef;
 use tuplenest_workspace_store::Store;
 
-use super::{anthropic, ollama};
+use super::{anthropic, claude_code, ollama};
 
 /// The settings row. Reserved: only the assistant commands read or write it.
 pub const SETTINGS_KEY: &str = "assistant";
@@ -25,6 +25,8 @@ pub const SETTINGS_KEY: &str = "assistant";
 pub enum Provider {
     Anthropic,
     Ollama,
+    /// The user's own Claude Code CLI, signed in by them (`"claudecode"`).
+    ClaudeCode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,6 +40,10 @@ pub struct AssistantConfig {
     /// The user's remembered opt-in to Ollama's cloud models, which run on
     /// ollama.com. Off by default; `assistant_ask` refuses them without it.
     pub ollama_allow_cloud: bool,
+    /// Claude via the user's own Claude Code. Off by default.
+    pub claude_code_enabled: bool,
+    /// An explicit path to `claude`, checked before PATH and the usual places.
+    pub claude_code_path: Option<String>,
     pub default_provider: Option<Provider>,
     pub default_model: Option<String>,
 }
@@ -50,6 +56,8 @@ impl Default for AssistantConfig {
             ollama_url: ollama::DEFAULT_URL.to_string(),
             ollama_allow_remote: false,
             ollama_allow_cloud: false,
+            claude_code_enabled: false,
+            claude_code_path: None,
             default_provider: None,
             default_model: None,
         }
@@ -65,6 +73,8 @@ pub struct AssistantSettingsOut {
     pub ollama_url: String,
     pub ollama_allow_remote: bool,
     pub ollama_allow_cloud: bool,
+    pub claude_code_enabled: bool,
+    pub claude_code_path: Option<String>,
     pub default_provider: Option<Provider>,
     pub default_model: Option<String>,
 }
@@ -77,6 +87,8 @@ impl From<&AssistantConfig> for AssistantSettingsOut {
             ollama_url: c.ollama_url.clone(),
             ollama_allow_remote: c.ollama_allow_remote,
             ollama_allow_cloud: c.ollama_allow_cloud,
+            claude_code_enabled: c.claude_code_enabled,
+            claude_code_path: c.claude_code_path.clone(),
             default_provider: c.default_provider,
             default_model: c.default_model.clone(),
         }
@@ -93,6 +105,11 @@ pub struct AssistantSettingsIn {
     /// Missing means off: an older WebView never opts in by accident.
     #[serde(default)]
     pub ollama_allow_cloud: bool,
+    /// Missing means off, as above.
+    #[serde(default)]
+    pub claude_code_enabled: bool,
+    #[serde(default)]
+    pub claude_code_path: Option<String>,
     pub default_provider: Option<Provider>,
     pub default_model: Option<String>,
 }
@@ -122,6 +139,7 @@ pub fn update(store: &Mutex<Store>, input: AssistantSettingsIn) -> Result<Assist
         let ok = match p {
             Provider::Anthropic => anthropic::is_known_model(m),
             Provider::Ollama => ollama::is_valid_model(m),
+            Provider::ClaudeCode => claude_code::is_known_model(m),
         };
         if !ok {
             return Err(format!("{m} is not a model this provider offers."));
@@ -134,15 +152,35 @@ pub fn update(store: &Mutex<Store>, input: AssistantSettingsIn) -> Result<Assist
             ));
         }
     }
+    let path = check_claude_code_path(input.claude_code_path.as_deref())?;
     let mut c = load(store)?;
     c.ollama_enabled = input.ollama_enabled;
     c.ollama_url = url;
     c.ollama_allow_remote = input.ollama_allow_remote;
     c.ollama_allow_cloud = input.ollama_allow_cloud;
+    c.claude_code_enabled = input.claude_code_enabled;
+    c.claude_code_path = path;
     c.default_provider = input.default_provider;
     c.default_model = input.default_model.filter(|m| !m.is_empty());
     save(store, &c)?;
     Ok(c)
+}
+
+/// An explicit `claude` path: absolute, or nothing. Whether the file is safe
+/// to run is checked each time it is used (`claude_code::vet`).
+pub fn check_claude_code_path(p: Option<&str>) -> Result<Option<String>, String> {
+    let Some(p) = p.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    if p.len() > 4096 || p.chars().any(char::is_control) {
+        return Err("That is not a file path.".into());
+    }
+    if !std::path::Path::new(p).is_absolute() {
+        return Err(
+            "Give the full path to claude, for example /Users/you/.local/bin/claude.".into(),
+        );
+    }
+    Ok(Some(p.to_string()))
 }
 
 /// Check the shape of a pasted key without sending it anywhere.
@@ -205,7 +243,11 @@ pub fn remove_key(
         .delete(&SecretRef::new(old))
         .map_err(|e| e.to_string())?;
     if c.default_provider == Some(Provider::Anthropic) {
-        c.default_provider = c.ollama_enabled.then_some(Provider::Ollama);
+        c.default_provider = if c.ollama_enabled {
+            Some(Provider::Ollama)
+        } else {
+            c.claude_code_enabled.then_some(Provider::ClaudeCode)
+        };
         c.default_model = None;
     }
     save(store, &c)?;
@@ -307,6 +349,8 @@ mod tests {
                 ollama_url: "http://localhost:11434".into(),
                 ollama_allow_remote: false,
                 ollama_allow_cloud: false,
+                claude_code_enabled: false,
+                claude_code_path: None,
                 default_provider: Some(Provider::Anthropic),
                 default_model: Some("claude-haiku-5-5".into()),
             },
@@ -347,6 +391,8 @@ mod tests {
             ollama_url: "http://gpu-box.lan:11434/".into(),
             ollama_allow_remote: allow,
             ollama_allow_cloud: false,
+            claude_code_enabled: false,
+            claude_code_path: None,
             default_provider: Some(Provider::Ollama),
             default_model: Some("llama3.2".into()),
         };
@@ -368,6 +414,8 @@ mod tests {
                 ollama_url: ollama::DEFAULT_URL.into(),
                 ollama_allow_remote: false,
                 ollama_allow_cloud: false,
+                claude_code_enabled: false,
+                claude_code_path: None,
                 default_provider: Some(Provider::Anthropic),
                 default_model: Some("gpt-9".into()),
             },
@@ -385,6 +433,8 @@ mod tests {
             ollama_url: ollama::DEFAULT_URL.into(),
             ollama_allow_remote: false,
             ollama_allow_cloud: cloud,
+            claude_code_enabled: false,
+            claude_code_path: None,
             default_provider: Some(Provider::Ollama),
             default_model: Some(model.into()),
         };
@@ -401,6 +451,59 @@ mod tests {
         )
         .unwrap();
         assert!(!old.ollama_allow_cloud);
+    }
+
+    fn claude_code_input(
+        enabled: bool,
+        path: Option<&str>,
+        model: Option<&str>,
+    ) -> AssistantSettingsIn {
+        AssistantSettingsIn {
+            ollama_enabled: false,
+            ollama_url: ollama::DEFAULT_URL.into(),
+            ollama_allow_remote: false,
+            ollama_allow_cloud: false,
+            claude_code_enabled: enabled,
+            claude_code_path: path.map(str::to_string),
+            default_provider: model.map(|_| Provider::ClaudeCode),
+            default_model: model.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn claude_code_is_off_by_default_and_remembered_when_turned_on() {
+        let s = store();
+        let c = load(&s).unwrap();
+        assert!(!c.claude_code_enabled && c.claude_code_path.is_none());
+        let abs = if cfg!(windows) {
+            r"C:\tools\claude.exe"
+        } else {
+            "/opt/tools/claude"
+        };
+        let c = update(&s, claude_code_input(true, Some(abs), Some("sonnet"))).unwrap();
+        assert!(c.claude_code_enabled);
+        assert_eq!(c.claude_code_path.as_deref(), Some(abs));
+        let out = serde_json::to_string(&AssistantSettingsOut::from(&c)).unwrap();
+        assert!(out.contains("\"claudeCodeEnabled\":true"), "{out}");
+        assert!(out.contains("\"defaultProvider\":\"claudecode\""), "{out}");
+        assert!(update(&s, claude_code_input(true, Some("claude"), None))
+            .unwrap_err()
+            .contains("full path"));
+        assert!(
+            update(&s, claude_code_input(true, None, Some("claude-opus-5-5")))
+                .unwrap_err()
+                .contains("not a model")
+        );
+        // A blank path means search; an older WebView turns it off.
+        assert!(update(&s, claude_code_input(true, Some("  "), None))
+            .unwrap()
+            .claude_code_path
+            .is_none());
+        let old: AssistantSettingsIn = serde_json::from_str(
+            r#"{"ollamaEnabled":false,"ollamaUrl":"http://localhost:11434","ollamaAllowRemote":false,"defaultProvider":null,"defaultModel":null}"#,
+        )
+        .unwrap();
+        assert!(!old.claude_code_enabled);
     }
 
     #[test]

@@ -33,7 +33,147 @@ the client does.
 | **TLS** | Connection | `verify-full` is the default for new PostgreSQL connections and fails closed | You can choose a weaker mode per connection |
 | **SSH tunnels** | Connection | Host keys are verified. Key files with a passphrase work, with the passphrase kept in the keychain | |
 | **Credentials** | Storage | Passwords, passphrases and API keys live in the OS keychain (Keychain, Credential Manager, Secret Service). The window gets opaque references only | On Linux this needs a running keyring daemon |
+| **Claude via your Claude Code** | App | Off by default. Runs your own signed-in `claude` with no tools, no MCP servers, no hooks, no settings files and no saved session, in an empty private folder; the prompt goes on stdin. See [below](#claude-via-your-claude-code) | Claude Code's built-in plugins, its telemetry and managed settings still apply |
 | **MCP access** | App + database | Off per connection by default. *Read only* uses a database-enforced read-only session. Statements the guard would ask about are refused | A client you enable receives the rows its queries return |
+
+## Claude via your Claude Code
+
+An assistant provider that runs the user's own Claude Code CLI as a local
+subprocess, for people without an Anthropic API key. It is off until the user
+turns it on in Settings › Assistant. The code is
+`apps/desktop/src-tauri/src/assistant/claude_code.rs`.
+
+### Anthropic's conditions, and how they are met
+
+Anthropic's [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance)
+("Can customers offer Claude Code in their products?") sets the conditions for
+running Claude Code in another product:
+
+| Condition | What TupleNest does |
+|---|---|
+| The binary is not modified, and no built-in sign-in method is removed, disabled or restricted | TupleNest does not ship, patch, wrap or download Claude Code. It runs the `claude` the user installed, as published. It passes no flag that changes how Claude Code signs in. It does **not** use `--bare`, because bare mode skips the keychain and OAuth sign-in |
+| No paying for, reselling or intermediating usage; each user signs in with their own credentials, billed to them | TupleNest has no account, server or key of its own. Each request runs under the user's own Claude Code sign-in (subscription, API key, or Bedrock, Google Cloud or Foundry) and counts against their own plan. Nothing is proxied |
+| Claude.ai sign-in is not offered in the product, and Claude credentials are not collected, stored or intermediated; sign-in completes through Anthropic's own flow | TupleNest implements no authentication, OAuth, token refresh or billing. It never reads, copies, stores or passes `~/.claude/.credentials.json`, a keychain item or a token. If Claude Code is not signed in, it tells the user to run `claude` in a terminal and use `/login` |
+| The Claude Code name is used only in plain text ("runs Claude Code"), not as a product, feature or company name or logo, and not to suggest endorsement | The provider is labelled "Claude via your Claude Code", described as "Runs Claude Code…". There is no logo, and no feature named after it |
+
+### How it is run
+
+**Discovery.** The path set in Settings, if any, and only that. Otherwise each
+absolute `PATH` entry, then the documented install locations:
+`~/.local/bin/claude` (native installer), `/opt/homebrew/bin/claude` and
+`/usr/local/bin/claude` (Homebrew), `/usr/bin/claude` (apt, dnf, apk), the old
+`~/.claude/local/claude`, and on Windows `%USERPROFILE%\.local\bin\claude.exe`
+and `%APPDATA%\npm\claude.cmd`. A GUI app on macOS has a minimal `PATH`,
+which is why the fixed locations are searched. On Windows a native
+`claude.exe` anywhere is preferred over any `.cmd` shim. Each candidate is
+resolved to an absolute path with symlinks followed and must be a regular
+executable file. On Unix the file, its folder and the folder of the link that
+led to it are refused if group- or world-writable or owned by a user other
+than you or root, and the message says which and why.
+
+**No shell.** The program is started directly with an argument list of
+constants. The question, SQL, error and schema go on **stdin**, never in argv,
+where other local users could read them in the process list. The system
+prompt in argv is one of the four fixed texts every provider uses; anything
+else is refused. A Windows `.cmd` shim can only be started by `cmd.exe`: Rust's
+standard library does that and quotes each argument for it, and TupleNest
+first checks that no argument contains a `cmd.exe` metacharacter
+(`" % ! ^ & | < >` or a line break), joining the system prompt onto one line.
+Install the native `claude.exe` to avoid `cmd.exe` altogether.
+
+**The command line**, verified against Claude Code 2.1.328:
+
+```text
+claude -p --output-format stream-json --verbose --include-partial-messages
+  --no-session-persistence --tools "" --disallowedTools "*" "mcp__*"
+  --strict-mcp-config --disable-slash-commands --setting-sources ""
+  --settings <cache>/claude-code/settings.json --permission-mode default
+  [--permission-prompts none] [--safe-mode] [--restricted]
+  --system-prompt <TupleNest's system prompt> [--model sonnet|opus|haiku]
+```
+
+The flags in brackets are added when `claude --help` lists them; a Claude Code
+whose help lacks any of the others is refused as too old. `settings.json`
+holds `{"disableAllHooks":true}`. Every request is a new session; `--continue`
+and `--resume` are never used.
+
+**Environment.** The child gets TupleNest's environment with three kinds of
+change, and nothing else:
+
+- removed: markers a parent Claude Code session sets in programs it starts
+  (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ID`,
+  `CLAUDE_CODE_SIMPLE` and the others in `NESTING_MARKERS`), which matter only
+  when TupleNest was itself launched from inside a Claude Code session;
+- removed: TupleNest's own (`TUPLENEST_*`, and the `PGPASSWORD`, `PGPASSFILE`,
+  `PGSERVICE`, `PGSERVICEFILE` it uses for `pg_dump`);
+- added: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. Neither is a secret.
+
+Everything else passes through, including the user's own `ANTHROPIC_*`,
+`CLAUDE_*`, Bedrock, Vertex and Foundry variables and proxies, so Claude Code
+finds its own sign-in and provider. TupleNest reads none of them.
+
+**Working directory.** `<cache>/claude-code/cwd`, inside a 0700 folder
+TupleNest owns, emptied before each run. So no project `CLAUDE.md`,
+`.claude/settings.json` or `.mcp.json` is found there.
+
+**Streaming, limits, cancel.** `stream-json` lines are read as NDJSON; only
+main-conversation `text_delta`s become answer text, and the `result` line ends
+the run (`is_error` or a non-`success` subtype is an error). Limits: 180 s in
+all, 60 s with no output, 1 MB of answer text, 2 MB per line, 8 MB of output.
+Cancel, a limit or a timeout kills the process and its children (a process
+group on Unix, `taskkill /T /F` on Windows), and the process is always reaped.
+No console window opens on Windows (`CREATE_NO_WINDOW`). Only the outcome is
+logged, never the prompt, the answer or what Claude Code printed.
+
+### Isolation, as verified
+
+Checked with real runs of Claude Code 2.1.328 on macOS, signed in with a
+subscription, a minimal environment and an empty working directory:
+
+| Check | Result |
+|---|---|
+| Sign-in reused with `--setting-sources ""`, `--safe-mode` and `--restricted` | Yes. `apiKeySource: "none"`, the answer streamed; auth is not a setting |
+| User `SessionStart` hooks | Ran without `disableAllHooks` (four did, two adding text to the conversation). None ran with it |
+| `~/.claude/CLAUDE.md` | Loaded without isolation (the model quoted it). Not loaded with `--setting-sources ""`, nor with `--safe-mode --restricted` |
+| User plugins, agents, skills | 18 user plugins and their agents loaded without isolation. With `--setting-sources ""`, or with `--safe-mode --restricted`, only Claude Code's four built-in plugins and built-in agents remain; `skills`, `slash_commands`, `tools` and `mcp_servers` are empty |
+| `--system-prompt` | Replaces the default prompt, but Claude Code still tells the model the working directory and OS |
+| The working directory | Still empty after the run |
+| Not signed in (a throwaway `HOME`, no credentials copied) | `result` with `is_error: true` and `Not logged in · Please run /login`, exit code 1 |
+
+### What cannot be isolated
+
+- **Claude Code's built-in plugins and agents** (in 2.1.328:
+  `cc-plugin-agents-md`, `cc-plugin-telemetry`, `cc-plugin-privacy`,
+  `cc-plugin-plugin-authoring`) still load. With no tools and no slash
+  commands they cannot be invoked, but they are part of the run.
+- **Managed settings** (an organization's policy, including managed hooks)
+  always apply; only an administrator can change them.
+- **Claude Code's own telemetry, error reporting and auto-update checks**
+  follow the user's Claude Code configuration. TupleNest does not change them.
+- **Environment details.** Claude Code tells the model the working directory
+  (whose path contains the OS user name on most systems) and the platform,
+  even with `--system-prompt`.
+- **What `--bare` would also skip** — keychain reads, plugin sync, background
+  prefetches — cannot be turned off without breaking subscription sign-in.
+  `--safe-mode` and `--restricted` cover most of the rest when available; on
+  an older Claude Code without them, `--setting-sources ""` and the two
+  environment variables above are what keep `CLAUDE.md`, user plugins and
+  memory out.
+- **Ancestor files.** Claude Code looks for `CLAUDE.md` in the folders above
+  the working directory; the settings and variables above turn that off, but
+  that is Claude Code's behaviour to keep, not something TupleNest enforces.
+
+### Open question
+
+The legal page addresses "preinstalling or running Claude Code in your
+products or services". TupleNest neither ships nor hosts Claude Code: it runs
+the copy each user installed and signed in to on their own computer, sends no
+usage through anything of its own, and does not handle credentials. Whether
+that counts as "intermediating" usage, and whether a product that does this
+must itself accept Anthropic's Commercial Terms, is not settled by the
+published text. **Before promoting this feature, the owner should get written
+confirmation from Anthropic** that this use is allowed.
 
 ## Release integrity
 

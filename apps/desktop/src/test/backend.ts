@@ -185,12 +185,15 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   // state. Tests that ask it something install their own handlers.
   assistant_models: () => ({ options: [], defaultProvider: null, defaultModel: null, ollamaError: null }),
   assistant_ollama_test: () => [],
+  assistant_claude_code_status: () => ({ path: null, version: null, error: "Claude Code was not found on this computer." }),
   assistant_settings_get: () => ({
     anthropicConfigured: false,
     ollamaEnabled: false,
     ollamaUrl: "http://localhost:11434",
     ollamaAllowRemote: false,
     ollamaAllowCloud: false,
+    claudeCodeEnabled: false,
+    claudeCodePath: null,
     defaultProvider: null,
     defaultModel: null,
   }),

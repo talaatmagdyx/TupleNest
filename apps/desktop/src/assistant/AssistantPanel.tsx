@@ -37,6 +37,7 @@ const keyOf = (o: ModelOption) => `${o.provider}:${o.model}`;
 
 const GROUPS = [
   { provider: "anthropic", cloud: false, label: "Claude · your key" },
+  { provider: "claudecode", cloud: false, label: "Claude · via your Claude Code" },
   { provider: "ollama", cloud: false, label: "Local · Ollama" },
   { provider: "ollama", cloud: true, label: "Cloud via ollama.com · leaves this computer" },
 ] as const;
@@ -52,6 +53,7 @@ export default function AssistantPanel(p: Props) {
   const [options, setOptions] = useState<ModelOption[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [ollamaError, setOllamaError] = useState<string | null>(null);
+  const [claudeCodeError, setClaudeCodeError] = useState<string | null>(null);
   const [pick, setPick] = useState<string>("");
   const [mode, setMode] = useState<"chat" | "write">("chat");
   const [draft, setDraft] = useState("");
@@ -66,6 +68,7 @@ export default function AssistantPanel(p: Props) {
         if (!live) return;
         setOptions(m.options);
         setOllamaError(m.ollamaError);
+        setClaudeCodeError(m.claudeCodeError ?? null);
         setLoadError(null);
         // A cloud model is never picked for the user: only by hand.
         const local = m.options.filter((o) => !o.cloud);
@@ -171,17 +174,19 @@ export default function AssistantPanel(p: Props) {
           <div className="ap-empty">
             <div className="ap-empty-title">No assistant is set up</div>
             <p>
-              Add your own Anthropic API key, or point TupleNest at Ollama running on this computer. Keys are
-              kept in the OS keychain.
+              Add your own Anthropic API key, point TupleNest at Ollama running on this computer, or use Claude
+              through the Claude Code you already have installed and signed in. Keys are kept in the OS keychain.
             </p>
             {loadError && <p className="ap-error">{loadError}</p>}
             {ollamaError && <p className="ap-error">{ollamaError}</p>}
+            {claudeCodeError && <p className="ap-error">{claudeCodeError}</p>}
             <button className="btn primary" onClick={p.onOpenSettings}>
               Open Settings › Assistant
             </button>
           </div>
         )}
         {!empty && options !== null && ollamaError && <div className="ap-warn">{ollamaError}</div>}
+        {!empty && options !== null && claudeCodeError && <div className="ap-warn">{claudeCodeError}</div>}
         {chosen?.cloud && (
           <div className="ap-warn" role="note">
             {chosen.model} runs on ollama.com, not this computer: your question, the query and table names are sent

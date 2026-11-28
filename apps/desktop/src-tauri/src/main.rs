@@ -754,6 +754,8 @@ fn main() {
             assistant::assistant_key_remove,
             assistant::assistant_anthropic_test,
             assistant::assistant_ollama_test,
+            assistant::assistant_claude_code_status,
+            assistant::assistant_claude_code_test,
             assistant::assistant_models,
             assistant::assistant_ask,
             assistant::assistant_cancel

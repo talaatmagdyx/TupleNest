@@ -14,6 +14,8 @@ const BASE: S = {
   ollamaUrl: OLLAMA_DEFAULT_URL,
   ollamaAllowRemote: false,
   ollamaAllowCloud: false,
+  claudeCodeEnabled: false,
+  claudeCodePath: null,
   defaultProvider: null,
   defaultModel: null,
 };
@@ -232,6 +234,61 @@ describe("Settings › Assistant — Ollama", () => {
     const { user } = await mount();
     await user.selectOptions(screen.getByRole("combobox", { name: "Default model" }), "");
     await waitFor(() => expect(current.defaultProvider).toBeNull());
+  });
+});
+
+describe("Settings › Assistant — Claude via your Claude Code", () => {
+  const FOUND = { path: "/Users/me/.local/share/claude/versions/2.1.328", version: "2.1.328 (Claude Code)", error: null };
+
+  it("is off by default, says what it runs, and never uses the name as a product name", async () => {
+    await mount();
+    const toggle = screen.getByRole("switch", { name: "Use Claude via your Claude Code" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Claude via your Claude Code")).toBeInTheDocument();
+    expect(screen.getByText(/Runs Claude Code/)).toHaveTextContent(/does not sign in for you/);
+    expect(screen.queryByRole("textbox", { name: "Path to claude" })).not.toBeInTheDocument();
+    expect(be.sent("assistant_claude_code_status")).toHaveLength(0);
+  });
+
+  it("turned on, shows the claude it found and its version, and offers its models as the default", async () => {
+    be.on("assistant_claude_code_status", () => FOUND);
+    const { user } = await mount();
+    await user.click(screen.getByRole("switch", { name: "Use Claude via your Claude Code" }));
+    await waitFor(() => expect(current.claudeCodeEnabled).toBe(true));
+    const found = await screen.findByLabelText("Claude Code found");
+    expect(found).toHaveTextContent(FOUND.path);
+    expect(found).toHaveTextContent("2.1.328 (Claude Code)");
+    const picker = screen.getByRole("combobox", { name: "Default model" });
+    expect(picker.querySelector('option[value="claudecode:sonnet"]')).toHaveTextContent("Claude Sonnet · via your Claude Code");
+    await user.selectOptions(picker, "claudecode:default");
+    await waitFor(() => expect(current).toMatchObject({ defaultProvider: "claudecode", defaultModel: "default" }));
+  });
+
+  it("tests: signed in and working, or the sign-in message", async () => {
+    current = { ...BASE, claudeCodeEnabled: true };
+    be.on("assistant_claude_code_status", () => FOUND);
+    be.on("assistant_claude_code_test", () => "Signed in and working (2.1.328 (Claude Code)).");
+    const { user } = await mount();
+    await user.click(screen.getByRole("button", { name: "Test Claude Code" }));
+    expect(await screen.findByText(/Signed in and working/)).toBeInTheDocument();
+    be.on("assistant_claude_code_test", () => {
+      throw new Error("Claude Code is not signed in (it said: “Not logged in · Please run /login”). Open a terminal, run `claude`, and sign in with /login.");
+    });
+    await user.click(screen.getByRole("button", { name: "Test Claude Code" }));
+    expect(await screen.findByText(/run `claude`, and sign in with \/login/)).toBeInTheDocument();
+  });
+
+  it("saves an explicit path, and says when none is found", async () => {
+    current = { ...BASE, claudeCodeEnabled: true };
+    be.on("assistant_claude_code_status", () => ({ path: null, version: null, error: "Claude Code was not found on this computer." }));
+    const { user } = await mount();
+    expect(await screen.findByLabelText("Claude Code found")).toHaveTextContent("was not found");
+    const input = screen.getByRole("textbox", { name: "Path to claude" });
+    await user.type(input, "/opt/tools/claude");
+    await user.click(screen.getByRole("button", { name: "Save path" }));
+    await waitFor(() => expect(current.claudeCodePath).toBe("/opt/tools/claude"));
+    // Asked again for the new path.
+    await waitFor(() => expect(be.sent("assistant_claude_code_status").length).toBeGreaterThan(1));
   });
 });
 
