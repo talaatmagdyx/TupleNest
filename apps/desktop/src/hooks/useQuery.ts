@@ -74,10 +74,28 @@ export type RunOptions = {
   force?: boolean;
   /** Bound $1..$n values. `undefined` means "not asked yet". */
   params?: unknown[];
+  /** Run it as a dry run (`pg_dry_run`): executed, then rolled back. The
+   *  guard and the parameters are asked for exactly as for Run. */
+  dryRun?: boolean;
 };
+
+/** The backend titles a dry run whose rollback failed this way
+ *  (`DRY_RUN_NOT_ROLLED_BACK` in driver-api). */
+export const DRY_RUN_NOT_ROLLED_BACK = "Dry run NOT rolled back";
+
+export function isNotRolledBack(message: string): boolean {
+  return message.replace(/^Error:\s*/, "").startsWith(DRY_RUN_NOT_ROLLED_BACK);
+}
+
+/** The label a dry run's result carries, everywhere it is shown. */
+export function dryRunLabel(r: QueryResult): string {
+  const n = r.rowsAffected ?? 0;
+  return `Dry run, rolled back: ${n.toLocaleString()} row${n === 1 ? "" : "s"} would change`;
+}
 
 /** The line under the toolbar after a run. */
 export function statusText(r: QueryResult): string {
+  if (r.dryRun) return `${dryRunLabel(r)} (${r.elapsedMs}ms)`;
   if (r.columns.length === 0) {
     return `${r.rowsAffected ?? 0} row(s) affected in ${r.elapsedMs}ms`;
   }
@@ -104,6 +122,7 @@ export function announceText(outcome: { result: QueryResult } | { error: string 
     return isCancelled(outcome.error) ? "Cancelled" : `Error: ${firstLine(outcome.error)}`;
   }
   const r = outcome.result;
+  if (r.dryRun) return dryRunLabel(r);
   if (r.columns.length === 0) {
     const n = r.rowsAffected ?? 0;
     return `${n.toLocaleString()} row${n === 1 ? "" : "s"} affected`;
@@ -188,7 +207,10 @@ export function useQuery(): Query {
     setStatus(null);
     try {
       markRunStart();
-      const r = await invoke<QueryResult>("pg_query", { sql, params: opts.params ?? null });
+      const r = await invoke<QueryResult>(opts.dryRun ? "pg_dry_run" : "pg_query", {
+        sql,
+        params: opts.params ?? null,
+      });
       if (mine !== token.current) return { kind: "blocked", reason: "stale" };
       markResult(r.columns.length > 0 && r.storedRows > 0);
       setResult(r);

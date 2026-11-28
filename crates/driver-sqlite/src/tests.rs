@@ -808,3 +808,270 @@ async fn a_full_sink_gets_counts_not_rows() {
     assert_eq!(summary.rows_returned, 5000);
     assert_eq!(*sink.seen.lock().unwrap(), BATCH_SIZE);
 }
+
+fn dry(sql: &str, verb: DmlVerb, with_returning: Option<&str>) -> DryRunRequest {
+    DryRunRequest {
+        query: req(sql),
+        verb,
+        with_returning: with_returning.map(str::to_string),
+    }
+}
+
+async fn ints(s: &mut SqliteSession, sql: &str) -> Vec<Vec<CellValue>> {
+    let sink = Collect::default();
+    s.execute(req(sql), &sink).await.unwrap();
+    sink.rows()
+}
+
+async fn dry_run_table() -> (tempfile::TempDir, SqliteSession) {
+    let (d, mut s) = fresh().await;
+    run_sql(
+        &mut s,
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER NOT NULL)",
+    )
+    .await
+    .unwrap();
+    run_sql(&mut s, "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)")
+        .await
+        .unwrap();
+    (d, s)
+}
+
+#[tokio::test]
+async fn dry_run_returns_the_new_rows_and_changes_nothing() {
+    let (_d, mut s) = dry_run_table().await;
+    let sink = Collect::default();
+    let out = s
+        .dry_run(
+            dry(
+                "UPDATE t SET x = x + 1 WHERE id >= 2",
+                DmlVerb::Update,
+                Some("UPDATE t SET x = x + 1 WHERE id >= 2\nRETURNING *"),
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.scope, DryRunScope::Transaction);
+    assert_eq!(out.rows, DryRunRows::Added);
+    assert_eq!(out.execution.rows_affected, Some(2));
+    assert_eq!(
+        sink.rows(),
+        vec![
+            vec![CellValue::Int(2), CellValue::Int(21)],
+            vec![CellValue::Int(3), CellValue::Int(31)],
+        ]
+    );
+    assert!(!s.in_transaction().await.unwrap());
+    assert_eq!(
+        ints(&mut s, "SELECT x FROM t ORDER BY id").await,
+        vec![
+            vec![CellValue::Int(10)],
+            vec![CellValue::Int(20)],
+            vec![CellValue::Int(30)]
+        ]
+    );
+}
+
+#[tokio::test]
+async fn dry_run_of_a_delete_shows_the_rows_it_would_remove() {
+    let (_d, mut s) = dry_run_table().await;
+    let sink = Collect::default();
+    let out = s
+        .dry_run(
+            dry(
+                "DELETE FROM t WHERE id = 1",
+                DmlVerb::Delete,
+                Some("DELETE FROM t WHERE id = 1\nRETURNING *"),
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(1));
+    assert_eq!(
+        sink.rows(),
+        vec![vec![CellValue::Int(1), CellValue::Int(10)]]
+    );
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(3)]]
+    );
+}
+
+#[tokio::test]
+async fn dry_run_inside_a_transaction_rolls_back_only_its_savepoint() {
+    let (_d, mut s) = dry_run_table().await;
+    run_sql(&mut s, "BEGIN").await.unwrap();
+    run_sql(&mut s, "INSERT INTO t VALUES (4, 40)")
+        .await
+        .unwrap();
+    let out = s
+        .dry_run(
+            dry(
+                "DELETE FROM t",
+                DmlVerb::Delete,
+                Some("DELETE FROM t\nRETURNING *"),
+            ),
+            &Collect::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.scope, DryRunScope::Savepoint);
+    assert_eq!(out.execution.rows_affected, Some(4));
+    // The user's transaction is still open, with their insert in it.
+    assert!(s.in_transaction().await.unwrap());
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(4)]]
+    );
+    s.rollback().await.unwrap();
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(3)]]
+    );
+}
+
+#[tokio::test]
+async fn dry_run_that_fails_still_rolls_back() {
+    let (_d, mut s) = dry_run_table().await;
+    // Row 1 changes, then row 2 breaks NOT NULL: the statement fails partway.
+    let failing = "UPDATE t SET x = CASE id WHEN 1 THEN 0 ELSE NULL END";
+    let e = s
+        .dry_run(
+            dry(
+                failing,
+                DmlVerb::Update,
+                Some(&format!("{failing}\nRETURNING *")),
+            ),
+            &Collect::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::ConstraintViolation);
+    assert!(!s.in_transaction().await.unwrap());
+    assert_eq!(
+        ints(&mut s, "SELECT x FROM t WHERE id = 1").await,
+        vec![vec![CellValue::Int(10)]]
+    );
+
+    // Inside a transaction too, and the user's work survives.
+    run_sql(&mut s, "BEGIN").await.unwrap();
+    run_sql(&mut s, "INSERT INTO t VALUES (4, 40)")
+        .await
+        .unwrap();
+    s.dry_run(dry(failing, DmlVerb::Update, None), &Collect::default())
+        .await
+        .unwrap_err();
+    assert!(s.in_transaction().await.unwrap());
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t WHERE x = 0").await,
+        vec![vec![CellValue::Int(0)]]
+    );
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(4)]]
+    );
+    s.rollback().await.unwrap();
+}
+
+/// An INSERT that never ends: only an interrupt stops it.
+const ENDLESS_INSERT: &str = "INSERT INTO t (x) \
+     WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n) SELECT v FROM n";
+
+async fn cancelled_dry_run(s: &mut SqliteSession) -> Box<DriverError> {
+    let handle = s.cancel_handle();
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        handle.cancel().await.unwrap();
+    });
+    let e = s
+        .dry_run(
+            dry(ENDLESS_INSERT, DmlVerb::Insert, None),
+            &Collect::default(),
+        )
+        .await
+        .unwrap_err();
+    canceller.await.unwrap();
+    e
+}
+
+#[tokio::test]
+async fn a_cancelled_dry_run_is_rolled_back() {
+    let (_d, mut s) = dry_run_table().await;
+    let e = cancelled_dry_run(&mut s).await;
+    assert_eq!(e.category, ErrorCategory::Cancelled);
+    assert!(!s.in_transaction().await.unwrap());
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(3)]]
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_dry_run_inside_a_transaction_says_what_became_of_it() {
+    let (_d, mut s) = dry_run_table().await;
+    run_sql(&mut s, "BEGIN").await.unwrap();
+    run_sql(&mut s, "INSERT INTO t VALUES (4, 40)")
+        .await
+        .unwrap();
+    let e = cancelled_dry_run(&mut s).await;
+    if s.in_transaction().await.unwrap() {
+        // Undone to the savepoint: the user's insert is still there.
+        assert_eq!(e.category, ErrorCategory::Cancelled);
+        assert_eq!(
+            ints(&mut s, "SELECT count(*) FROM t").await,
+            vec![vec![CellValue::Int(4)]]
+        );
+        s.rollback().await.unwrap();
+    } else {
+        // SQLite ended the whole transaction: said so, not passed off as a cancel.
+        assert_eq!(e.title, "SQLite rolled back your whole transaction");
+        assert_eq!(
+            ints(&mut s, "SELECT count(*) FROM t").await,
+            vec![vec![CellValue::Int(3)]]
+        );
+    }
+}
+
+#[tokio::test]
+async fn dry_run_leaves_a_statements_own_returning_unchanged() {
+    let (_d, mut s) = dry_run_table().await;
+    let sink = Collect::default();
+    let out = s
+        .dry_run(
+            dry(
+                "INSERT INTO t (x) VALUES (50) RETURNING x * 2 AS doubled",
+                DmlVerb::Insert,
+                None,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.rows, DryRunRows::Own);
+    assert_eq!(sink.columns()[0].name, "doubled");
+    assert_eq!(sink.rows(), vec![vec![CellValue::Int(100)]]);
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(3)]]
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_connection_offers_no_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = read_only_on(&dir).await;
+    let e = s
+        .dry_run(
+            dry(
+                "DELETE FROM t",
+                DmlVerb::Delete,
+                Some("DELETE FROM t\nRETURNING *"),
+            ),
+            &Collect::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::Authorization);
+}

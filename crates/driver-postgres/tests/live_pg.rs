@@ -3664,3 +3664,428 @@ async fn read_only_check_is_not_fooled_by_a_local_default() {
         .await
         .unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// Dry run: a write run and rolled back in one driver call.
+// ---------------------------------------------------------------------------
+
+/// Columns and rows of what a dry run returned.
+#[derive(Default)]
+struct DrySink {
+    columns: Mutex<Vec<String>>,
+    rows: Mutex<Vec<Vec<CellValue>>>,
+}
+
+#[async_trait]
+impl BatchSink for DrySink {
+    async fn deliver(&self, batch: RowBatch) -> Result<(), Box<DriverError>> {
+        let mut cols = self.columns.lock().unwrap();
+        if cols.is_empty() {
+            *cols = batch.columns.iter().map(|c| c.name.clone()).collect();
+        }
+        self.rows.lock().unwrap().extend(batch.rows);
+        Ok(())
+    }
+}
+
+impl DrySink {
+    /// Every row as integers, sorted.
+    fn ints(&self) -> Vec<Vec<i64>> {
+        let mut out: Vec<Vec<i64>> = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| match c {
+                        CellValue::Int(i) => *i,
+                        other => panic!("not an integer: {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+fn dry(sql: &str, verb: DmlVerb, add_returning: bool) -> DryRunRequest {
+    DryRunRequest {
+        query: req(sql),
+        verb,
+        with_returning: add_returning.then(|| format!("{sql}\nRETURNING *")),
+    }
+}
+
+/// A fresh table `name (id int8 primary key, x int8 not null)` holding
+/// (1, 10), (2, 20), (3, 30), on its own connection.
+async fn dry_table(name: &str) -> tuplenest_driver_postgres::PostgresSession {
+    let mut s = PostgresDriver
+        .connect_concrete(test_config())
+        .await
+        .unwrap();
+    s.execute(
+        req(format!("DROP TABLE IF EXISTS public.{name}")),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    s.execute(
+        req(format!(
+            "CREATE TABLE public.{name} (id int8 PRIMARY KEY, x int8 NOT NULL)"
+        )),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    s.execute(
+        req(format!(
+            "INSERT INTO public.{name} VALUES (1, 10), (2, 20), (3, 30)"
+        )),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    s
+}
+
+/// The table's rows, as (id, x), in id order.
+async fn table_rows(
+    s: &mut tuplenest_driver_postgres::PostgresSession,
+    name: &str,
+) -> Vec<Vec<i64>> {
+    let sink = DrySink::default();
+    s.execute(
+        req(format!("SELECT id, x FROM public.{name} ORDER BY id")),
+        &sink,
+    )
+    .await
+    .unwrap();
+    sink.ints()
+}
+
+async fn drop_table(s: &mut tuplenest_driver_postgres::PostgresSession, name: &str) {
+    s.execute(
+        req(format!("DROP TABLE IF EXISTS public.{name}")),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+}
+
+const UNCHANGED: [[i64; 2]; 3] = [[1, 10], [2, 20], [3, 30]];
+
+fn unchanged() -> Vec<Vec<i64>> {
+    UNCHANGED.iter().map(|r| r.to_vec()).collect()
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn dry_run_counts_returns_the_rows_and_leaves_the_table_unchanged() {
+    let t = "tn_dry_basic";
+    let mut s = dry_table(t).await;
+
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry(
+                &format!("UPDATE public.{t} SET x = x + 1 WHERE id >= 2"),
+                DmlVerb::Update,
+                true,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.scope, DryRunScope::Transaction);
+    assert_eq!(out.rows, DryRunRows::Added);
+    assert_eq!(out.execution.rows_affected, Some(2));
+    // UPDATE shows the new values.
+    assert_eq!(sink.ints(), vec![vec![2, 21], vec![3, 31]]);
+    assert!(!s.server_in_transaction().await.unwrap());
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+
+    // DELETE shows the rows that would be removed; INSERT the new ones.
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry(
+                &format!("DELETE FROM public.{t} WHERE id <> 2"),
+                DmlVerb::Delete,
+                true,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(2));
+    assert_eq!(sink.ints(), vec![vec![1, 10], vec![3, 30]]);
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry(
+                &format!("INSERT INTO public.{t} VALUES (4, 40)"),
+                DmlVerb::Insert,
+                true,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(1));
+    assert_eq!(sink.ints(), vec![vec![4, 40]]);
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+    assert!(!s.server_in_transaction().await.unwrap());
+    drop_table(&mut s, t).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn dry_run_inside_a_transaction_rolls_back_only_its_savepoint() {
+    let t = "tn_dry_savepoint";
+    let mut s = dry_table(t).await;
+    // A transaction the user typed BEGIN for, with work of their own in it.
+    s.execute(req("BEGIN"), &NullSink).await.unwrap();
+    s.execute(
+        req(format!("INSERT INTO public.{t} VALUES (4, 40)")),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry(&format!("DELETE FROM public.{t}"), DmlVerb::Delete, true),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.scope, DryRunScope::Savepoint);
+    assert_eq!(out.execution.rows_affected, Some(4));
+    assert_eq!(sink.rows.lock().unwrap().len(), 4);
+
+    // Still in the user's transaction, their insert still there.
+    assert!(s.server_in_transaction().await.unwrap());
+    let mut with_theirs = unchanged();
+    with_theirs.push(vec![4, 40]);
+    assert_eq!(table_rows(&mut s, t).await, with_theirs);
+    s.execute(req("ROLLBACK"), &NullSink).await.unwrap();
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+    drop_table(&mut s, t).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn dry_run_that_fails_midway_still_rolls_back() {
+    let t = "tn_dry_error";
+    let mut s = dry_table(t).await;
+    // Row 1 is changed, then row 2 breaks NOT NULL.
+    let failing = format!("UPDATE public.{t} SET x = CASE WHEN id = 1 THEN 0 ELSE NULL END");
+    let e = s
+        .dry_run(dry(&failing, DmlVerb::Update, true), &DrySink::default())
+        .await
+        .unwrap_err();
+    assert_eq!(e.native_code.as_deref(), Some("23502"), "{e:?}");
+    assert!(!s.server_in_transaction().await.unwrap());
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+
+    // Inside the user's transaction: only the savepoint goes, and the
+    // transaction is not left aborted by the error.
+    s.execute(req("BEGIN"), &NullSink).await.unwrap();
+    s.execute(
+        req(format!("INSERT INTO public.{t} VALUES (4, 40)")),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    s.dry_run(dry(&failing, DmlVerb::Update, true), &DrySink::default())
+        .await
+        .unwrap_err();
+    assert!(s.server_in_transaction().await.unwrap());
+    let mut with_theirs = unchanged();
+    with_theirs.push(vec![4, 40]);
+    assert_eq!(table_rows(&mut s, t).await, with_theirs);
+    s.execute(req("COMMIT"), &NullSink).await.unwrap();
+    assert_eq!(table_rows(&mut s, t).await, with_theirs);
+    drop_table(&mut s, t).await;
+}
+
+/// Updates rows 1 and 2 at once, then sleeps on row 3: a cancel lands with
+/// two rows already changed.
+fn slow_update(t: &str) -> String {
+    format!(
+        "UPDATE public.{t} SET x = x + 1 + \
+         (SELECT 0 FROM pg_sleep(CASE WHEN {t}.id = 3 THEN 30 ELSE 0 END))"
+    )
+}
+
+async fn cancel_soon(
+    s: &tuplenest_driver_postgres::PostgresSession,
+) -> tokio::task::JoinHandle<()> {
+    let handle = s.cancel_handle();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        handle.cancel().await.unwrap();
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn a_cancelled_dry_run_is_rolled_back() {
+    let t = "tn_dry_cancel";
+    let mut s = dry_table(t).await;
+    let canceller = cancel_soon(&s).await;
+    let started = Instant::now();
+    let e = s
+        .dry_run(
+            dry(&slow_update(t), DmlVerb::Update, true),
+            &DrySink::default(),
+        )
+        .await
+        .unwrap_err();
+    canceller.await.unwrap();
+    assert_eq!(e.category, ErrorCategory::Cancelled, "{e:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!s.server_in_transaction().await.unwrap());
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+
+    // In the user's transaction, the cancel undoes the dry run and nothing else.
+    s.execute(req("BEGIN"), &NullSink).await.unwrap();
+    s.execute(
+        req(format!("INSERT INTO public.{t} VALUES (4, 40)")),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    let canceller = cancel_soon(&s).await;
+    let e = s
+        .dry_run(
+            dry(&slow_update(t), DmlVerb::Update, true),
+            &DrySink::default(),
+        )
+        .await
+        .unwrap_err();
+    canceller.await.unwrap();
+    assert_eq!(e.category, ErrorCategory::Cancelled, "{e:?}");
+    assert!(s.server_in_transaction().await.unwrap());
+    let mut with_theirs = unchanged();
+    with_theirs.push(vec![4, 40]);
+    assert_eq!(table_rows(&mut s, t).await, with_theirs);
+    s.execute(req("ROLLBACK"), &NullSink).await.unwrap();
+    drop_table(&mut s, t).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn dry_run_leaves_a_statements_own_returning_unchanged() {
+    let t = "tn_dry_own_returning";
+    let mut s = dry_table(t).await;
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry(
+                &format!("UPDATE public.{t} SET x = x * 2 WHERE id = 3 RETURNING x AS doubled"),
+                DmlVerb::Update,
+                false,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.rows, DryRunRows::Own);
+    assert_eq!(*sink.columns.lock().unwrap(), vec!["doubled".to_string()]);
+    assert_eq!(sink.ints(), vec![vec![60]]);
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+    drop_table(&mut s, t).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn merge_is_dry_run_with_rows_from_pg17_and_the_count_before() {
+    let t = "tn_dry_merge";
+    let mut s = dry_table(t).await;
+    let merge = format!(
+        "MERGE INTO public.{t} AS d USING (VALUES (2::int8, 0::int8), (5, 50)) AS v(id, x) \
+         ON d.id = v.id \
+         WHEN MATCHED THEN UPDATE SET x = v.x \
+         WHEN NOT MATCHED THEN INSERT VALUES (v.id, v.x)"
+    );
+    let version = s.server_version_num();
+    if version < 150_000 {
+        // No MERGE at all before 15: refused by the server, and still undone.
+        let e = s
+            .dry_run(dry(&merge, DmlVerb::Merge, true), &DrySink::default())
+            .await
+            .unwrap_err();
+        assert_eq!(e.native_code.as_deref(), Some("42601"), "{e:?}");
+        assert!(!s.server_in_transaction().await.unwrap());
+        drop_table(&mut s, t).await;
+        return;
+    }
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(dry(&merge, DmlVerb::Merge, true), &sink)
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(2));
+    if tuplenest_driver_postgres::merge_can_return(version) {
+        assert_eq!(out.rows, DryRunRows::Added);
+        // `RETURNING *` on MERGE is the target's columns, then the source's.
+        assert_eq!(sink.ints(), vec![vec![2, 0, 2, 0], vec![5, 50, 5, 50]]);
+    } else {
+        assert_eq!(out.rows, DryRunRows::CountOnly);
+        assert!(sink.rows.lock().unwrap().is_empty());
+    }
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+
+    // Before 17 the RETURNING is not added: the count only, still undone.
+    s.pretend_server_version_num(160_000);
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(dry(&merge, DmlVerb::Merge, true), &sink)
+        .await
+        .unwrap();
+    assert_eq!(out.rows, DryRunRows::CountOnly);
+    assert_eq!(out.execution.rows_affected, Some(2));
+    assert!(sink.rows.lock().unwrap().is_empty());
+    assert!(sink.columns.lock().unwrap().is_empty());
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+    assert!(!s.server_in_transaction().await.unwrap());
+    drop_table(&mut s, t).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn dry_run_is_refused_on_read_only_and_in_a_failed_transaction() {
+    let t = "tn_dry_refused";
+    let mut s = dry_table(t).await;
+
+    let mut cfg = test_config();
+    cfg.read_only = true;
+    let mut ro = PostgresDriver.connect_concrete(cfg).await.unwrap();
+    let e = ro
+        .dry_run(
+            dry(&format!("DELETE FROM public.{t}"), DmlVerb::Delete, true),
+            &DrySink::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::Authorization);
+
+    // A transaction that has already failed takes no savepoint.
+    s.execute(req("BEGIN"), &NullSink).await.unwrap();
+    s.execute(req("SELECT 1/0"), &NullSink).await.unwrap_err();
+    let e = s
+        .dry_run(
+            dry(&format!("DELETE FROM public.{t}"), DmlVerb::Delete, true),
+            &DrySink::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.title.contains("already failed"), "{e:?}");
+    s.execute(req("ROLLBACK"), &NullSink).await.unwrap();
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+    drop_table(&mut s, t).await;
+}

@@ -14,7 +14,7 @@ import SqlEditor from "./SqlEditor";
 import { PlayIcon } from "../lib/icons";
 import { Menu, MenuGroup, TabList, tabPanelProps } from "../lib/a11y";
 import { QUERY_PANEL_ID } from "./TabsBar";
-import { isFixableError } from "../hooks/useQuery";
+import { dryRunLabel, isFixableError } from "../hooks/useQuery";
 
 export type ResultTab = "results" | "chart" | "messages" | "history";
 export type ChartDatum = { label: string; v: number };
@@ -34,6 +34,11 @@ type Props = {
   resultTab: ResultTab;
   onResultTab: (t: ResultTab) => void;
   onRun: () => void;
+  /** Dry-run the editor's statement. Absent, no button: not a statement a
+   *  dry run takes, not connected, or a read-only connection. */
+  onDryRun?: () => void;
+  /** Run the statement behind a dry-run result through the normal Run path. */
+  onRunForReal?: () => void;
   onCancel: () => void;
   onBegin: () => void;
   onCommit: () => void;
@@ -78,6 +83,27 @@ type Props = {
   onAskResult?: (shape: ResultShape) => void;
 };
 
+/** What a dry run does not undo, in one line. Said in the docs too. */
+export const DRY_RUN_CAVEAT =
+  "It really ran: it took the same locks and fired triggers, sequences advanced, and anything done outside the transaction (NOTIFY, dblink, external calls) was not undone.";
+
+/** What the rows under a dry run's label are. */
+function dryRunRowsNote(r: QueryResult): string {
+  const d = r.dryRun!;
+  if (d.rows === "countOnly") return "MERGE returns rows from PostgreSQL 17; the count only.";
+  if (r.columns.length === 0) return "";
+  const what =
+    d.verb === "delete"
+      ? "The rows that would be removed"
+      : d.verb === "insert"
+        ? "The rows that would be inserted"
+        : d.verb === "update"
+          ? "The rows with their new values"
+          : "The rows as MERGE leaves them";
+  const cap = r.truncated ? `, the first ${r.storedRows.toLocaleString()}` : "";
+  return d.rows === "own" ? `What its own RETURNING returned${cap}.` : `${what}${cap}.`;
+}
+
 export default function QueryPanel(p: Props) {
   const r = p.result;
   const [readingPlan, setReadingPlan] = useState(false);
@@ -98,7 +124,9 @@ export default function QueryPanel(p: Props) {
   const meta = p.lastError
     ? "error"
     : r
-      ? r.columns.length === 0
+      ? r.dryRun
+        ? `${dryRunLabel(r)} · ${r.elapsedMs} ms`
+        : r.columns.length === 0
         ? `${r.rowsAffected ?? 0} rows affected · ${r.elapsedMs} ms`
         : r.totalKnown === false
           ? `${rowCountNote(r.storedRows, r)} · ${r.elapsedMs} ms · streamed`
@@ -128,6 +156,16 @@ export default function QueryPanel(p: Props) {
               {kbd("mod", "enter")}
             </span>
           </button>
+          {p.onDryRun && (
+            <button
+              className="btn"
+              onClick={p.onDryRun}
+              disabled={p.running}
+              title="Run it and roll it back, to see what it would change"
+            >
+              Dry run
+            </button>
+          )}
           <button className="btn" onClick={p.onCancel} disabled={!p.running}>
             Cancel
           </button>
@@ -336,7 +374,27 @@ export default function QueryPanel(p: Props) {
               {!p.lastError && !r && p.connected && (
                 <div className="center-note">Run the query ({kbd("mod", "enter")}) to see results</div>
               )}
-              {!p.lastError && r && r.columns.length === 0 && (
+              {!p.lastError && r?.dryRun && (
+                <div className="dry-run-bar" role="status">
+                  <div className="dry-run-head">
+                    <strong>{dryRunLabel(r)}</strong>
+                    <span className="muted">{dryRunRowsNote(r)}</span>
+                    <div className="grow" />
+                    {p.onRunForReal && (
+                      <button className="btn primary xs" onClick={p.onRunForReal} disabled={p.running}>
+                        Run for real
+                      </button>
+                    )}
+                  </div>
+                  <div className="muted">
+                    {r.dryRun.scope === "savepoint"
+                      ? "Rolled back to a savepoint inside your open transaction; your earlier work in it is untouched. "
+                      : ""}
+                    {DRY_RUN_CAVEAT}
+                  </div>
+                </div>
+              )}
+              {!p.lastError && r && r.columns.length === 0 && !r.dryRun && (
                 <div className="center-note">
                   <div className="big">{r.rowsAffected ?? 0} row(s) affected</div>
                   <div>{r.elapsedMs} ms</div>

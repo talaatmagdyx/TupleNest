@@ -356,6 +356,33 @@ export function guardTarget(sql: string, env: string | null): { verb: string; na
   return name ? { verb: u.verb.toUpperCase(), name } : null;
 }
 
+/**
+ * The verb a dry run would run this statement as, or null when it cannot be
+ * dry-run (and the button is not shown): one INSERT, UPDATE, DELETE or MERGE,
+ * possibly behind a WITH, judged by its top-level verb. `WITH d AS (DELETE …)
+ * SELECT …` is a query. `dry_run_shape` in `guard.rs` makes the same call and
+ * says why when it refuses (several statements, TRUNCATE, DDL); change both.
+ */
+export function dryRunVerb(sql: string): "insert" | "update" | "delete" | "merge" | null {
+  const masked = maskBracketQuotes(maskLiterals(sql)).toLowerCase();
+  const first = firstKeyword(sql);
+  if (first !== "with" && first !== "insert" && first !== "update" && first !== "delete" && first !== "merge") {
+    return null;
+  }
+  let depth = 0;
+  const re = /[a-z_][a-z0-9_]*|[()]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked))) {
+    if (m[0] === "(") depth++;
+    else if (m[0] === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /^(insert|update|delete|merge|select|values|table)$/.test(m[0])) {
+      const verb = m[0];
+      return verb === "insert" || verb === "update" || verb === "delete" || verb === "merge" ? verb : null;
+    }
+  }
+  return null;
+}
+
 /** Destructive-statement guard. See `guardReason`. */
 export function needsGuard(sql: string, env: string | null): boolean {
   return guardReason(sql, env) !== null;

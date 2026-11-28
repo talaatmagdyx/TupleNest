@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { HistoryEntry } from "../ipc/types";
 import { hasWriteVerb, tokenizeLines } from "../lib/sql";
+import { splitDryRun } from "../history/HistoryPanel";
 import PageHeader, { onPageKeyDown } from "./PageHeader";
 
 export type HistoryFilter = "all" | "connection" | "writes" | "failed" | "today";
@@ -42,9 +43,11 @@ export function matchesFilter(
       return true;
     case "connection":
       return key !== null && h.connectionKey === key;
-    case "writes":
+    case "writes": {
       // Prod rows carry no text; a row count of changed rows is all there is.
-      return h.sqlText !== null ? hasWriteVerb(h.sqlText) : h.rowsAffected !== null;
+      const { dryRun, sql } = splitDryRun(h.sqlText);
+      return dryRun || (sql !== null ? hasWriteVerb(sql) : h.rowsAffected !== null);
+    }
     case "failed":
       return h.status === "error";
     case "today":
@@ -126,13 +129,15 @@ export default function HistoryPage(p: HistoryPageProps) {
           {shown.length === 0 && <li className="center-note hp-empty">{p.items.length ? "Nothing matches." : "No history yet."}</li>}
           {shown.map((h) => {
             const st = STATUS[h.status];
+            const { dryRun, sql } = splitDryRun(h.sqlText);
             return (
               <li key={h.id} className={`hp-row ${sel?.id === h.id ? "on" : ""}`}>
                 <button className="hp-pick" aria-current={sel?.id === h.id} onClick={() => setPicked(h.id)}>
                   <span className={`hp-dot ${st.tone}`} aria-hidden />
                   <span className="hp-main">
-                    <span className={`hp-sql ${h.sqlText === null ? "hidden-prod" : ""}`}>
-                      {h.sqlText === null ? "(query text hidden — prod)" : firstLine(h.sqlText)}
+                    <span className={`hp-sql ${sql === null ? "hidden-prod" : ""}`}>
+                      {dryRun && <span className="hist-dry">dry run</span>}
+                      {sql === null ? "(query text hidden — prod)" : firstLine(sql)}
                     </span>
                     <span className="hp-meta">
                       {[h.connectionKey, rowsText(h), `${h.durationMs} ms`, h.actor].filter(Boolean).join(" · ")}
@@ -160,49 +165,72 @@ export default function HistoryPage(p: HistoryPageProps) {
         {!sel ? (
           <p className="page-sub">Pick a statement to see it in full.</p>
         ) : (
-          <>
-            <pre className="hp-code">
-              {highlighted(sel.sqlText)}
-            </pre>
-            <div className="fact-grid">
-              <div className="fact">
-                <span>Connection</span>
-                <b>{sel.connectionKey}</b>
-              </div>
-              <div className="fact">
-                <span>Result</span>
-                <b className={`tone-${STATUS[sel.status].tone}`}>{rowsText(sel)}</b>
-              </div>
-              <div className="fact">
-                <span>Ran</span>
-                <b>{new Date(sel.startedAt * 1000).toLocaleString()}</b>
-              </div>
-              <div className="fact">
-                <span>Took</span>
-                <b>{sel.durationMs} ms</b>
-              </div>
-              {sel.actor && (
-                <div className="fact">
-                  <span>Sent by</span>
-                  <b>{sel.actor}</b>
-                </div>
-              )}
-            </div>
-            {sel.errorText && <div className="error-box">{sel.errorText}</div>}
-            <div className="pane-actions">
-              <button className="btn primary" disabled={sel.sqlText === null} onClick={() => p.onOpen(sel.sqlText ?? "")}>
-                Open in editor
-              </button>
-              {p.onSave && (
-                <button className="btn" disabled={sel.sqlText === null} onClick={() => p.onSave?.(sel.sqlText ?? "")}>
-                  Save as query
-                </button>
-              )}
-            </div>
-          </>
+          <SelectedEntry sel={sel} onOpen={p.onOpen} onSave={p.onSave} />
         )}
       </aside>
     </div>
+  );
+}
+
+/** The picked entry in full. A dry run says so, and opens as its statement
+ *  alone: the marker records how it ran, it is not part of what to run. */
+function SelectedEntry({
+  sel,
+  onOpen,
+  onSave,
+}: {
+  sel: HistoryEntry;
+  onOpen: (sql: string) => void;
+  onSave?: (sql: string) => void;
+}) {
+  const { dryRun, sql } = splitDryRun(sel.sqlText);
+  return (
+    <>
+      <pre className="hp-code">
+        {highlighted(sql)}
+      </pre>
+      <div className="fact-grid">
+        <div className="fact">
+          <span>Connection</span>
+          <b>{sel.connectionKey}</b>
+        </div>
+        <div className="fact">
+          <span>Result</span>
+          <b className={`tone-${STATUS[sel.status].tone}`}>{rowsText(sel)}</b>
+        </div>
+        <div className="fact">
+          <span>Ran</span>
+          <b>{new Date(sel.startedAt * 1000).toLocaleString()}</b>
+        </div>
+        <div className="fact">
+          <span>Took</span>
+          <b>{sel.durationMs} ms</b>
+        </div>
+        {dryRun && (
+          <div className="fact">
+            <span>Ran as</span>
+            <b>Dry run, rolled back</b>
+          </div>
+        )}
+        {sel.actor && (
+          <div className="fact">
+            <span>Sent by</span>
+            <b>{sel.actor}</b>
+          </div>
+        )}
+      </div>
+      {sel.errorText && <div className="error-box">{sel.errorText}</div>}
+      <div className="pane-actions">
+        <button className="btn primary" disabled={sql === null} onClick={() => onOpen(sql ?? "")}>
+          Open in editor
+        </button>
+        {onSave && (
+          <button className="btn" disabled={sql === null} onClick={() => onSave(sql ?? "")}>
+            Save as query
+          </button>
+        )}
+      </div>
+    </>
   );
 }
 

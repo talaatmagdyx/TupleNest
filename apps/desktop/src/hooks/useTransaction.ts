@@ -17,6 +17,10 @@ export type Transaction = {
   rollback: () => Promise<TxOutcome>;
   /** Session gone — the transaction went with it, whatever we thought. */
   forget: () => void;
+  /** The server says a transaction is open that the flag did not know of
+   *  (a dry run whose rollback failed): show it, owned by this tab, so
+   *  Commit and Rollback are there to end it. */
+  adopt: (owner: { tabId: string; tabName: string }) => void;
 };
 
 /**
@@ -98,5 +102,11 @@ export function useTransaction(): Transaction {
     setOwner(null);
   }, []);
 
-  return { inTx, openSince, owner, begin, commit, rollback, forget };
+  const adopt = useCallback((o: { tabId: string; tabName: string }) => {
+    setInTx(true);
+    setOpenSince((t) => t ?? Date.now());
+    setOwner((cur) => cur ?? o);
+  }, []);
+
+  return { inTx, openSince, owner, begin, commit, rollback, forget, adopt };
 }

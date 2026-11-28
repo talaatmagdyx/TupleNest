@@ -500,6 +500,127 @@ fn empty_strings_equal(c: &str) -> bool {
         .is_some_and(|(a, b)| matches!(a, "" | "''") && matches!(b, "" | "''"))
 }
 
+/// What a dry run takes from a statement: its verb, and the statement with
+/// `RETURNING *` added (None when it has a RETURNING of its own, which is
+/// then run unchanged).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRunShape {
+    pub verb: tuplenest_driver_api::DmlVerb,
+    pub with_returning: Option<String>,
+}
+
+/// Whether `sql` can be dry-run, and how; or why not, as a sentence.
+///
+/// One INSERT, UPDATE, DELETE or MERGE, possibly behind a WITH: the verb that
+/// counts is the top-level one, so `WITH d AS (DELETE …) SELECT …` is a
+/// query and is refused (there is nowhere to put a RETURNING). TRUNCATE and
+/// DDL are refused by name: DDL is transactional in PostgreSQL, but a dry run
+/// is for rows. `dryRunVerb` in `src/lib/sql.tsx` decides when the button is
+/// shown; change both.
+///
+/// The RETURNING goes on a line of its own after the last character of code,
+/// so a trailing `-- comment` or `;` cannot swallow or end it.
+pub fn dry_run_shape(sql: &str) -> Result<DryRunShape, String> {
+    use tuplenest_driver_api::DmlVerb;
+    let chars: Vec<char> = sql.chars().collect();
+    let masked = lower(&mask_bracket_quotes(&mask_chars(&chars)));
+    if let Some(i) = masked.iter().position(|c| *c == ';') {
+        if masked[i..]
+            .iter()
+            .any(|c| !matches!(c, ';' | ' ' | '\t' | '\r' | '\n'))
+        {
+            return Err(
+                "A dry run takes one statement at a time, and this holds more than one.".into(),
+            );
+        }
+    }
+    let Some(first) = first_keyword(&masked) else {
+        return Err("There is no statement to dry-run.".into());
+    };
+    // The top-level verb and where it is: depth 0, outside every bracket.
+    let mut depth = 0usize;
+    let mut top: Option<(String, usize)> = None;
+    let mut returning = false;
+    let mut i = 0;
+    while i < masked.len() {
+        let c = masked[i];
+        if c == '(' {
+            depth += 1;
+        } else if c == ')' {
+            depth = depth.saturating_sub(1);
+        }
+        if !is_word(c) || (i > 0 && is_word(masked[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let word: String = masked[i..].iter().take_while(|c| is_word(**c)).collect();
+        if depth == 0 {
+            match (&top, word.as_str()) {
+                (
+                    None,
+                    "insert" | "update" | "delete" | "merge" | "select" | "values" | "table",
+                ) => top = Some((word.clone(), i)),
+                (Some(_), "returning") => returning = true,
+                _ => {}
+            }
+        }
+        i += word.chars().count();
+    }
+    let verb = match top.as_ref().map(|(w, _)| w.as_str()) {
+        Some("insert") if first == "insert" || first == "with" => DmlVerb::Insert,
+        Some("update") if first == "update" || first == "with" => DmlVerb::Update,
+        Some("delete") if first == "delete" || first == "with" => DmlVerb::Delete,
+        Some("merge") if first == "merge" || first == "with" => DmlVerb::Merge,
+        _ if first == "truncate" => {
+            return Err(
+                "TRUNCATE cannot be dry-run: it empties the table at once rather than row by \
+                 row, so there are no rows to show."
+                    .into(),
+            )
+        }
+        _ if DDL_VERBS.contains(&first.as_str()) => {
+            return Err(format!(
+                "A dry run is for INSERT, UPDATE, DELETE and MERGE. {} changes database \
+                 objects, not rows.",
+                first.to_ascii_uppercase()
+            ))
+        }
+        _ if first == "with" => {
+            return Err(
+                "A dry run is for INSERT, UPDATE, DELETE and MERGE, and the statement after \
+                 this WITH is a query."
+                    .into(),
+            )
+        }
+        _ => {
+            return Err(format!(
+                "A dry run is for INSERT, UPDATE, DELETE and MERGE, not {}.",
+                first.to_ascii_uppercase()
+            ))
+        }
+    };
+    let with_returning = (!returning).then(|| {
+        let end = masked
+            .iter()
+            .rposition(|c| !matches!(c, ';' | ' ' | '\t' | '\r' | '\n'))
+            .map_or(0, |k| k + 1);
+        let code: String = chars[..end].iter().collect();
+        format!("{code}\nRETURNING *")
+    });
+    Ok(DryRunShape {
+        verb,
+        with_returning,
+    })
+}
+
+/// The marker a dry run carries into the audit log and history.
+pub const DRY_RUN_MARKER: &str = "-- tuplenest:dry-run";
+
+/// `sql` as the audit log and history record a dry run of it.
+pub fn dry_run_record(sql: &str) -> String {
+    format!("{DRY_RUN_MARKER}\n{sql}")
+}
+
 #[cfg(test)]
 mod tests {
     //! The cases of `sql.test.tsx` (`needsGuard`, `guardReason`,
@@ -805,6 +926,115 @@ mod tests {
         assert_eq!(
             write_reason("select 1; select 2").as_deref(),
             Some("It holds more than one statement.")
+        );
+    }
+}
+
+#[cfg(test)]
+mod dry_run_tests {
+    use super::*;
+    use tuplenest_driver_api::DmlVerb;
+
+    fn shape(sql: &str) -> DryRunShape {
+        dry_run_shape(sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+
+    #[test]
+    fn each_dml_verb_is_taken_and_gets_returning_on_its_own_line() {
+        for (sql, verb) in [
+            ("UPDATE t SET a = 1 WHERE id = 2", DmlVerb::Update),
+            ("delete from t where id = 2;", DmlVerb::Delete),
+            ("INSERT INTO t VALUES (1)", DmlVerb::Insert),
+            (
+                "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE",
+                DmlVerb::Merge,
+            ),
+            (
+                "WITH x AS (SELECT 1 AS id) DELETE FROM t USING x WHERE t.id = x.id",
+                DmlVerb::Delete,
+            ),
+            ("-- note\nUPDATE t SET a = 1", DmlVerb::Update),
+        ] {
+            let s = shape(sql);
+            assert_eq!(s.verb, verb, "{sql}");
+            let r = s.with_returning.unwrap();
+            assert!(r.ends_with("\nRETURNING *"), "{sql}: {r}");
+            assert!(!r.contains(';'), "{sql}: {r}");
+        }
+    }
+
+    #[test]
+    fn a_trailing_comment_or_semicolon_cannot_swallow_the_returning() {
+        assert_eq!(
+            shape("UPDATE t SET a = 1 -- just one\n")
+                .with_returning
+                .unwrap(),
+            "UPDATE t SET a = 1\nRETURNING *"
+        );
+        assert_eq!(
+            shape("DELETE FROM t WHERE id = 1; /* done */ ")
+                .with_returning
+                .unwrap(),
+            "DELETE FROM t WHERE id = 1\nRETURNING *"
+        );
+        assert_eq!(
+            shape("UPDATE t SET a = 'x;y' WHERE b = 'returning'")
+                .with_returning
+                .unwrap(),
+            "UPDATE t SET a = 'x;y' WHERE b = 'returning'\nRETURNING *"
+        );
+    }
+
+    #[test]
+    fn a_statement_with_its_own_returning_is_left_as_it_is() {
+        for sql in [
+            "DELETE FROM t WHERE id = 1 RETURNING id",
+            "INSERT INTO t VALUES (1) RETURNING *;",
+            "UPDATE t SET a = 1 returning a, b",
+        ] {
+            assert_eq!(shape(sql).with_returning, None, "{sql}");
+        }
+        // A RETURNING inside a CTE belongs to the CTE, not the statement.
+        assert!(
+            shape("WITH d AS (DELETE FROM a RETURNING id) INSERT INTO b SELECT id FROM d")
+                .with_returning
+                .is_some()
+        );
+        // Nor does one in a comment or string count.
+        assert!(shape("UPDATE t SET a = 1 -- RETURNING *")
+            .with_returning
+            .is_some());
+    }
+
+    #[test]
+    fn several_statements_truncate_ddl_and_queries_are_refused() {
+        for (sql, says) in [
+            ("UPDATE t SET a = 1; DELETE FROM t", "one statement"),
+            ("TRUNCATE t", "TRUNCATE"),
+            ("DROP TABLE t", "DROP"),
+            ("ALTER TABLE t ADD c int", "ALTER"),
+            ("CREATE TABLE x (a int)", "CREATE"),
+            ("SELECT * FROM t", "SELECT"),
+            (
+                "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+                "query",
+            ),
+            ("EXPLAIN ANALYZE DELETE FROM t", "EXPLAIN"),
+            ("DO $$ BEGIN DELETE FROM t; END $$", "DO"),
+            ("CALL purge()", "CALL"),
+            ("COPY t FROM '/tmp/x'", "COPY"),
+            ("-- nothing", "no statement"),
+        ] {
+            let e = dry_run_shape(sql).expect_err(sql);
+            assert!(e.contains(says), "{sql}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_record_is_marked() {
+        assert_eq!(
+            dry_run_record("DELETE FROM t"),
+            "-- tuplenest:dry-run\nDELETE FROM t"
         );
     }
 }

@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
+use tuplenest_driver_api::dry_run;
 use tuplenest_driver_api::*;
 
 pub use error::code_name;
@@ -485,13 +486,21 @@ fn run(
     })
 }
 
-#[async_trait]
-impl DatabaseSession for SqliteSession {
-    async fn execute(
-        &mut self,
+impl SqliteSession {
+    /*
+     * Runs `job` on the blocking pool with the connection locked, handing
+     * its batches to `sink`: the statement timeout, a cancel that arrived
+     * before the statement, and a sink that fails are all handled here, for
+     * a plain statement and a dry run alike.
+     */
+    async fn drive<T: Send + 'static>(
+        &self,
         request: QueryRequest,
         sink: &dyn BatchSink,
-    ) -> Result<ExecutionSummary, Box<DriverError>> {
+        job: impl FnOnce(&Connection, &QueryRequest, &Handoff) -> Result<(Pumped, T), Box<DriverError>>
+            + Send
+            + 'static,
+    ) -> Result<(ExecutionSummary, T), Box<DriverError>> {
         let started = Instant::now();
         {
             let mut pending = self.pending_cancel.lock().map_err(|_| poisoned())?;
@@ -516,10 +525,9 @@ impl DatabaseSession for SqliteSession {
         });
         let job = {
             let conn = self.conn.clone();
-            let read_only = self.read_only;
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().map_err(|_| poisoned())?;
-                run(&guard, &request, read_only, &Handoff { batches, acks })
+                job(&guard, &request, &Handoff { batches, acks })
             })
         };
         let mut delivered = Ok(());
@@ -542,7 +550,7 @@ impl DatabaseSession for SqliteSession {
             t.abort();
         }
         delivered?;
-        let pumped = match outcome? {
+        let (pumped, extra) = match outcome? {
             Ok(p) => p,
             Err(e)
                 if e.category == ErrorCategory::Cancelled && timed_out.load(Ordering::SeqCst) =>
@@ -556,15 +564,144 @@ impl DatabaseSession for SqliteSession {
             }
             Err(e) => return Err(e),
         };
-        Ok(ExecutionSummary {
-            execution_id,
-            status: ExecutionStatus::Success,
-            rows_affected: pumped.rows_affected,
-            rows_returned: pumped.rows_returned,
-            more_rows: pumped.more_rows,
-            duration_ms: started.elapsed().as_millis() as u64,
-            messages: Vec::new(),
+        Ok((
+            ExecutionSummary {
+                execution_id,
+                status: ExecutionStatus::Success,
+                rows_affected: pumped.rows_affected,
+                rows_returned: pumped.rows_returned,
+                more_rows: pumped.more_rows,
+                duration_ms: started.elapsed().as_millis() as u64,
+                messages: Vec::new(),
+            },
+            extra,
+        ))
+    }
+
+    /*
+     * A dry run (see `tuplenest_driver_api::dry_run`), in one blocking job
+     * that holds the connection from first statement to last:
+     *
+     *   BEGIN                      -- inside the user's transaction instead:
+     *                              --   SAVEPOINT tuplenest_dry_run_<id>
+     *   <the statement [RETURNING *]>
+     *   ROLLBACK                   -- or: ROLLBACK TO tuplenest_dry_run_<id>;
+     *                              --     RELEASE tuplenest_dry_run_<id>
+     *
+     * Because the job owns the connection until it returns, the rollback
+     * runs even if the async side has gone away: a failed hand-off is just
+     * the statement failing.
+     *
+     * SQLite itself rolls back a whole transaction for some failures, and
+     * for an INSERT, UPDATE or DELETE interrupted inside a transaction. The
+     * connection is then back in autocommit. That is a rolled-back dry run
+     * when the dry run began the transaction; inside the user's transaction
+     * it means their earlier work is gone too, and that is said, loudly.
+     */
+    pub async fn dry_run(
+        &mut self,
+        request: DryRunRequest,
+        sink: &dyn BatchSink,
+    ) -> Result<DryRunSummary, Box<DriverError>> {
+        if self.read_only {
+            return Err(dry_run::read_only_refusal().into());
+        }
+        let DryRunRequest {
+            query,
+            verb: _,
+            with_returning,
+        } = request;
+        let (sql, rows) = match with_returning {
+            None => (query.sql.clone(), DryRunRows::Own),
+            Some(_) if !returning_supported() => (query.sql.clone(), DryRunRows::CountOnly),
+            Some(s) => (s, DryRunRows::Added),
+        };
+        let name = dry_run::savepoint_name(&query);
+        let request = QueryRequest {
+            sql,
+            row_limit: 0,
+            ..query
+        };
+        let (execution, scope) = self
+            .drive(request, sink, move |conn, request, out| {
+                let inside = !conn.is_autocommit();
+                let scope = if inside {
+                    DryRunScope::Savepoint
+                } else {
+                    DryRunScope::Transaction
+                };
+                let (open, undo) = if inside {
+                    (
+                        format!("SAVEPOINT {name}"),
+                        format!("ROLLBACK TO {name}; RELEASE {name}"),
+                    )
+                } else {
+                    ("BEGIN".to_string(), "ROLLBACK".to_string())
+                };
+                conn.execute_batch(&open).map_err(error::normalize)?;
+                let ran = run(conn, request, false, out);
+                if conn.is_autocommit() {
+                    // SQLite ended the transaction itself (see above).
+                    if inside {
+                        return Err(whole_transaction_rolled_back(ran.err()).into());
+                    }
+                } else {
+                    let mut undone = conn.execute_batch(&undo);
+                    if undone.is_err() && !conn.is_autocommit() {
+                        undone = conn.execute_batch(&undo);
+                    }
+                    if let Err(e) = undone {
+                        return Err(dry_run::not_rolled_back(scope, &error::normalize(e)).into());
+                    }
+                }
+                Ok((ran?, scope))
+            })
+            .await?;
+        Ok(DryRunSummary {
+            execution,
+            scope,
+            rows,
         })
+    }
+}
+
+/// RETURNING arrived in SQLite 3.35.0.
+fn returning_supported() -> bool {
+    rusqlite::version_number() >= 3_035_000
+}
+
+/// SQLite rolled back the user's whole transaction during a dry run inside
+/// it. Not a failed rollback, and not a quiet one either.
+fn whole_transaction_rolled_back(cause: Option<Box<DriverError>>) -> DriverError {
+    let mut e = DriverError::new(
+        ErrorCategory::Internal,
+        "SQLite rolled back your whole transaction",
+    )
+    .with_explanation(
+        "The dry run ran inside your open transaction, and SQLite ended that transaction \
+         itself (it does for some failures, and when a write is cancelled). Nothing the \
+         dry run did was kept, and neither was your earlier work in the transaction.",
+    );
+    if let Some(c) = cause {
+        e.original_message = Some(c.title.clone());
+        e.native_code = c.native_code.clone();
+    }
+    e
+}
+
+#[async_trait]
+impl DatabaseSession for SqliteSession {
+    async fn execute(
+        &mut self,
+        request: QueryRequest,
+        sink: &dyn BatchSink,
+    ) -> Result<ExecutionSummary, Box<DriverError>> {
+        let read_only = self.read_only;
+        self.drive(request, sink, move |conn, request, out| {
+            run(conn, request, read_only, out).map(|p| (p, ()))
+        })
+        .await
+        .map(|(summary, ())| summary)
     }
 
     async fn cancel(&self, execution_id: ExecutionId) -> Result<(), Box<DriverError>> {

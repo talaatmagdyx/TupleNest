@@ -2381,6 +2381,46 @@ fn audit_before_run(
         })
 }
 
+/// Production and staging (TN-033): the audit row, before the statement is
+/// sent. It is kept even under the no-history directive — an accountability
+/// record, not user history, and not something a comment can switch off. SQL
+/// is redacted of secret literals but otherwise kept in full.
+async fn audit_if_audited(
+    app: &tauri::AppHandle,
+    state: &PgState,
+    sql: &str,
+) -> Result<(), String> {
+    let (connection_key, env) = session_identity(state);
+    if let Some(env) = env.filter(|e| is_audited(Some(e))) {
+        let (app, sql) = (app.clone(), sql.to_string());
+        tauri::async_runtime::spawn_blocking(move || {
+            use tauri::Manager;
+            audit_before_run(
+                &app.state::<crate::AppState>().store,
+                &connection_key,
+                &env,
+                &sql,
+            )
+        })
+        .await
+        .map_err(|e| format!("Not run: the audit log write did not complete ({e})."))??;
+    }
+    Ok(())
+}
+
+/// The SQL a history row keeps. Redacted of secret literals; prod history
+/// omits it entirely. (The `-- tuplenest:no-history` directive drops the
+/// whole row, which the caller decides.) A dry run is marked, and on prod the
+/// marker is all its row holds, so the row still says it was one.
+fn history_sql_text(sql: &str, is_prod: bool, dry_run: bool) -> Option<String> {
+    match (is_prod, dry_run) {
+        (true, false) => None,
+        (true, true) => Some(crate::guard::DRY_RUN_MARKER.to_string()),
+        (false, true) => Some(crate::guard::dry_run_record(&redact_sql(sql))),
+        (false, false) => Some(redact_sql(sql)),
+    }
+}
+
 /// Records an execution in query history (E1.5). Prod-tagged connections
 /// store no SQL text. History failures never fail the query itself.
 #[allow(clippy::too_many_arguments)]
@@ -2393,17 +2433,12 @@ fn record_history(
     rows_returned: u64,
     rows_affected: Option<u64>,
     duration_ms: u64,
+    dry_run: bool,
 ) {
     let (connection_key, env) = session_identity(state);
     let is_prod = env.as_deref() == Some("prod");
     let no_history = opts_out_of_history(sql);
-    // Store SQL redacted of secret literals; prod history still omits it
-    // entirely. The `-- tuplenest:no-history` directive drops the history row.
-    let sql_text = if is_prod || no_history {
-        None
-    } else {
-        Some(redact_sql(sql))
-    };
+    let sql_text = history_sql_text(sql, is_prod, dry_run);
     let entry = tuplenest_workspace_store::HistoryEntry {
         id: uuid::Uuid::new_v4().to_string(),
         connection_key,
@@ -2532,25 +2567,7 @@ async fn run_query(
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
 
-    // Production and staging (TN-033): the audit row first. It is kept even under the no-history
-    // directive — an accountability record, not user history, and not
-    // something a comment can switch off. SQL is redacted of secret literals
-    // but otherwise kept in full.
-    let (connection_key, env) = session_identity(state);
-    if let Some(env) = env.filter(|e| is_audited(Some(e))) {
-        let (app, sql) = (app.clone(), sql.clone());
-        tauri::async_runtime::spawn_blocking(move || {
-            use tauri::Manager;
-            audit_before_run(
-                &app.state::<crate::AppState>().store,
-                &connection_key,
-                &env,
-                &sql,
-            )
-        })
-        .await
-        .map_err(|e| format!("Not run: the audit log write did not complete ({e})."))??;
-    }
+    audit_if_audited(app, state, &sql).await?;
 
     let sink = StoreSink::new(if detached { None } else { Some(&state.result) }, cap);
     // JSON param values from the WebView → typed ParamValue. Text is the
@@ -2594,6 +2611,7 @@ async fn run_query(
                 0,
                 None,
                 started_wall.elapsed().as_millis() as u64,
+                false,
             );
             if broken {
                 *guard = None; // session
@@ -2627,6 +2645,7 @@ async fn run_query(
         summary.rows_returned.max(stored.store.total_seen()),
         summary.rows_affected,
         summary.duration_ms,
+        false,
     );
     tracing::info!(
         component = "pg",
@@ -2634,7 +2653,27 @@ async fn run_query(
         duration_ms = summary.duration_ms,
         "query finished" // NOTE: query text is deliberately not logged
     );
-    let out = QueryResultOut {
+    let out = result_out(&stored, &summary);
+    if detached {
+        // The grid's result stays where it is; this one is handed back and
+        // dropped with `stored`.
+        let n = stored.store.stored();
+        let rows = page(&mut stored, 0, n.max(1), None)?;
+        return Ok(QueryResultOut {
+            rows: Some(rows),
+            ..out
+        });
+    }
+    install_result(state, stored)?;
+    Ok(out)
+}
+
+/// What the WebView is told about a finished result.
+fn result_out(
+    stored: &StoredResult,
+    summary: &tuplenest_driver_api::ExecutionSummary,
+) -> QueryResultOut {
+    QueryResultOut {
         columns: stored
             .columns
             .iter()
@@ -2655,17 +2694,12 @@ async fn run_query(
         rows_affected: summary.rows_affected,
         elapsed_ms: summary.duration_ms,
         rows: None,
-    };
-    if detached {
-        // The grid's result stays where it is; this one is handed back and
-        // dropped with `stored`.
-        let n = stored.store.stored();
-        let rows = page(&mut stored, 0, n.max(1), None)?;
-        return Ok(QueryResultOut {
-            rows: Some(rows),
-            ..out
-        });
     }
+}
+
+/// A row set becomes the result the grid pages; a statement without one
+/// leaves the old result where it is.
+fn install_result(state: &PgState, stored: StoredResult) -> Result<(), String> {
     if !stored.columns.is_empty() {
         // Normally empty: the sink took the old result with the first rows.
         // Not if a long first sort held its lock through every batch.
@@ -2679,7 +2713,132 @@ async fn run_query(
             crate::trim::release_free_memory();
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// Rows a dry run keeps to show. Enough to check what the change does; the
+/// count is the server's, of every row.
+pub const DRY_RUN_ROW_CAP: usize = 100;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunOut {
+    #[serde(flatten)]
+    result: QueryResultOut,
+    dry_run: DryRunInfo,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunInfo {
+    verb: tuplenest_driver_api::DmlVerb,
+    scope: tuplenest_driver_api::DryRunScope,
+    rows: tuplenest_driver_api::DryRunRows,
+}
+
+/*
+ * Dry run of one INSERT, UPDATE, DELETE or MERGE: it runs, its rows (with
+ * `RETURNING *` added when it has no RETURNING) go to the result store
+ * capped at `DRY_RUN_ROW_CAP`, and it is rolled back — to a savepoint when a
+ * transaction is open, otherwise the transaction begun for it. All in the
+ * driver's `dry_run`, one call under the session lock, so a window reload
+ * cannot come between the write and its rollback. Cancel is `pg_cancel`, as
+ * for any statement.
+ *
+ * Otherwise it is a statement like any other, because it really executes:
+ * the audit row on prod and staging comes first and is marked
+ * `-- tuplenest:dry-run`, and history marks it too. The guard is the
+ * WebView's, as it is for Run. Read-only connections are refused.
+ */
+#[tauri::command]
+pub async fn pg_dry_run(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PgState>,
+    sql: String,
+    params: Option<Vec<serde_json::Value>>,
+) -> Result<DryRunOut, String> {
+    let shape = crate::guard::dry_run_shape(&sql).map_err(|why| format!("Not run: {why}"))?;
+    let started_wall = std::time::Instant::now();
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("not connected")?;
+    if session.is_read_only() {
+        return Err(err_to_string(
+            &tuplenest_driver_api::dry_run::read_only_refusal(),
+        ));
+    }
+    audit_if_audited(&app, &state, &crate::guard::dry_run_record(&sql)).await?;
+
+    let sink = StoreSink::new(Some(&state.result), DRY_RUN_ROW_CAP);
+    let request = tuplenest_driver_api::DryRunRequest {
+        query: QueryRequest {
+            execution_id: ExecutionId::new(),
+            sql: sql.clone(),
+            params: params
+                .unwrap_or_default()
+                .into_iter()
+                .map(json_to_param)
+                .collect(),
+            row_limit: DRY_RUN_ROW_CAP as u64,
+        },
+        verb: shape.verb,
+        with_returning: shape.with_returning,
+    };
+    let summary = match session.dry_run(request, &sink).await {
+        Ok(summary) => summary,
+        Err(e) => {
+            drop(sink);
+            crate::trim::release_free_memory();
+            record_history(
+                &app,
+                &state,
+                &sql,
+                history_status(&e),
+                Some(persisted_error(&e)),
+                0,
+                None,
+                started_wall.elapsed().as_millis() as u64,
+                true,
+            );
+            if e.title == tuplenest_driver_api::dry_run::DRY_RUN_NOT_ROLLED_BACK {
+                tracing::error!(component = "pg", "dry run was not rolled back");
+            }
+            // A lost connection: the server rolls back what it held open
+            // when the connection ends, and the session is closed here as
+            // for any statement.
+            return Err(lost_or_error(&state, &mut guard, &e));
+        }
+    };
+    let mut stored = sink.inner.into_inner().map_err(|_| "sink lock poisoned")?;
+    stored.store.shrink_to_fit();
+    crate::trim::release_free_memory();
+    let execution = &summary.execution;
+    record_history(
+        &app,
+        &state,
+        &sql,
+        "success",
+        None,
+        execution.rows_returned.max(stored.store.total_seen()),
+        execution.rows_affected,
+        execution.duration_ms,
+        true,
+    );
+    tracing::info!(
+        component = "pg",
+        rows = execution.rows_affected.unwrap_or(0),
+        duration_ms = execution.duration_ms,
+        "dry run finished and rolled back"
+    );
+    let result = result_out(&stored, execution);
+    install_result(&state, stored)?;
+    Ok(DryRunOut {
+        result,
+        dry_run: DryRunInfo {
+            verb: shape.verb,
+            scope: summary.scope,
+            rows: summary.rows,
+        },
+    })
 }
 
 /// Pages a window of rows out of the last query's backend store, in the
@@ -3747,6 +3906,37 @@ mod tests {
                 "{env:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_dry_run_is_marked_in_history_and_on_prod_keeps_only_the_marker() {
+        assert_eq!(
+            history_sql_text("DELETE FROM t WHERE id = 1", false, true).as_deref(),
+            Some("-- tuplenest:dry-run\nDELETE FROM t WHERE id = 1")
+        );
+        assert_eq!(
+            history_sql_text("DELETE FROM t WHERE id = 1", true, true).as_deref(),
+            Some("-- tuplenest:dry-run")
+        );
+        assert_eq!(history_sql_text("DELETE FROM t", true, false), None);
+        assert!(
+            !history_sql_text("ALTER ROLE r PASSWORD 'hunter2'", false, true)
+                .unwrap()
+                .contains("hunter2")
+        );
+    }
+
+    /// A dry run's audit row is the statement, marked, written before it runs.
+    #[test]
+    fn a_dry_run_is_audited_with_its_marker() {
+        let store = StdMutex::new(tuplenest_workspace_store::Store::open_in_memory().unwrap());
+        let sql = crate::guard::dry_run_record("DELETE FROM t WHERE id = 1");
+        audit_before_run(&store, "k", "prod", &sql).unwrap();
+        let rows = store.lock().unwrap().audit_list(10).unwrap();
+        assert_eq!(
+            rows[0].sql_text,
+            "-- tuplenest:dry-run\nDELETE FROM t WHERE id = 1"
+        );
     }
 
     /// TN-033. Staging is audited from the window as it is from MCP

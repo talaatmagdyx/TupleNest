@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import HistoryPanel from "./HistoryPanel";
+import HistoryPanel, { splitDryRun } from "./HistoryPanel";
 import type { HistoryEntry } from "../ipc/types";
 
 const h = (over: Partial<HistoryEntry> = {}): HistoryEntry =>
@@ -130,5 +130,32 @@ describe("HistoryPanel — prod redaction", () => {
     render(<HistoryPanel {...base} items={[hidden]} onLoad={onLoad} />);
     await userEvent.click(screen.getByText("(query text hidden — prod)"));
     expect(onLoad).not.toHaveBeenCalled();
+  });
+});
+
+describe("HistoryPanel — dry runs", () => {
+  it("splits the marker off a dry run's row", () => {
+    expect(splitDryRun("-- tuplenest:dry-run\nDELETE FROM t")).toEqual({ dryRun: true, sql: "DELETE FROM t" });
+    // On prod the marker is all the row keeps.
+    expect(splitDryRun("-- tuplenest:dry-run")).toEqual({ dryRun: true, sql: null });
+    expect(splitDryRun("select 1")).toEqual({ dryRun: false, sql: "select 1" });
+    expect(splitDryRun(null)).toEqual({ dryRun: false, sql: null });
+  });
+
+  it("labels a dry run and loads the statement without the marker", async () => {
+    const onLoad = vi.fn();
+    render(
+      <HistoryPanel
+        items={[h({ sqlText: "-- tuplenest:dry-run\nDELETE FROM t WHERE id = 1" })]}
+        search=""
+        onSearch={() => {}}
+        onClear={() => {}}
+        onToggleFavorite={() => {}}
+        onLoad={onLoad}
+      />,
+    );
+    expect(screen.getByText("dry run")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("DELETE FROM t WHERE id = 1"));
+    expect(onLoad).toHaveBeenCalledWith("DELETE FROM t WHERE id = 1");
   });
 });

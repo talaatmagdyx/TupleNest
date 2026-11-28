@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   coerceParam,
+  dryRunVerb,
   ENV_COLORS,
   rowCountNote,
   totalRowsText,
@@ -893,6 +894,32 @@ describe("guard — phase 2 safety verification", () => {
   it("TN-034: asks for confirmation on every connection, not only prod and staging", () => {
     for (const [sql] of destructive) {
       for (const env of ["dev", "test", null]) expect(guardReason(sql, env), `${sql} on ${env}`).not.toBeNull();
+    }
+  });
+});
+
+describe("dryRunVerb — when the Dry run button is offered", () => {
+  it("names the top-level DML verb", () => {
+    expect(dryRunVerb("UPDATE t SET a = 1")).toBe("update");
+    expect(dryRunVerb("-- why\ndelete from t where id = 1")).toBe("delete");
+    expect(dryRunVerb("insert into t select * from s")).toBe("insert");
+    expect(dryRunVerb("MERGE INTO t USING s ON true WHEN MATCHED THEN UPDATE SET a = 1")).toBe("merge");
+    expect(dryRunVerb("with x as (select 1) update t set a = 1")).toBe("update");
+  });
+
+  it("is null for queries, DDL, TRUNCATE and a CTE that writes under a query", () => {
+    for (const sql of [
+      "select * from t",
+      "drop table t",
+      "truncate t",
+      "create table t (a int)",
+      "explain analyze delete from t",
+      "with d as (delete from t returning *) select * from d",
+      "do $$ begin delete from t; end $$",
+      "select 'update t set a = 1'",
+      "",
+    ]) {
+      expect(dryRunVerb(sql), sql).toBeNull();
     }
   });
 });
