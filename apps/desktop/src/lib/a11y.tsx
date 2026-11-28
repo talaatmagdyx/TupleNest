@@ -102,6 +102,11 @@ const ITEMS ='[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio
  * also goes back to the opener when the menu closes some other way (an item
  * was picked, the trigger was clicked again) — unless it has already gone
  * somewhere on purpose, such as into a dialog the item opened.
+ *
+ * A press anywhere outside the menu's wrapper (the element that holds both
+ * the menu and its trigger) closes it too. The wrapper, not the menu, is the
+ * boundary: a press on the trigger is the trigger's own toggle, and closing
+ * here first would make it reopen.
  */
 export function Menu(p: {
   label: string;
@@ -110,6 +115,18 @@ export function Menu(p: {
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const onClose = useRef(p.onClose);
+  useEffect(() => {
+    onClose.current = p.onClose;
+  });
+  useEffect(() => {
+    const wrap = ref.current?.parentElement;
+    const away = (e: PointerEvent) => {
+      if (wrap && e.target instanceof Node && !wrap.contains(e.target)) onClose.current();
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, []);
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const node = ref.current;

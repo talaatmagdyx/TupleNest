@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
-import { CONNECTION, LOST, backend, type Backend } from "./test/backend";
+import { CONNECTION, LOST, RESULT, backend, type Backend } from "./test/backend";
 
 let be: Backend;
 beforeEach(() => {
@@ -258,6 +258,31 @@ describe("App — the chart", () => {
 });
 
 describe("App — exporting", () => {
+  it("closes the menu when the result it would export goes away", async () => {
+    const user = await connected();
+    await run(user, "select kind, n from t");
+    await user.click(screen.getByRole("button", { name: /^Export/ }));
+    expect(screen.getByRole("menu", { name: "Export result" })).toBeInTheDocument();
+    be.on("pg_query", () => {
+      throw new Error('syntax error at or near "(" [SQLSTATE 42601]');
+    });
+    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Export result" })).not.toBeInTheDocument());
+    // And it does not come back by itself with the next result.
+    be.on("pg_query", () => RESULT);
+    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Export/ })).toBeEnabled());
+    expect(screen.queryByRole("menu", { name: "Export result" })).not.toBeInTheDocument();
+  });
+
+  it("closes the menu on a click elsewhere", async () => {
+    const user = await connected();
+    await run(user, "select kind, n from t");
+    await user.click(screen.getByRole("button", { name: /^Export/ }));
+    await user.click(screen.getByRole("tab", { name: /^Messages$/ }));
+    expect(screen.queryByRole("menu", { name: "Export result" })).not.toBeInTheDocument();
+  });
+
   it("has the backend write every page, and never names a path", async () => {
     const user = await connected();
     await run(user, "select kind, n from t");
