@@ -63,12 +63,14 @@ describe("parseCsv", () => {
 describe("inferType", () => {
   it("detects integers", () => expect(inferType(["1", "2", "-3"])).toBe("int8"));
   it("detects decimals", () => expect(inferType(["1.5", "2", "-0.25"])).toBe("numeric"));
-  it("detects scientific notation", () => expect(inferType(["1e5", "2.5E-3"])).toBe("numeric"));
-  it("detects booleans", () => expect(inferType(["true", "false", "yes"])).toBe("boolean"));
+  // PostgreSQL stores `1e5` as 100000: the file's text would not come back.
+  it("keeps scientific notation as text", () => expect(inferType(["1e5", "2.5E-3"])).toBe("text"));
+  it("detects booleans", () => expect(inferType(["true", "false"])).toBe("boolean"));
   it("detects dates", () => expect(inferType(["2024-01-01", "2024-12-31"])).toBe("date"));
-  it("detects timestamps", () => expect(inferType(["2024-01-01 10:00:00", "2024-06-01T12:30:00Z"])).toBe("timestamptz"));
+  it("detects timestamps", () =>
+    expect(inferType(["2024-01-01 10:00:00+00", "2024-06-01 12:30:00.5+05:30"])).toBe("timestamptz"));
   it("falls back to text on mixed input", () => expect(inferType(["1", "abc"])).toBe("text"));
-  it("ignores blanks when inferring", () => expect(inferType(["1", "", "  ", "2"])).toBe("int8"));
+  it("ignores empty cells when inferring", () => expect(inferType(["1", "", QUOTED_EMPTY, "2"])).toBe("int8"));
   it("uses text for an all-blank column", () => expect(inferType(["", "  "])).toBe("text"));
 
   // 0/1 is ambiguous; an integer reading loses less than a boolean one.
@@ -110,8 +112,9 @@ describe("normalizeColumnName", () => {
 
 describe("coerceCell", () => {
   it("maps an empty cell to NULL", () => expect(coerceCell("", "text")).toBeNull());
-  it("maps a whitespace-only cell to NULL", () => expect(coerceCell("   ", "int8")).toBeNull());
-  it("trims literals so Postgres can parse them", () => expect(coerceCell(" 42 ", "int8")).toBe("42"));
+  // Spaces are data in every column; `checkRow` refuses them in a typed one.
+  it("passes a whitespace-only cell through", () => expect(coerceCell("   ", "int8")).toBe("   "));
+  it("does not trim literals", () => expect(coerceCell(" 42 ", "int8")).toBe(" 42 "));
   it("preserves text spacing verbatim", () => expect(coerceCell("  hi  ", "text")).toBe("  hi  "));
 
   // Precision is the whole reason we bind text: 1e18 + small change cannot
@@ -315,10 +318,11 @@ describe("empty string versus NULL, as COPY … CSV reads them", () => {
     // Spaces in a text cell are data, not a blank.
     expect(coerceCell("   ", "text")).toBe("   ");
   });
-  it("reads any blank as NULL in a typed column", () => {
+  it("reads an empty cell as NULL in a typed column, and keeps spaces", () => {
     expect(coerceCell(QUOTED_EMPTY, "int8")).toBeNull();
-    expect(coerceCell("  ", "numeric")).toBeNull();
-    expect(coerceCell(" 42 ", "int8")).toBe("42");
+    expect(coerceCell("", "numeric")).toBeNull();
+    expect(coerceCell("  ", "numeric")).toBe("  ");
+    expect(coerceCell(" 42 ", "int8")).toBe(" 42 ");
   });
   it("does not let quoted empties spoil type inference", () => {
     expect(inferType(["1", QUOTED_EMPTY, "3"])).toBe("int8");
@@ -336,7 +340,7 @@ describe("CSV import integrity (TN-023)", () => {
     });
     it("still reads ordinary numbers as numbers", () => {
       expect(inferType(["0", "7", "-12", "100"])).toBe("int8");
-      expect(inferType(["0.5", "-0.25", ".5", "10.", "1e3"])).toBe("numeric");
+      expect(inferType(["0.5", "-0.25", "1.50"])).toBe("numeric");
       expect(inferType(["0", "0.0"])).toBe("numeric");
     });
     it("one padded value is enough to keep the whole column text", () => {
@@ -442,14 +446,14 @@ describe("CSV import integrity (TN-023)", () => {
 
     it.each([
       ["int8", "7"],
-      ["int8", " 7 "],
       ["numeric", "1.50"],
       ["numeric", "7"],
-      ["boolean", "yes"],
-      ["boolean", "1"],
+      ["boolean", "true"],
+      ["boolean", "false"],
       ["date", "2024-03-01"],
-      ["timestamptz", "2024-03-01 10:30"],
+      ["timestamptz", "2024-03-01 10:30:00+00"],
       ["text", "007"],
+      ["text", " 7 "],
     ] as const)("accepts %s %j", (type, value) => {
       expect(() => checkRow([value], cols(type), 501)).not.toThrow();
     });
@@ -473,5 +477,71 @@ describe("CSV import integrity (TN-023)", () => {
     it("an empty cell after ints keeps the column int8", () => {
       expect(inferTypes(file("7", '""'))).toEqual(["int8"]);
     });
+  });
+});
+
+// A value PostgreSQL accepts but stores in another form — `yes` as true, `1e3`
+// as 1000, ` 7 ` as 7 — is a changed value. A typed column takes only the
+// form the server would give back; everything else is text, or refused.
+describe("only canonical forms are stored as a type", () => {
+  const cols = (type: InferredType) => [{ name: "v", type }];
+
+  it.each([
+    ["boolean", ["yes", "no"]],
+    ["boolean", ["Y", "N"]],
+    ["boolean", ["on", "off"]],
+    ["boolean", ["true", "yes"]],
+    ["boolean", ["TRUE", "False"]],
+    ["boolean", ["t", "f"]],
+    ["int8", ["+5"]],
+    ["int8", ["-0"]],
+    ["int8", [" 7 "]],
+    ["int8", ["1", "  ", "2"]],
+    ["numeric", ["1e3"]],
+    ["numeric", ["+5.5"]],
+    ["numeric", [".5"]],
+    ["numeric", ["10."]],
+    ["numeric", ["-0.0"]],
+    ["numeric", [" 1.5"]],
+    ["date", [" 2024-03-01"]],
+    ["timestamptz", ["2024-03-01 10:30:00"]],
+    ["timestamptz", ["2024-03-01T10:30:00+00"]],
+    ["timestamptz", ["2024-03-01 10:30:00Z"]],
+    ["timestamptz", ["2024-03-01 10:30+00"]],
+    ["timestamptz", ["2024-03-01 10:30:00.500+00"]],
+    ["timestamptz", ["2024-03-01 10:30:00.1234567+00"]],
+    ["timestamptz", ["2024-03-01 10:30:00+05:00"]],
+  ] as const)("a column that would be %s, of %j, infers text", (_, values) => {
+    expect(inferType([...values])).toBe("text");
+  });
+
+  it.each([
+    ["boolean", "yes"],
+    ["boolean", "Y"],
+    ["boolean", "on"],
+    ["boolean", "1"],
+    ["boolean", "TRUE"],
+    ["int8", " 7 "],
+    ["int8", "+5"],
+    ["int8", "-0"],
+    ["int8", "  "],
+    ["numeric", "1e3"],
+    ["numeric", "+5"],
+    ["numeric", ".5"],
+    ["date", "2024-03-01 "],
+    ["timestamptz", "2024-03-01 10:30"],
+    ["timestamptz", "2024-03-01T10:30:00Z"],
+  ] as const)("a column the user set to %s refuses %j, naming the row", (type, value) => {
+    expect(() => checkRow([value], cols(type), 7)).toThrow(/row 7.*"v"/s);
+  });
+
+  it.each([
+    ["int8", "-12"],
+    ["numeric", "-0.5"],
+    ["numeric", "123456789012345678901234567890.10"],
+    ["timestamptz", "2024-03-01 10:30:00.123456-03:30"],
+    ["timestamptz", "2024-03-01 10:30:00+05"],
+  ] as const)("a column set to %s accepts %j", (type, value) => {
+    expect(() => checkRow([value], cols(type), 7)).not.toThrow();
   });
 });
