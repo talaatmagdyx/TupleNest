@@ -14,6 +14,11 @@ versions follow [Semantic Versioning](https://semver.org/).
   capped at 32,000 characters; it can contain constants from its conditions,
   and the line beside the button says so. Result rows are still never sent,
   and the Rust core refuses a plan on any other action.
+- **What will be sent.** A collapsible section under the assistant's message
+  box shows the exact system text and messages the next Send would transmit,
+  as the chosen provider gets them. The Rust core builds it with the same
+  code as the real request; it is computed locally, only while open, and
+  sends nothing.
 
 ## [0.2.0] — 2026-11-28
 

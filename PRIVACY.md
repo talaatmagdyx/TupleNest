@@ -146,6 +146,13 @@ window never makes one itself and never holds your key.
   a row-level-security policy the query touches. It is never result rows; no
   other action can carry a plan, and the Rust core refuses one that tries.
 
+**See it before it goes.** *What will be sent*, under the panel's message
+box, shows the exact system text and messages your next Send would
+transmit, laid out as the chosen provider gets them. It is built by the
+same Rust code that builds the real request, so it cannot differ from it.
+Opening it sends nothing: it is computed on this computer, only while it is
+open.
+
 **Never sent:** row data or any result cell (other than a plan you press Ask
 the assistant about this plan on), query history, the audit log,
 the connection's host, port, user name or password, SSH settings, other

@@ -94,7 +94,10 @@ PostgreSQL.
 tables, have it **explain** a query, **write SQL** from a plain request, or
 **fix** a failed statement (shown as a diff). Wherever a plan is on screen,
 *Ask the assistant about this plan* sends that plan for a review
-([Explain](#explain)); nothing else the grid shows is ever sent. Set it up in
+([Explain](#explain)); nothing else the grid shows is ever sent. Open
+*What will be sent* under the message box to read the exact request your
+next Send would make, as the chosen provider would get it. It is built on
+this computer and sends nothing. Set it up in
 **Settings › Assistant**:
 
 - **Anthropic, with your own API key.** The key is stored in the OS keychain

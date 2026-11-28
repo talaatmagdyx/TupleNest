@@ -328,6 +328,84 @@ pub struct AskOutcome {
     pub cancelled: bool,
 }
 
+/// The prompt for `input`: checked, with the live session's schema digest,
+/// built by `context::build_prompt`. `assistant_ask` and `assistant_preview`
+/// both come through here, so the preview cannot drift from what is sent.
+fn prompt_for(
+    app: &tauri::AppHandle,
+    _c: &config::AssistantConfig,
+    input: &AskInput,
+) -> Result<context::Prompt, String> {
+    context::validate(input)?;
+    let hint = input.sql.clone().unwrap_or_default();
+    let schema = {
+        let pg = app.state::<crate::pg::PgState>();
+        crate::pg::assistant_schema(
+            &pg,
+            &format!("{hint}\n{}", input.message),
+            context::SCHEMA_CAP,
+        )
+    };
+    Ok(context::build_prompt(input, &schema))
+}
+
+/// One message of a preview, as the provider is given it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewMessage {
+    pub role: context::Role,
+    pub text: String,
+}
+
+/// Exactly what a request would transmit: the system text and the messages,
+/// laid out as `provider` receives them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPreview {
+    pub system: String,
+    pub messages: Vec<PreviewMessage>,
+}
+
+/// The prompt as `provider` gets it. Anthropic and Ollama take the messages
+/// as they are; Claude Code is handed the system text as an argument and one
+/// standard-input text built by `claude_code::stdin_text`.
+pub fn sent_view(provider: Provider, prompt: &context::Prompt) -> PromptPreview {
+    let messages = match provider {
+        Provider::ClaudeCode => vec![PreviewMessage {
+            role: context::Role::User,
+            text: claude_code::stdin_text(prompt),
+        }],
+        Provider::Anthropic | Provider::Ollama => prompt
+            .messages
+            .iter()
+            .map(|(role, text)| PreviewMessage {
+                role: *role,
+                text: text.clone(),
+            })
+            .collect(),
+    };
+    PromptPreview {
+        system: prompt.system.clone(),
+        messages,
+    }
+}
+
+/// What `assistant_ask` would send for `input`, without sending it: no
+/// network, no process, nothing started. The same checks and the same
+/// `build_prompt`, so a request the ask would refuse is refused here too.
+#[tauri::command]
+pub fn assistant_preview(
+    app: tauri::AppHandle,
+    provider: Provider,
+    input: AskInput,
+) -> Result<PromptPreview, String> {
+    let c = {
+        let app_state = app.state::<crate::AppState>();
+        config::load(&app_state.store)?
+    };
+    Ok(sent_view(provider, &prompt_for(&app, &c, &input)?))
+}
+
 /// Ask the assistant. Pieces of the answer arrive as `assistant:chunk`
 /// events carrying `id`; the call returns when the answer is complete, was
 /// cancelled, or failed.
@@ -377,16 +455,7 @@ pub async fn assistant_ask(
         _ => {}
     }
 
-    let hint = input.sql.clone().unwrap_or_default();
-    let schema = {
-        let pg = app.state::<crate::pg::PgState>();
-        crate::pg::assistant_schema(
-            &pg,
-            &format!("{hint}\n{}", input.message),
-            context::SCHEMA_CAP,
-        )
-    };
-    let prompt = context::build_prompt(&input, &schema);
+    let prompt = prompt_for(&app, &c, &input)?;
 
     let cancel = state.start(&id)?;
     let emit = |text: &str| {
@@ -456,6 +525,85 @@ pub fn assistant_cancel(state: tauri::State<'_, AssistantState>, id: String) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A prompt with everything a request can carry: schema, SQL, a plan and
+    /// earlier turns.
+    fn full_prompt() -> context::Prompt {
+        context::build_prompt(
+            &AskInput {
+                action: context::Action::ExplainPlan,
+                message: "why slow?".into(),
+                sql: Some("select * from orders".into()),
+                error: None,
+                turns: vec![
+                    context::Turn {
+                        role: context::Role::User,
+                        text: "earlier".into(),
+                    },
+                    context::Turn {
+                        role: context::Role::Assistant,
+                        text: "an answer".into(),
+                    },
+                ],
+                plan: Some("Seq Scan on orders  (cost=0.00..1.00 rows=1 width=4)".into()),
+            },
+            "table public.orders(id bigint)\n",
+        )
+    }
+
+    #[test]
+    fn the_preview_is_what_anthropic_and_ollama_are_sent() {
+        let p = full_prompt();
+        let view = sent_view(Provider::Anthropic, &p);
+        let body = anthropic::request_body("claude-sonnet-5-5", &p);
+        assert_eq!(body["system"], view.system);
+        let sent: Vec<(String, String)> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["role"].as_str().unwrap().into(),
+                    m["content"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        let shown: Vec<(String, String)> = view
+            .messages
+            .iter()
+            .map(|m| (format!("{:?}", m.role).to_lowercase(), m.text.clone()))
+            .collect();
+        assert_eq!(sent, shown);
+        // The schema and the plan are in it, as sent.
+        let last = &view.messages.last().unwrap().text;
+        assert!(last.contains("<schema>\ntable public.orders(id bigint)"));
+        assert!(last.contains("<plan>\nSeq Scan on orders"));
+
+        let o = ollama::request_body("llama3.2", &p);
+        let o = o["messages"].as_array().unwrap();
+        assert_eq!(o[0]["role"], "system");
+        assert_eq!(o[0]["content"], view.system);
+        assert_eq!(o.len(), view.messages.len() + 1);
+        for (m, v) in o[1..].iter().zip(&view.messages) {
+            assert_eq!(m["content"], v.text);
+        }
+        assert_eq!(sent_view(Provider::Ollama, &p), view);
+    }
+
+    #[test]
+    fn the_preview_is_what_claude_code_is_given() {
+        let p = full_prompt();
+        let view = sent_view(Provider::ClaudeCode, &p);
+        assert_eq!(view.system, p.system);
+        assert!(claude_code::constant_system(&view.system).is_some());
+        assert_eq!(view.messages.len(), 1);
+        assert_eq!(view.messages[0].text, claude_code::stdin_text(&p));
+        assert!(view.messages[0]
+            .text
+            .contains("<turn role=\"assistant\">\nan answer"));
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("\"role\":\"user\""), "{json}");
+    }
 
     #[test]
     fn ids_are_short_and_plain() {

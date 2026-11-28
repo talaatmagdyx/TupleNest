@@ -758,6 +758,7 @@ fn main() {
             assistant::assistant_claude_code_test,
             assistant::assistant_models,
             assistant::assistant_ask,
+            assistant::assistant_preview,
             assistant::assistant_cancel
         ])
         // Nothing here handles window close, deliberately.

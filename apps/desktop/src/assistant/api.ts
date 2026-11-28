@@ -110,6 +110,11 @@ export const testClaudeCode = () => invoke<string>("assistant_claude_code_test")
 export const listModels = () => invoke<ModelsOut>("assistant_models");
 export const ask = (id: string, provider: Provider, model: string, input: AskInput) =>
   invoke<{ cancelled: boolean }>("assistant_ask", { id, provider, model, input });
+/** Exactly what `ask` would transmit for `input`, built by the same Rust code
+ *  (`build_prompt`). Local: nothing is sent and nothing runs. */
+export type PromptPreview = { system: string; messages: { role: Role; text: string }[] };
+export const preview = (provider: Provider, input: AskInput) =>
+  invoke<PromptPreview>("assistant_preview", { provider, input });
 export const cancel = (id: string) => invoke<boolean>("assistant_cancel", { id });
 
 /** Tauri rejects with the command's error string; anything else is stringified. */

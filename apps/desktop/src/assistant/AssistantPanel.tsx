@@ -3,6 +3,7 @@ import { errorText, listModels, PRIVACY_NOTE, type Action, type ModelOption } fr
 import { renderMarkdown } from "../lib/markdown";
 import { isSqlBlock, splitAnswer } from "./answer";
 import CodeCard from "./CodeCard";
+import SendPreview from "./SendPreview";
 import { useAssistant, type Message } from "./useAssistant";
 
 /** An action asked for from outside the panel: Fix from the error view, Ask
@@ -273,6 +274,13 @@ export default function AssistantPanel(p: Props) {
             </button>
           )}
         </form>
+        {!empty && (
+          <SendPreview
+            chosen={chosen}
+            input={{ action: mode, message: draft.trim(), sql: mode === "write" ? null : p.sql }}
+            messages={messages}
+          />
+        )}
         <span className="ap-privacy">{PRIVACY_NOTE}</span>
       </div>
     </aside>
