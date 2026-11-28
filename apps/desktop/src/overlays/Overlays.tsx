@@ -4,6 +4,8 @@ import { SHORTCUTS } from "../lib/shortcuts";
 import { BrandMark, OfflineIcon, WarnIcon } from "../lib/icons";
 import { prettyJson } from "../lib/text";
 import { guardReason, guardTarget } from "../lib/sql";
+import { lockWarning, type LockInfo } from "../lib/locks";
+import type { Engine } from "../lib/engine";
 import { BUILD_SHA } from "../lib/build";
 
 /* ---------- shared ---------- */
@@ -474,7 +476,18 @@ export function NamePrompt(p: {
 
 /* ---------- destructive statement guard ---------- */
 
-export function Guard(p: { sql: string; env?: string | null; onCancel: () => void; onRun: () => void }) {
+export function Guard(p: {
+  sql: string;
+  env?: string | null;
+  /** The connection's engine. The Locks section is PostgreSQL's alone, so
+   *  without it there is none. */
+  engine?: Engine | null;
+  onCancel: () => void;
+  onRun: () => void;
+  /** Put this text in the editor in place of the guarded statement and close,
+   *  running nothing. */
+  onUseSafer?: (sql: string) => void;
+}) {
   // The same judgement that opened this dialog, so it says why it opened.
   // It used to say "Statement has no WHERE clause … this UPDATE will affect
   // every row" for whatever it was asked about: a DROP TABLE, a DO block, a
@@ -492,6 +505,9 @@ export function Guard(p: { sql: string; env?: string | null; onCancel: () => voi
   const target = guardTarget(p.sql, env);
   const [typed, setTyped] = useState("");
   const confirmed = !target || typed.trim() === target.name;
+  // Additive: the question above and the buttons below are the same with or
+  // without it. Prod and staging, PostgreSQL only.
+  const locks = lockWarning(p.sql, env, p.engine);
   return (
     <Overlay onClose={p.onCancel} center alert>
       <div className="modal dialog guard">
@@ -508,6 +524,7 @@ export function Guard(p: { sql: string; env?: string | null; onCancel: () => voi
           <b className="d-why">{reason.why}</b> On {where === "this" ? "this" : `a ${where}`} connection this cannot be undone.
         </p>
         <pre className="d-code">{p.sql.trim().slice(0, 400)}</pre>
+        {locks && <Locks info={locks} onUse={p.onUseSafer} />}
         {target && (
           <label className="d-confirm">
             <span>
@@ -534,6 +551,66 @@ export function Guard(p: { sql: string; env?: string | null; onCancel: () => voi
         </div>
       </div>
     </Overlay>
+  );
+}
+
+/**
+ * The guard's Locks section: the lock a schema change takes, what waits on
+ * it, and a safer way to write it. The buttons only put text in the editor;
+ * running it is still the user's Run, through the guard again.
+ */
+function Locks(p: { info: LockInfo; onUse?: (sql: string) => void }) {
+  const { info, onUse } = p;
+  const id = useId();
+  const offers = info.safer !== null || info.lockTimeout !== null;
+  // The editor sends one statement per Run, so a form of several has to be
+  // run a statement at a time; saying so beats a server error about it.
+  const several = info.lockTimeout !== null || info.saferSteps > 1;
+  return (
+    <section className="d-locks" aria-labelledby={id}>
+      <h3 id={id}>Locks</h3>
+      <p>
+        <b>
+          {info.certain ? "Takes" : "May take"} {info.lock}
+        </b>{" "}
+        {info.on}. Blocks {info.blocks}.
+      </p>
+      {info.notes.map((n) => (
+        <p key={n}>{n}</p>
+      ))}
+      {info.advice && (
+        <p>
+          <b>Safer:</b> {info.advice}
+        </p>
+      )}
+      {info.lockTimeout && (
+        <p>
+          While it waits for this lock, every later query on the table queues behind it.{" "}
+          <code className="mono">SET lock_timeout = &apos;5s&apos;</code> makes it give up instead; the setting lasts for the
+          session.
+        </p>
+      )}
+      {onUse && offers && (
+        <>
+          <div className="d-actions">
+            {info.safer && (
+              <button className="btn" onClick={() => onUse(info.safer!)}>
+                Use the safer form
+              </button>
+            )}
+            {info.lockTimeout && (
+              <button className="btn" onClick={() => onUse(info.lockTimeout!)}>
+                Add lock_timeout
+              </button>
+            )}
+          </div>
+          <p className="d-note">
+            This only changes the editor&apos;s text: nothing runs until you press Run.
+            {several && " A form of several statements runs one statement per Run: run them one at a time, in order."}
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 

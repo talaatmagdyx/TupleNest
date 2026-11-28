@@ -474,6 +474,80 @@ describe("Guard", () => {
     expect(screen.getByText(/^update/).textContent!.length).toBe(400);
   });
 
+  describe("Locks section", () => {
+    const ddl = 'CREATE INDEX "Ix" ON "S"."T" (a)';
+    const locks = () => screen.queryByRole("region", { name: "Locks" });
+
+    it.each(["prod", "staging"])("shows on %s PostgreSQL, with the lock and what it blocks", (env) => {
+      render(<Guard {...base} sql={ddl} env={env} engine="postgres" onUseSafer={vi.fn()} />);
+      const section = locks()!;
+      expect(section).toBeInTheDocument();
+      expect(within(section).getByText("Takes SHARE")).toBeInTheDocument();
+      expect(section).toHaveTextContent(/Blocks writes \(INSERT, UPDATE, DELETE\); reads go on/);
+      expect(section).toHaveTextContent(/CREATE INDEX CONCURRENTLY builds it without blocking writes/);
+    });
+
+    it.each([
+      ["dev", "postgres"],
+      ["test", "postgres"],
+      [null, "postgres"],
+      ["prod", "sqlite"],
+      ["prod", undefined],
+    ] as const)("does not show on env %s, engine %s", (env, engine) => {
+      render(<Guard {...base} sql="DROP TABLE users" env={env} engine={engine} onUseSafer={vi.fn()} />);
+      expect(locks()).not.toBeInTheDocument();
+    });
+
+    it("does not show for a statement that is not a schema change", () => {
+      render(<Guard {...base} sql="delete from users" env="prod" engine="postgres" onUseSafer={vi.fn()} />);
+      expect(locks()).not.toBeInTheDocument();
+    });
+
+    it("the safer form goes to onUseSafer and nothing runs", async () => {
+      const onRun = vi.fn();
+      const onCancel = vi.fn();
+      const onUseSafer = vi.fn();
+      render(<Guard sql={ddl} env="prod" engine="postgres" onRun={onRun} onCancel={onCancel} onUseSafer={onUseSafer} />);
+      await userEvent.click(screen.getByRole("button", { name: "Use the safer form" }));
+      expect(onUseSafer).toHaveBeenCalledWith('CREATE INDEX CONCURRENTLY "Ix" ON "S"."T" (a)');
+      expect(onRun).not.toHaveBeenCalled();
+      expect(screen.getByText(/nothing runs until you press Run/)).toBeInTheDocument();
+    });
+
+    it("an ACCESS EXCLUSIVE statement offers lock_timeout, prepended", async () => {
+      const onUseSafer = vi.fn();
+      render(<Guard {...base} sql="TRUNCATE orders" env="staging" engine="postgres" onUseSafer={onUseSafer} />);
+      expect(screen.queryByRole("button", { name: "Use the safer form" })).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Add lock_timeout" }));
+      expect(onUseSafer).toHaveBeenCalledWith("SET lock_timeout = '5s';\nTRUNCATE orders");
+      expect(screen.getByText(/run them one at a time/)).toBeInTheDocument();
+    });
+
+    it("VACUUM FULL names pg_repack and offers no rewrite", () => {
+      render(<Guard {...base} sql="VACUUM FULL orders" env="prod" engine="postgres" onUseSafer={vi.fn()} />);
+      expect(locks()).toHaveTextContent(/pg_repack/);
+      expect(screen.queryByRole("button", { name: "Use the safer form" })).not.toBeInTheDocument();
+    });
+
+    it("says 'May take' when the text can't settle it", () => {
+      render(<Guard {...base} sql="ALTER TABLE t RENAME COLUMN a TO b" env="prod" engine="postgres" />);
+      expect(within(locks()!).getByText("May take ACCESS EXCLUSIVE")).toBeInTheDocument();
+      // No handler, no buttons.
+      expect(screen.queryByRole("button", { name: "Add lock_timeout" })).not.toBeInTheDocument();
+    });
+
+    it("leaves the typed-name confirmation as it was", async () => {
+      const onRun = vi.fn();
+      render(<Guard {...base} sql="DROP TABLE users" env="prod" engine="postgres" onRun={onRun} onUseSafer={vi.fn()} />);
+      expect(locks()).toBeInTheDocument();
+      const run = screen.getByRole("button", { name: "Run anyway" });
+      expect(run).toBeDisabled();
+      await userEvent.type(screen.getByRole("textbox", { name: "Type users to confirm" }), "users");
+      await userEvent.click(run);
+      expect(onRun).toHaveBeenCalled();
+    });
+  });
+
   it("makes not running it the primary, focused button and running the danger one", () => {
     render(<Guard {...base} sql="update t set a=1 where id=1" />);
     const safe = screen.getByRole("button", { name: "Don't run it" });

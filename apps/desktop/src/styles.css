@@ -2382,6 +2382,17 @@ h1, h2, h3, .modal-head .t, .dialog .d-title, .onboard .big, .about-name,
   background: var(--tn-desk); border: 0; border-radius: 10px; padding: 12px;
   color: var(--tn-tp);
 }
+/* The guard's Locks section (prod and staging, PostgreSQL): which lock, what
+   it blocks, and buttons that only change the editor's text. */
+.d-locks {
+  display: flex; flex-direction: column; gap: 6px;
+  border: 1px solid var(--tn-bc); border-radius: 10px; padding: 10px 12px;
+  font-size: 12.5px; color: var(--tn-ts);
+}
+.d-locks h3 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tn-tp); }
+.d-locks b { color: var(--tn-tp); font-weight: 600; }
+.d-locks .d-actions { margin-top: 2px; }
+.d-locks .d-note { font-size: 11.5px; }
 .d-confirm { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--tn-ts); }
 .d-confirm b { color: var(--tn-tp); font-weight: 600; }
 .d-confirm input {

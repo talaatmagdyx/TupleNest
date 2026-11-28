@@ -2389,6 +2389,25 @@ export default function App() {
         <Guard
           sql={guardSql}
           env={connectedEnv}
+          engine={liveEngine}
+          onUseSafer={(safer) => {
+            const guarded = guardSql;
+            // The safer form takes the guarded statement's place in the
+            // editor; nothing is sent. A statement that is not in the editor
+            // (a re-run of the last one) replaces the editor's text.
+            setTabs((ts) => {
+              const out = [...ts];
+              const cur = out[activeTab];
+              if (!cur) return out;
+              const at = cur.sql.indexOf(guarded);
+              const sql = at === -1 ? safer : cur.sql.slice(0, at) + safer + cur.sql.slice(at + guarded.length);
+              out[activeTab] = { ...cur, sql, dirty: true };
+              return out;
+            });
+            setGuardSql(null);
+            setOverlay(null);
+            showToast("Safer form in the editor — nothing was run");
+          }}
           onCancel={() => {
             setGuardSql(null);
             setOverlay(null);

@@ -109,6 +109,27 @@ describe("App — the write guard", () => {
     await run(user, "delete from users where id = 1");
     expect(be.sent("pg_query")).toHaveLength(1);
   });
+
+  it("puts the safer form in the editor and runs nothing (Locks, prod)", async () => {
+    const user = await connectedProd();
+    // No brackets typed: the editor's auto-pairing makes typed `(` timing-
+    // sensitive under load, and the rewrite is what is under test here.
+    await type(user, "drop index orders_by_customer");
+    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    expect(await screen.findByRole("region", { name: "Locks" })).toHaveTextContent(/Takes ACCESS EXCLUSIVE/);
+    await user.click(screen.getByRole("button", { name: "Use the safer form" }));
+    expect(screen.queryByRole("region", { name: "Locks" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /sql editor/i })).toHaveValue("drop index concurrently orders_by_customer");
+    expect(be.sent("pg_query")).toHaveLength(0);
+  });
+
+  it("shows no Locks section off prod and staging", async () => {
+    const user = await connected();
+    await type(user, "drop table users");
+    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await screen.findByText(/Confirm this DROP on dev/);
+    expect(screen.queryByRole("region", { name: "Locks" })).not.toBeInTheDocument();
+  });
 });
 
 describe("App — query parameters", () => {

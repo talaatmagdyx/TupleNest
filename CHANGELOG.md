@@ -55,6 +55,19 @@ versions follow [Semantic Versioning](https://semver.org/).
   Read-only connections are not offered it; several statements, `TRUNCATE`
   and DDL are refused. A rollback that fails is reported as such, with the
   transaction shown open.
+- **Lock warnings for schema changes** on PostgreSQL `prod` and `staging`
+  connections. When the guard asks about a schema change, a Locks section
+  says which lock it takes (SHARE for `CREATE INDEX`, ACCESS EXCLUSIVE for
+  `DROP INDEX`, `TRUNCATE`, `DROP TABLE`, `VACUUM FULL`, `CLUSTER` and most
+  `ALTER TABLE`, SHARE ROW EXCLUSIVE for a new foreign key), what it blocks,
+  and whether it rewrites or scans the table. **Use the safer form** puts a
+  rewrite in the editor: `CONCURRENTLY` for `CREATE INDEX`, `DROP INDEX`
+  and `REINDEX`; `NOT VALID` then `VALIDATE CONSTRAINT` for a foreign key or
+  check; the validated-check route for `SET NOT NULL`. **Add lock_timeout**
+  puts `SET lock_timeout = '5s';` in front of any ACCESS EXCLUSIVE
+  statement. Neither runs anything. It is read from the SQL text alone, and
+  says "may take" when that can't settle it. The guard's questions are
+  unchanged.
 - **Ask the assistant about this plan.** A button in the Explain view, under
   a pasted plan, and above a result that is a typed `EXPLAIN` or SQLite
   `EXPLAIN QUERY PLAN`, sends that plan and the query for a review: the
