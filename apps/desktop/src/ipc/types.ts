@@ -68,6 +68,9 @@ export type ConnectionRecord = {
   tlsCaPath: string | null;
   sshJson: string | null;
   statementTimeoutMs: number;
+  /** Free-form JSON object. An imported profile carries `askPassword: true`
+   *  until its password has been entered once. */
+  optionsJson?: string | null;
 };
 
 export type MetadataOut<T> = {

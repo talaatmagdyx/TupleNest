@@ -20,6 +20,7 @@ mod guard;
 mod mcp;
 mod notebooks;
 mod pg;
+mod share;
 mod sort;
 mod trim;
 
@@ -54,7 +55,13 @@ fn app_get_info(app: tauri::AppHandle) -> AppInfo {
 /// send that to api.anthropic.com in the `x-api-key` header. Only the
 /// `assistant_*` commands read or write it.
 fn reserved_setting(key: &str) -> Result<(), String> {
-    if key == assistant::config::SETTINGS_KEY || key == backup::TOOLS_SETTING {
+    // The workspace folder is a path the app writes into, so only the
+    // `workspace_folder_*` commands set it, from the native folder panel.
+    if key == assistant::config::SETTINGS_KEY
+        || key == backup::TOOLS_SETTING
+        || key == share::folder::SETTING
+        || key == share::folder::MANIFEST_SETTING
+    {
         return Err(format!(
             "the `{key}` setting is managed by its own commands"
         ));
@@ -208,6 +215,8 @@ fn snippet_save(
         .lock()
         .map_err(|_| "store lock poisoned".to_string())?;
     store.snippet_upsert(&rec).map_err(|e| e.to_string())?;
+    // "Keep saved queries and notebooks in a folder": one way, on save.
+    share::mirror_snippet(&store, &rec);
     Ok(rec)
 }
 
@@ -684,6 +693,7 @@ fn main() {
             });
             app.manage(ExportState::default());
             app.manage(backup::BackupState::default());
+            app.manage(share::ShareState::default());
             app.manage(assistant::AssistantState::default());
             Ok(())
         })
@@ -728,6 +738,14 @@ fn main() {
             connections::connection_save,
             connections::connection_list,
             connections::connection_delete,
+            share::profiles_export,
+            share::profiles_import_preview,
+            share::profiles_import_apply,
+            share::workspace_folder_get,
+            share::workspace_folder_choose,
+            share::workspace_folder_set_enabled,
+            share::workspace_folder_import_preview,
+            share::workspace_folder_import_apply,
             pg::pg_secret_save,
             pg::pg_test,
             pg::pg_connect,
@@ -820,6 +838,9 @@ mod reserved_setting_tests {
         // A folder the app executes pg_dump from: only `backup_tools_set`
         // writes it, after checking it holds the tools.
         assert!(super::reserved_setting(crate::backup::TOOLS_SETTING).is_err());
+        // The workspace folder is a path the app writes into.
+        assert!(super::reserved_setting(crate::share::folder::SETTING).is_err());
+        assert!(super::reserved_setting(crate::share::folder::MANIFEST_SETTING).is_err());
         assert!(super::reserved_setting("theme").is_ok());
     }
 }
