@@ -57,8 +57,9 @@ release. If a newer version exists, it offers to install it. The update is
 signed, and the app checks the signature before installing. GitHub sees your
 IP address and an ordinary request; no identifier is sent.
 
-Every release so far is a pre-release, and pre-releases are never offered as
-updates. While TupleNest is in beta, install a new version by downloading it.
+Pre-releases are never offered as updates. 0.2.0 is the first stable
+release: install it by downloading it, and later stable releases are offered
+in the app.
 
 ## Your first connection
 

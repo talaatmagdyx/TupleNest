@@ -9,7 +9,14 @@
 export type NewsItem = { icon: string; title: string; text: string; tone: "accent" | "info" | "success" | "warn" };
 
 export const RELEASE_NOTES: Record<string, NewsItem[]> = {
-  "0.1.1": [
+  // 0.1.1 was never published; its notes are 0.2.0's, so beta.11 users see them.
+  "0.2.0": [
+    {
+      icon: "◆",
+      title: "Safer by default",
+      text: "Read-only holds in more cases, the guard asks on every connection, staging is audited, and CSV import never changes a value.",
+      tone: "success",
+    },
     {
       icon: "✦",
       title: "The assistant",
