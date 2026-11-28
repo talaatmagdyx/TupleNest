@@ -176,6 +176,17 @@ describe("App — checking for updates from About", () => {
     await user.click(screen.getByRole("button", { name: "Check for updates" }));
     expect(await screen.findByText(/Could not check for updates: .*offline/)).toBeInTheDocument();
   });
+
+  it("says plainly when GitHub had no update information", async () => {
+    // What the updater says when latest.json is missing: before the first
+    // stable release, every published release is a pre-release.
+    const user = await about();
+    vi.mocked(check).mockRejectedValueOnce(new Error("Could not fetch a valid release JSON from the remote"));
+    await user.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(
+      await screen.findByText(/no update information was found on GitHub\. New versions are also on the Releases page/),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("App — settings from the assistant", () => {
