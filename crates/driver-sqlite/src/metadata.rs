@@ -52,9 +52,13 @@ fn schema_ident(conn: &Connection, schema: &str) -> Res<String> {
 }
 
 /// One table's `pragma_table_list` row: (type, without_rowid, strict).
+/// The argument makes the pragma report only tables of that name (matched
+/// without regard to case, hence `name = ?2` as well); without it, the
+/// pragma builds a row for every table in every schema before the WHERE
+/// clause sees one.
 fn table_kind(conn: &Connection, schema: &str, name: &str) -> Res<Option<(String, bool, bool)>> {
     conn.query_row(
-        "SELECT type, wr, strict FROM pragma_table_list WHERE schema = ?1 AND name = ?2",
+        "SELECT type, wr, strict FROM pragma_table_list(?2) WHERE schema = ?1 AND name = ?2",
         params![schema, name],
         |r| {
             Ok((
@@ -202,12 +206,33 @@ fn index_rows(conn: &Connection, schema: &str, table: &str) -> Res<Vec<Value>> {
         .map_err(normalize)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(normalize)?;
+    // `sqlite_schema` has no index on name, so every lookup in it is a scan
+    // of the whole schema: read the SQL of all of this table's indexes in
+    // one. (Identifiers compare case-insensitively, ASCII only, as NOCASE.)
+    let mut sql: Vec<(String, Option<String>)> = Vec::new();
+    if !found.is_empty() {
+        let ident = schema_ident(conn, schema)?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT name, sql FROM {ident}.sqlite_schema
+                 WHERE type = 'index' AND tbl_name = ?1 COLLATE NOCASE"
+            ))
+            .map_err(normalize)?;
+        sql = stmt
+            .query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(normalize)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(normalize)?;
+    }
     let mut out = Vec::with_capacity(found.len());
     for (name, unique, origin) in found {
         // An automatic index (for a PRIMARY KEY or UNIQUE clause) has no SQL
         // of its own: say what made it.
-        let definition =
-            object_sql(conn, schema, &name)?.unwrap_or_else(|| match origin.as_str() {
+        let definition = sql
+            .iter()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, s)| s.clone())
+            .unwrap_or_else(|| match origin.as_str() {
                 "pk" => format!("PRIMARY KEY of {table} (automatic)"),
                 "u" => format!("UNIQUE constraint of {table} (automatic)"),
                 _ => format!("index on {table}"),
@@ -305,34 +330,30 @@ fn constraints(conn: &Connection, schema: &str, table: &str) -> Res<Value> {
     Ok(Value::Array(out))
 }
 
-fn table_names(conn: &Connection, schema: &str) -> Res<Vec<String>> {
+/// Every table's foreign keys, one row per key (its first column, `seq` 0).
+/// Necessarily a visit of every table, but in one statement: preparing and
+/// running a separate `pragma_foreign_key_list` query per table cost several
+/// times as much.
+fn relationships(conn: &Connection, schema: &str) -> Res<Value> {
     let mut stmt = conn
         .prepare(
-            "SELECT name FROM pragma_table_list WHERE schema = ?1 AND type = 'table'
-               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            "SELECT t.name, f.id, f.\"table\"
+             FROM pragma_table_list t, pragma_foreign_key_list(t.name, t.schema) f
+             WHERE t.schema = ?1 AND t.type = 'table'
+               AND t.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND f.seq = 0
+             ORDER BY t.name, f.id",
         )
         .map_err(normalize)?;
-    let rows = stmt
-        .query_map([schema], |r| r.get(0))
+    let out = stmt
+        .query_map([schema], |r| {
+            let table: String = r.get(0)?;
+            let id: i64 = r.get(1)?;
+            let target: String = r.get(2)?;
+            Ok(json!({"name": format!("{table}_fk_{id}"), "from": table, "to": target}))
+        })
         .map_err(normalize)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(normalize)?;
-    Ok(rows)
-}
-
-fn relationships(conn: &Connection, schema: &str) -> Res<Value> {
-    let mut out = Vec::new();
-    for table in table_names(conn, schema)? {
-        let fks = foreign_keys(conn, schema, &table)?;
-        let mut seen = Vec::new();
-        for (id, target, _, _) in fks {
-            if seen.contains(&id) {
-                continue;
-            }
-            seen.push(id);
-            out.push(json!({"name": format!("{table}_fk_{id}"), "from": table, "to": target}));
-        }
-    }
     Ok(Value::Array(out))
 }
 

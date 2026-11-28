@@ -1,0 +1,1577 @@
+[
+  [
+    "Relationships main",
+    [
+      {
+        "from": "Child",
+        "name": "Child_fk_0",
+        "to": "parent"
+      },
+      {
+        "from": "Child",
+        "name": "Child_fk_1",
+        "to": "parent"
+      },
+      {
+        "from": "kv",
+        "name": "kv_fk_0",
+        "to": "parent"
+      }
+    ]
+  ],
+  [
+    "DescribeObject main.parent",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "INTEGER",
+          "generated": false,
+          "name": "id",
+          "nullable": true,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "code",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "a",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "b",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [
+        {
+          "def": "UNIQUE constraint of parent (automatic)",
+          "name": "sqlite_autoindex_parent_1"
+        },
+        {
+          "def": "UNIQUE constraint of parent (automatic)",
+          "name": "sqlite_autoindex_parent_2"
+        }
+      ],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes main.parent",
+    [
+      {
+        "bytes": null,
+        "definition": "UNIQUE constraint of parent (automatic)",
+        "isPrimary": false,
+        "isUnique": true,
+        "isValid": true,
+        "name": "sqlite_autoindex_parent_1",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "UNIQUE constraint of parent (automatic)",
+        "isPrimary": false,
+        "isUnique": true,
+        "isValid": true,
+        "name": "sqlite_autoindex_parent_2",
+        "scans": null
+      }
+    ]
+  ],
+  [
+    "ListConstraints main.parent",
+    [
+      {
+        "definition": "PRIMARY KEY (id)",
+        "isValid": true,
+        "kind": "primary key",
+        "name": "parent_pkey"
+      },
+      {
+        "definition": "UNIQUE constraint of parent (automatic)",
+        "isValid": true,
+        "kind": "unique",
+        "name": "sqlite_autoindex_parent_1"
+      },
+      {
+        "definition": "UNIQUE constraint of parent (automatic)",
+        "isValid": true,
+        "kind": "unique",
+        "name": "sqlite_autoindex_parent_2"
+      }
+    ]
+  ],
+  [
+    "ObjectDetails main.parent",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            },
+            {
+              "k": "Type",
+              "v": "table"
+            }
+          ]
+        },
+        {
+          "label": "Definition",
+          "rows": [
+            {
+              "k": "SQL",
+              "v": "CREATE TABLE parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE, a INT, b INT, UNIQUE (a, b))"
+            }
+          ]
+        }
+      ],
+      "title": "parent"
+    }
+  ],
+  [
+    "DescribeObject main.Child",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "INTEGER",
+          "generated": false,
+          "name": "id",
+          "nullable": true,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "parent_id",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "a",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "b",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "note",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [
+        {
+          "def": "CREATE INDEX child_expr ON Child (lower(note))",
+          "name": "child_expr"
+        },
+        {
+          "def": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+          "name": "child_note"
+        },
+        {
+          "def": "CREATE INDEX child_parent ON child (parent_id)",
+          "name": "child_parent"
+        }
+      ],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes main.Child",
+    [
+      {
+        "bytes": null,
+        "definition": "CREATE INDEX child_expr ON Child (lower(note))",
+        "isPrimary": false,
+        "isUnique": false,
+        "isValid": true,
+        "name": "child_expr",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+        "isPrimary": false,
+        "isUnique": true,
+        "isValid": true,
+        "name": "child_note",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "CREATE INDEX child_parent ON child (parent_id)",
+        "isPrimary": false,
+        "isUnique": false,
+        "isValid": true,
+        "name": "child_parent",
+        "scans": null
+      }
+    ]
+  ],
+  [
+    "ListConstraints main.Child",
+    [
+      {
+        "definition": "PRIMARY KEY (id)",
+        "isValid": true,
+        "kind": "primary key",
+        "name": "Child_pkey"
+      },
+      {
+        "definition": "FOREIGN KEY (a, b) REFERENCES parent(a, b)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "Child_fk_0"
+      },
+      {
+        "definition": "FOREIGN KEY (parent_id) REFERENCES parent(id)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "Child_fk_1"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+        "isValid": true,
+        "kind": "unique",
+        "name": "child_note"
+      }
+    ]
+  ],
+  [
+    "ObjectDetails main.Child",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            },
+            {
+              "k": "Type",
+              "v": "table"
+            }
+          ]
+        },
+        {
+          "label": "Definition",
+          "rows": [
+            {
+              "k": "SQL",
+              "v": "CREATE TABLE Child (id INTEGER PRIMARY KEY, parent_id INT REFERENCES parent(id), a INT, b INT, note TEXT, FOREIGN KEY (a, b) REFERENCES parent(a, b))"
+            }
+          ]
+        }
+      ],
+      "title": "Child"
+    }
+  ],
+  [
+    "DescribeObject main.child",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "INTEGER",
+          "generated": false,
+          "name": "id",
+          "nullable": true,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "parent_id",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "a",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "b",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "note",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [
+        {
+          "def": "CREATE INDEX child_expr ON Child (lower(note))",
+          "name": "child_expr"
+        },
+        {
+          "def": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+          "name": "child_note"
+        },
+        {
+          "def": "CREATE INDEX child_parent ON child (parent_id)",
+          "name": "child_parent"
+        }
+      ],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes main.child",
+    [
+      {
+        "bytes": null,
+        "definition": "CREATE INDEX child_expr ON Child (lower(note))",
+        "isPrimary": false,
+        "isUnique": false,
+        "isValid": true,
+        "name": "child_expr",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+        "isPrimary": false,
+        "isUnique": true,
+        "isValid": true,
+        "name": "child_note",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "CREATE INDEX child_parent ON child (parent_id)",
+        "isPrimary": false,
+        "isUnique": false,
+        "isValid": true,
+        "name": "child_parent",
+        "scans": null
+      }
+    ]
+  ],
+  [
+    "ListConstraints main.child",
+    [
+      {
+        "definition": "PRIMARY KEY (id)",
+        "isValid": true,
+        "kind": "primary key",
+        "name": "child_pkey"
+      },
+      {
+        "definition": "FOREIGN KEY (a, b) REFERENCES parent(a, b)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "child_fk_0"
+      },
+      {
+        "definition": "FOREIGN KEY (parent_id) REFERENCES parent(id)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "child_fk_1"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+        "isValid": true,
+        "kind": "unique",
+        "name": "child_note"
+      }
+    ]
+  ],
+  [
+    "ObjectDetails main.child",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            }
+          ]
+        }
+      ],
+      "title": "child"
+    }
+  ],
+  [
+    "DescribeObject main.CHILD",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "INTEGER",
+          "generated": false,
+          "name": "id",
+          "nullable": true,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "parent_id",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "a",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "b",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "note",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [
+        {
+          "def": "CREATE INDEX child_expr ON Child (lower(note))",
+          "name": "child_expr"
+        },
+        {
+          "def": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+          "name": "child_note"
+        },
+        {
+          "def": "CREATE INDEX child_parent ON child (parent_id)",
+          "name": "child_parent"
+        }
+      ],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes main.CHILD",
+    [
+      {
+        "bytes": null,
+        "definition": "CREATE INDEX child_expr ON Child (lower(note))",
+        "isPrimary": false,
+        "isUnique": false,
+        "isValid": true,
+        "name": "child_expr",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+        "isPrimary": false,
+        "isUnique": true,
+        "isValid": true,
+        "name": "child_note",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "CREATE INDEX child_parent ON child (parent_id)",
+        "isPrimary": false,
+        "isUnique": false,
+        "isValid": true,
+        "name": "child_parent",
+        "scans": null
+      }
+    ]
+  ],
+  [
+    "ListConstraints main.CHILD",
+    [
+      {
+        "definition": "PRIMARY KEY (id)",
+        "isValid": true,
+        "kind": "primary key",
+        "name": "CHILD_pkey"
+      },
+      {
+        "definition": "FOREIGN KEY (a, b) REFERENCES parent(a, b)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "CHILD_fk_0"
+      },
+      {
+        "definition": "FOREIGN KEY (parent_id) REFERENCES parent(id)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "CHILD_fk_1"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+        "isValid": true,
+        "kind": "unique",
+        "name": "child_note"
+      }
+    ]
+  ],
+  [
+    "ObjectDetails main.CHILD",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            }
+          ]
+        }
+      ],
+      "title": "CHILD"
+    }
+  ],
+  [
+    "DescribeObject main.kv",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "k",
+          "nullable": false,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "n",
+          "nullable": false,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "code",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [
+        {
+          "def": "PRIMARY KEY of kv (automatic)",
+          "name": "sqlite_autoindex_kv_1"
+        }
+      ],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes main.kv",
+    [
+      {
+        "bytes": null,
+        "definition": "PRIMARY KEY of kv (automatic)",
+        "isPrimary": true,
+        "isUnique": true,
+        "isValid": true,
+        "name": "sqlite_autoindex_kv_1",
+        "scans": null
+      }
+    ]
+  ],
+  [
+    "ListConstraints main.kv",
+    [
+      {
+        "definition": "PRIMARY KEY (k, n)",
+        "isValid": true,
+        "kind": "primary key",
+        "name": "kv_pkey"
+      },
+      {
+        "definition": "FOREIGN KEY (code) REFERENCES parent(code)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "kv_fk_0"
+      }
+    ]
+  ],
+  [
+    "ObjectDetails main.kv",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            },
+            {
+              "k": "Type",
+              "v": "table"
+            },
+            {
+              "k": "Storage",
+              "v": "WITHOUT ROWID"
+            }
+          ]
+        },
+        {
+          "label": "Definition",
+          "rows": [
+            {
+              "k": "SQL",
+              "v": "CREATE TABLE kv (k TEXT, n INT, code TEXT REFERENCES parent(code), PRIMARY KEY (k, n)) WITHOUT ROWID"
+            }
+          ]
+        }
+      ],
+      "title": "kv"
+    }
+  ],
+  [
+    "DescribeObject main.plain",
+    {
+      "columns": [
+        {
+          "comment": "implicit rowid",
+          "dbType": "INTEGER",
+          "generated": true,
+          "name": "_rowid_",
+          "nullable": false,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "rowid",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "",
+          "generated": false,
+          "name": "x",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes main.plain",
+    []
+  ],
+  [
+    "ListConstraints main.plain",
+    []
+  ],
+  [
+    "ObjectDetails main.plain",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            },
+            {
+              "k": "Type",
+              "v": "table"
+            }
+          ]
+        },
+        {
+          "label": "Definition",
+          "rows": [
+            {
+              "k": "SQL",
+              "v": "CREATE TABLE plain (rowid TEXT, x)"
+            }
+          ]
+        }
+      ],
+      "title": "plain"
+    }
+  ],
+  [
+    "DescribeObject main.v",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "INTEGER",
+          "generated": false,
+          "name": "id",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "code",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes main.v",
+    []
+  ],
+  [
+    "ListConstraints main.v",
+    []
+  ],
+  [
+    "ObjectDetails main.v",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            },
+            {
+              "k": "Type",
+              "v": "view"
+            }
+          ]
+        },
+        {
+          "label": "Definition",
+          "rows": [
+            {
+              "k": "SQL",
+              "v": "CREATE VIEW v AS SELECT c.id, p.code FROM Child c JOIN parent p ON p.id = c.parent_id"
+            }
+          ]
+        }
+      ],
+      "title": "v"
+    }
+  ],
+  [
+    "DescribeObject main.items",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes main.items",
+    []
+  ],
+  [
+    "ListConstraints main.items",
+    []
+  ],
+  [
+    "ObjectDetails main.items",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            }
+          ]
+        }
+      ],
+      "title": "items"
+    }
+  ],
+  [
+    "DescribeObject main.missing",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes main.missing",
+    []
+  ],
+  [
+    "ListConstraints main.missing",
+    []
+  ],
+  [
+    "ObjectDetails main.missing",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "main"
+            }
+          ]
+        }
+      ],
+      "title": "missing"
+    }
+  ],
+  [
+    "Relationships aux",
+    [
+      {
+        "from": "items",
+        "name": "items_fk_0",
+        "to": "items"
+      },
+      {
+        "from": "parent",
+        "name": "parent_fk_0",
+        "to": "items"
+      }
+    ]
+  ],
+  [
+    "DescribeObject aux.parent",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "id",
+          "nullable": true,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "item",
+          "nullable": true,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [
+        {
+          "def": "PRIMARY KEY of parent (automatic)",
+          "name": "sqlite_autoindex_parent_1"
+        }
+      ],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes aux.parent",
+    [
+      {
+        "bytes": null,
+        "definition": "PRIMARY KEY of parent (automatic)",
+        "isPrimary": true,
+        "isUnique": true,
+        "isValid": true,
+        "name": "sqlite_autoindex_parent_1",
+        "scans": null
+      }
+    ]
+  ],
+  [
+    "ListConstraints aux.parent",
+    [
+      {
+        "definition": "PRIMARY KEY (id)",
+        "isValid": true,
+        "kind": "primary key",
+        "name": "parent_pkey"
+      },
+      {
+        "definition": "FOREIGN KEY (item) REFERENCES items(id)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "parent_fk_0"
+      }
+    ]
+  ],
+  [
+    "ObjectDetails aux.parent",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            },
+            {
+              "k": "Type",
+              "v": "table"
+            }
+          ]
+        },
+        {
+          "label": "Definition",
+          "rows": [
+            {
+              "k": "SQL",
+              "v": "CREATE TABLE parent (id TEXT PRIMARY KEY, item INT REFERENCES items(id))"
+            }
+          ]
+        }
+      ],
+      "title": "parent"
+    }
+  ],
+  [
+    "DescribeObject aux.Child",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes aux.Child",
+    []
+  ],
+  [
+    "ListConstraints aux.Child",
+    []
+  ],
+  [
+    "ObjectDetails aux.Child",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            }
+          ]
+        }
+      ],
+      "title": "Child"
+    }
+  ],
+  [
+    "DescribeObject aux.child",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes aux.child",
+    []
+  ],
+  [
+    "ListConstraints aux.child",
+    []
+  ],
+  [
+    "ObjectDetails aux.child",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            }
+          ]
+        }
+      ],
+      "title": "child"
+    }
+  ],
+  [
+    "DescribeObject aux.CHILD",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes aux.CHILD",
+    []
+  ],
+  [
+    "ListConstraints aux.CHILD",
+    []
+  ],
+  [
+    "ObjectDetails aux.CHILD",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            }
+          ]
+        }
+      ],
+      "title": "CHILD"
+    }
+  ],
+  [
+    "DescribeObject aux.kv",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes aux.kv",
+    []
+  ],
+  [
+    "ListConstraints aux.kv",
+    []
+  ],
+  [
+    "ObjectDetails aux.kv",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            }
+          ]
+        }
+      ],
+      "title": "kv"
+    }
+  ],
+  [
+    "DescribeObject aux.plain",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes aux.plain",
+    []
+  ],
+  [
+    "ListConstraints aux.plain",
+    []
+  ],
+  [
+    "ObjectDetails aux.plain",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            }
+          ]
+        }
+      ],
+      "title": "plain"
+    }
+  ],
+  [
+    "DescribeObject aux.v",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes aux.v",
+    []
+  ],
+  [
+    "ListConstraints aux.v",
+    []
+  ],
+  [
+    "ObjectDetails aux.v",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            }
+          ]
+        }
+      ],
+      "title": "v"
+    }
+  ],
+  [
+    "DescribeObject aux.items",
+    {
+      "columns": [
+        {
+          "comment": null,
+          "dbType": "INTEGER",
+          "generated": false,
+          "name": "id",
+          "nullable": true,
+          "primaryKey": true
+        },
+        {
+          "comment": null,
+          "dbType": "INT",
+          "generated": false,
+          "name": "up",
+          "nullable": true,
+          "primaryKey": false
+        },
+        {
+          "comment": null,
+          "dbType": "TEXT",
+          "generated": false,
+          "name": "sku",
+          "nullable": false,
+          "primaryKey": false
+        }
+      ],
+      "comment": null,
+      "indexes": [
+        {
+          "def": "CREATE INDEX items_up ON items (up)",
+          "name": "items_up"
+        },
+        {
+          "def": "UNIQUE constraint of items (automatic)",
+          "name": "sqlite_autoindex_items_1"
+        }
+      ],
+      "rowsEstimate": null,
+      "totalSize": null
+    }
+  ],
+  [
+    "ListIndexes aux.items",
+    [
+      {
+        "bytes": null,
+        "definition": "CREATE INDEX items_up ON items (up)",
+        "isPrimary": false,
+        "isUnique": false,
+        "isValid": true,
+        "name": "items_up",
+        "scans": null
+      },
+      {
+        "bytes": null,
+        "definition": "UNIQUE constraint of items (automatic)",
+        "isPrimary": false,
+        "isUnique": true,
+        "isValid": true,
+        "name": "sqlite_autoindex_items_1",
+        "scans": null
+      }
+    ]
+  ],
+  [
+    "ListConstraints aux.items",
+    [
+      {
+        "definition": "PRIMARY KEY (id)",
+        "isValid": true,
+        "kind": "primary key",
+        "name": "items_pkey"
+      },
+      {
+        "definition": "FOREIGN KEY (up) REFERENCES items(id)",
+        "isValid": true,
+        "kind": "foreign key",
+        "name": "items_fk_0"
+      },
+      {
+        "definition": "UNIQUE constraint of items (automatic)",
+        "isValid": true,
+        "kind": "unique",
+        "name": "sqlite_autoindex_items_1"
+      }
+    ]
+  ],
+  [
+    "ObjectDetails aux.items",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            },
+            {
+              "k": "Type",
+              "v": "table"
+            }
+          ]
+        },
+        {
+          "label": "Definition",
+          "rows": [
+            {
+              "k": "SQL",
+              "v": "CREATE TABLE items (id INTEGER PRIMARY KEY, up INT REFERENCES items(id), sku TEXT NOT NULL UNIQUE)"
+            }
+          ]
+        }
+      ],
+      "title": "items"
+    }
+  ],
+  [
+    "DescribeObject aux.missing",
+    {
+      "error": "Configuration"
+    }
+  ],
+  [
+    "ListIndexes aux.missing",
+    []
+  ],
+  [
+    "ListConstraints aux.missing",
+    []
+  ],
+  [
+    "ObjectDetails aux.missing",
+    {
+      "kind": "table",
+      "sections": [
+        {
+          "label": "About",
+          "rows": [
+            {
+              "k": "Database",
+              "v": "aux"
+            }
+          ]
+        }
+      ],
+      "title": "missing"
+    }
+  ],
+  [
+    "Relationships nope",
+    []
+  ],
+  [
+    "DescribeObject nope.parent",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.parent",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.parent",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.parent",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.Child",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.Child",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.Child",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.Child",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.child",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.child",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.child",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.child",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.CHILD",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.CHILD",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.CHILD",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.CHILD",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.kv",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.kv",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.kv",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.kv",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.plain",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.plain",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.plain",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.plain",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.v",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.v",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.v",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.v",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.items",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.items",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.items",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.items",
+    {
+      "error": "SchemaMissing"
+    }
+  ],
+  [
+    "DescribeObject nope.missing",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListIndexes nope.missing",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ListConstraints nope.missing",
+    {
+      "error": "DriverFailure"
+    }
+  ],
+  [
+    "ObjectDetails nope.missing",
+    {
+      "error": "SchemaMissing"
+    }
+  ]
+]
