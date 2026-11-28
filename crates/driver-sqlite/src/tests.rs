@@ -659,6 +659,108 @@ async fn metadata_lists_schemas_objects_and_columns() {
     assert_eq!(e.category, ErrorCategory::Unsupported);
 }
 
+/// Every metadata payload, byte for byte, for a schema with single- and
+/// multi-column foreign keys, automatic, partial and expression indexes, a
+/// WITHOUT ROWID table, a view and an attached database. The expected JSON
+/// was recorded from the driver before the large-schema changes to these
+/// queries (`metadata_golden.json`), so it pins that they changed no result.
+#[tokio::test]
+async fn metadata_payloads_match_the_recorded_ones() {
+    let (dir, mut s) = fresh().await;
+    for sql in [
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE, a INT, b INT, \
+         UNIQUE (a, b))",
+        "CREATE TABLE Child (id INTEGER PRIMARY KEY, parent_id INT REFERENCES parent(id), \
+         a INT, b INT, note TEXT, FOREIGN KEY (a, b) REFERENCES parent(a, b))",
+        // Created against `child`, not `Child`: sqlite_schema keeps the
+        // table's own spelling either way.
+        "CREATE INDEX child_parent ON child (parent_id)",
+        "CREATE UNIQUE INDEX child_note ON Child (note) WHERE note IS NOT NULL",
+        "CREATE INDEX child_expr ON Child (lower(note))",
+        "CREATE TABLE kv (k TEXT, n INT, code TEXT REFERENCES parent(code), \
+         PRIMARY KEY (k, n)) WITHOUT ROWID",
+        "CREATE TABLE plain (rowid TEXT, x)",
+        "CREATE VIEW v AS SELECT c.id, p.code FROM Child c JOIN parent p ON p.id = c.parent_id",
+    ] {
+        run_sql(&mut s, sql).await.unwrap();
+    }
+    let other = dir.path().join("aux.db").display().to_string();
+    run_sql(&mut s, &format!("ATTACH '{other}' AS aux"))
+        .await
+        .unwrap();
+    for sql in [
+        "CREATE TABLE aux.items (id INTEGER PRIMARY KEY, up INT REFERENCES items(id), \
+         sku TEXT NOT NULL UNIQUE)",
+        "CREATE INDEX aux.items_up ON items (up)",
+        // The same name as a main table: each schema answers for its own.
+        "CREATE TABLE aux.parent (id TEXT PRIMARY KEY, item INT REFERENCES items(id))",
+    ] {
+        run_sql(&mut s, sql).await.unwrap();
+    }
+
+    let mut got = Vec::new();
+    let mut ask = |label: String, r: Result<MetadataResponse, Box<DriverError>>| {
+        got.push(serde_json::json!([
+            label,
+            match r {
+                Ok(r) => r.payload,
+                Err(e) => serde_json::json!({ "error": format!("{:?}", e.category) }),
+            }
+        ]));
+    };
+    for schema in ["main", "aux", "nope"] {
+        ask(
+            format!("Relationships {schema}"),
+            s.metadata(MetadataRequest::Relationships {
+                schema: schema.into(),
+            })
+            .await,
+        );
+        for name in [
+            "parent", "Child", "child", "CHILD", "kv", "plain", "v", "items", "missing",
+        ] {
+            let (schema, name) = (schema.to_string(), name.to_string());
+            ask(
+                format!("DescribeObject {schema}.{name}"),
+                s.metadata(MetadataRequest::DescribeObject {
+                    schema: schema.clone(),
+                    name: name.clone(),
+                })
+                .await,
+            );
+            ask(
+                format!("ListIndexes {schema}.{name}"),
+                s.metadata(MetadataRequest::ListIndexes {
+                    schema: schema.clone(),
+                    table: name.clone(),
+                })
+                .await,
+            );
+            ask(
+                format!("ListConstraints {schema}.{name}"),
+                s.metadata(MetadataRequest::ListConstraints {
+                    schema: schema.clone(),
+                    table: name.clone(),
+                })
+                .await,
+            );
+            ask(
+                format!("ObjectDetails {schema}.{name}"),
+                s.metadata(MetadataRequest::ObjectDetails {
+                    schema,
+                    name,
+                    object_kind: "table".into(),
+                })
+                .await,
+            );
+        }
+    }
+    let got = serde_json::Value::Array(got);
+    let want: serde_json::Value =
+        serde_json::from_str(include_str!("testdata/metadata_golden.json")).unwrap();
+    assert_eq!(got, want, "{}", serde_json::to_string_pretty(&got).unwrap());
+}
+
 #[tokio::test]
 async fn explain_query_plan_returns_rows() {
     let (_d, mut s) = fresh().await;

@@ -79,7 +79,7 @@ one table, `events(id integer primary key, ts text, kind text, page text, ms int
 | Large-result rendering in a real WebView | Not measured yet (timing marks in place, section 7) | | | |
 | PostgreSQL, 10,000 tables: `ListObjects` (section 6) | 48.8 ms | 171 ms | 408 ms | 100 |
 | PostgreSQL, 10,000 tables: full walk, 10,004 requests | 10.3 s | | | 5 |
-| SQLite, 10,000 tables: full walk, 10,004 requests | 70.9 s | | | 5 |
+| SQLite, 10,000 tables: full walk, 10,004 requests (after the fix, 2026-11-28; 70.9 s before) | 6.5 s / 7.0 s (two rounds) | | | 3 |
 | PostgreSQL at +80 ms RTT: `SELECT 1` on a read-only session (section 8) | 343 ms | 368 ms | 379 ms | 20 |
 | PostgreSQL at +80 ms RTT: 20,000-row read, stored | 883 ms | 894 ms | 900 ms | 20 |
 | PostgreSQL at +80 ms RTT, TLS: connect | 522 ms | 545 ms | 548 ms | 20 |
@@ -287,7 +287,43 @@ PostgreSQL (load 67 at the start, 93 at the end):
 | `Relationships public` | 1.29 / 1.47 / 2.93 ms (0.03 MB) | 12.0 / 17.4 / 28.5 ms (0.30 MB) |
 | Full walk, n=5 | 1.38 s (min 0.75, max 2.41) | 10.3 s (min 8.5, max 19.4) |
 
-SQLite (load 98 at the start of the run):
+SQLite, **after the large-schema fix (branch `perf/sqlite-large-schema`,
+measured 2026-11-28)**. Before and after builds were run alternately in one
+session on this machine (before, after, before, after; load 8 to 24), n=20
+per call after one warm-up, full walk n=3. Each cell is the median of round 1
+/ round 2, then p95 / p99 of round 2:
+
+| | 1,000 tables: median (r1 / r2), p95 / p99 | 10,000 tables: median (r1 / r2), p95 / p99 |
+| --- | --- | --- |
+| `ListSchemas` | 0.02 / 0.01 ms, 0.01 / 0.02 ms | 0.13 / 0.02 ms, 0.05 / 0.06 ms |
+| `ListObjects main` | 0.83 / 0.76 ms, 0.81 / 0.84 ms (0.08 MB JSON) | 10.2 / 7.99 ms, 8.55 / 8.63 ms (0.85 MB JSON) |
+| `DescribeObject` on the middle table | 0.11 / 0.09 ms, 0.11 / 0.12 ms | 1.51 / 0.97 ms, 1.12 / 1.14 ms |
+| `Relationships main` | 1.84 / 1.65 ms, 1.79 / 1.82 ms (0.03 MB) | 21.6 / 18.8 ms, 19.5 / 19.9 ms (0.25 MB) |
+| Full walk, n=3 | 0.13 / 0.08 s | 6.47 / 7.02 s |
+
+The same session, code before the fix (medians, round 1 / round 2):
+`DescribeObject` 0.34 / 0.37 ms at 1,000 tables and 2.89 / 2.28 ms at 10,000;
+`Relationships` 7.20 / 7.03 ms and 83.6 / 79.8 ms; full walk 0.30 / 0.27 s
+and 50.1 / 26.8 s. `ListSchemas` and `ListObjects` did not change. Payloads
+are identical (pinned by the `metadata_payloads_match_the_recorded_ones`
+test).
+
+What the fix changed: `DescribeObject` read the table's kind from
+`pragma_table_list` with no argument, which builds a row for every table in
+every schema; it now passes the table name. It also looked up each index's
+SQL with its own scan of `sqlite_schema` (which has no index on name); it now
+reads all of the table's index SQL in one scan. `Relationships` prepared and
+ran one `pragma_foreign_key_list` query per table; it is now one statement
+joining `pragma_table_list` to `pragma_foreign_key_list`.
+
+What is left: `Relationships` is inherently a visit of every table (about
+2 µs per table now). `DescribeObject` still makes one `sqlite_schema` scan
+when the table has indexes, because SQLite keeps an index's SQL nowhere
+else; that scan is why it is 1 ms at 10,000 tables against 0.1 ms at 1,000.
+Removing it would need a per-connection cache of index SQL, which this
+change does not add.
+
+Before the fix, as first measured (load 98 at the start of the run):
 
 | | 1,000 tables: median / p95 / p99 | 10,000 tables: median / p95 / p99 |
 | --- | --- | --- |
@@ -297,7 +333,7 @@ SQLite (load 98 at the start of the run):
 | `Relationships main` | 10.4 / 21.7 / 30.0 ms (0.03 MB) | 105 / 197 / 262 ms (0.25 MB) |
 | Full walk, n=5 | 0.36 s (min 0.31, max 0.54) | 70.9 s (min 45.8, max 97.6) |
 
-What this shows:
+What this showed (before the fix):
 
 - PostgreSQL's per-object calls do not grow with the table count
   (`DescribeObject` is under 1 ms at both sizes); `ListObjects` and
@@ -307,9 +343,8 @@ What this shows:
 - SQLite's `DescribeObject` and `Relationships` grow with the number of
   tables in the file: `DescribeObject` went from 0.72 to 4.71 ms, and
   `Relationships` from 10 to 105 ms. The full walk is therefore worse than
-  linear, 0.36 s at 1,000 tables and 71 s at 10,000. Why `DescribeObject`
-  depends on the table count was not investigated; it is the one result in
-  this section that looks like a scaling problem rather than a cost.
+  linear, 0.36 s at 1,000 tables and 71 s at 10,000. The cause and the fix
+  are described above the earlier table.
 - The 10,000-table PostgreSQL `ListObjects` tail (p99 408 ms, max 1.75 s)
   came with load averages near 100 and is not reproducible as a property of
   the driver from this run.
@@ -546,7 +581,8 @@ n=5):
 
 The superlinear SQLite walk from section 6 shows on every platform:
 `DescribeObject` is about 7 times slower at 10,000 tables than at 1,000, and
-`Relationships` about 11 times.
+`Relationships` about 11 times. (Measured before the large-schema fix in
+section 6; Linux and Windows have not been rerun since.)
 
 ### Not measured yet
 
