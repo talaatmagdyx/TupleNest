@@ -60,15 +60,34 @@ export type AssistantSettings = {
   allowPlans?: boolean;
   /** A result's shape, when you press Ask about this result. On by default. */
   allowResultShape?: boolean;
+  /** Rules by environment: which providers may be used while connected to a
+   *  database with this tag. Any provider by default; enforced in Rust. */
+  envRules?: EnvRules;
 };
+
+/** `localOnly`: Ollama on this computer only. `off`: nothing is sent. */
+export type EnvRule = "any" | "localOnly" | "off";
+export type EnvRuleKey = "prod" | "staging" | "test" | "dev" | "untagged";
+export type EnvRules = Record<EnvRuleKey, EnvRule>;
+export const DEFAULT_ENV_RULES: EnvRules = { prod: "any", staging: "any", test: "any", dev: "any", untagged: "any" };
 
 export type AssistantSettingsInput = Omit<AssistantSettings, "anthropicConfigured">;
 
 /**
  * `cloud`: runs off this computer (an Ollama cloud model on ollama.com).
- * `available`: false for a cloud model the user has not opted in to.
+ * `available`: false for a cloud model the user has not opted in to, or one
+ * the rule for the connected environment does not allow (`unavailableReason`).
+ * `parameterSize`: Ollama's `details.parameter_size`, when listed.
  */
-export type ModelOption = { provider: Provider; model: string; label: string; cloud?: boolean; available?: boolean };
+export type ModelOption = {
+  provider: Provider;
+  model: string;
+  label: string;
+  cloud?: boolean;
+  available?: boolean;
+  unavailableReason?: string | null;
+  parameterSize?: string | null;
+};
 export type ModelsOut = {
   options: ModelOption[];
   defaultProvider: Provider | null;
@@ -77,6 +96,9 @@ export type ModelsOut = {
   ollamaAllowCloud?: boolean;
   /** Set when Claude Code is turned on but no usable `claude` was found. */
   claudeCodeError?: string | null;
+  /** One line when the rule for the connected environment restricts the
+   *  assistant. Worked out by the Rust side from the live session. */
+  envNotice?: string | null;
 };
 
 /** Which `claude` would run, and its `--version`, or why none can. */
@@ -139,8 +161,8 @@ export const ask = (id: string, provider: Provider, model: string, input: AskInp
 /** Exactly what `ask` would transmit for `input`, built by the same Rust code
  *  (`build_prompt`). Local: nothing is sent and nothing runs. */
 export type PromptPreview = { system: string; messages: { role: Role; text: string }[] };
-export const preview = (provider: Provider, input: AskInput) =>
-  invoke<PromptPreview>("assistant_preview", { provider, input });
+export const preview = (provider: Provider, input: AskInput, model?: string) =>
+  invoke<PromptPreview>("assistant_preview", { provider, model: model ?? null, input });
 export const cancel = (id: string) => invoke<boolean>("assistant_cancel", { id });
 
 /** Tauri rejects with the command's error string; anything else is stringified. */

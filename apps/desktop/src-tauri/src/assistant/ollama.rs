@@ -34,6 +34,23 @@ pub fn validate_url(raw: &str, allow_remote: bool) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
+/// Is this Ollama URL on this computer? False for anything that does not
+/// parse: the rules by environment treat what they cannot place as remote.
+pub fn is_local_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(is_loopback))
+        .unwrap_or(false)
+}
+
+/// The host part of an Ollama URL, for messages.
+pub fn url_host(raw: &str) -> String {
+    reqwest::Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| raw.trim().to_string())
+}
+
 /// `host` as the URL parser normalised it: lower-case, IPv6 in brackets.
 fn is_loopback(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
@@ -107,6 +124,9 @@ pub struct OllamaModel {
     pub cloud: bool,
     /// Where it runs, as Ollama reported it, when it said.
     pub remote_host: Option<String>,
+    /// `details.parameter_size` from the same listing (`"494.03M"`, `"7.6B"`),
+    /// when Ollama gave it. For the panel's small-model note only.
+    pub parameter_size: Option<String>,
 }
 
 /// Where Ollama's cloud models run.
@@ -164,10 +184,12 @@ pub fn parse_tags(body: &str) -> Result<Vec<OllamaModel>, String> {
             let remote_host = non_empty(&m["remote_host"]);
             let remote_model = non_empty(&m["remote_model"]);
             let cloud = remote_host.is_some() || remote_model.is_some() || is_cloud_name(&name);
+            let parameter_size = non_empty(&m["details"]["parameter_size"]);
             Some(OllamaModel {
                 name,
                 cloud,
                 remote_host,
+                parameter_size,
             })
         })
         .collect())
@@ -254,6 +276,27 @@ mod tests {
         assert!(validate_url("http://localhost:11434/?x=1", true).is_err());
         assert!(validate_url("http://localhost:11434/#frag", true).is_err());
         assert!(validate_url("file:///etc/passwd", true).is_err());
+    }
+
+    #[test]
+    fn local_urls_are_this_computer_only() {
+        assert!(is_local_url("http://localhost:11434"));
+        assert!(is_local_url("http://[::1]:11434"));
+        assert!(is_local_url("http://127.0.0.1:11434"));
+        assert!(!is_local_url("http://gpu-box.lan:11434"));
+        assert!(!is_local_url("http://192.168.1.20:11434"));
+        assert!(!is_local_url("not a url"));
+        assert_eq!(url_host("http://gpu-box.lan:11434"), "gpu-box.lan");
+    }
+
+    #[test]
+    fn the_parameter_size_is_read_when_listed() {
+        let m = parse_tags(
+            r#"{"models":[{"name":"qwen2.5:0.5b","details":{"parameter_size":"494.03M"}},{"name":"llama3.2"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m[0].parameter_size.as_deref(), Some("494.03M"));
+        assert_eq!(m[1].parameter_size, None);
     }
 
     #[test]

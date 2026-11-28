@@ -412,3 +412,78 @@ describe("AssistantPanel — Fix", () => {
     await waitFor(() => expect(be.sent("assistant_models")).toHaveLength(2));
   });
 });
+
+describe("AssistantPanel — rules by environment and small models", () => {
+  const RESTRICTED = {
+    ...CONFIGURED,
+    options: [
+      {
+        ...CONFIGURED.options[0],
+        available: false,
+        unavailableReason: "local models only on prod",
+      },
+      CONFIGURED.options[2],
+    ],
+    defaultProvider: "anthropic",
+    defaultModel: "claude-sonnet-5-5",
+    envNotice: "Connected to prod: only Ollama models on this computer can be used (Settings › Assistant › Rules by environment).",
+  };
+
+  it("says the environment is restricted and never starts on a model the rule rules out", async () => {
+    be.on("assistant_models", () => RESTRICTED);
+    render(<AssistantPanel {...props({ env: "prod" })} />);
+    const select = (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+    expect(select.value).toBe("ollama:llama3.2:latest");
+    const claude = within(select).getByRole("option", { name: /local models only on prod/ }) as HTMLOptionElement;
+    expect(claude.disabled).toBe(true);
+    expect(screen.getByRole("note", { name: "Rule for this environment" })).toHaveTextContent("Connected to prod");
+  });
+
+  it("re-reads the rule when the connection's environment changes", async () => {
+    be.on("assistant_models", () => CONFIGURED);
+    const p = props({ env: "dev" });
+    const { rerender } = render(<AssistantPanel {...p} />);
+    await screen.findByRole("combobox", { name: "Model" });
+    expect(screen.queryByRole("note", { name: "Rule for this environment" })).not.toBeInTheDocument();
+    be.on("assistant_models", () => RESTRICTED);
+    rerender(<AssistantPanel {...p} env="prod" />);
+    expect(await screen.findByRole("note", { name: "Rule for this environment" })).toBeInTheDocument();
+  });
+
+  it("shows the small-model note for a plan review on a tiny model, and still asks", async () => {
+    be.on("assistant_models", () => ({
+      ...CONFIGURED,
+      options: [{ provider: "ollama", model: "qwen2.5:0.5b", label: "qwen2.5:0.5b · Ollama" }],
+      defaultModel: "qwen2.5:0.5b",
+    }));
+    answerWith("Seq scan.");
+    render(
+      <AssistantPanel
+        {...props({ request: { n: 1, action: "explainPlan", sql: "select * from orders", plan: "Seq Scan on orders" } })}
+      />,
+    );
+    expect(await screen.findByRole("note", { name: "Small model" })).toHaveTextContent(
+      "Small models give shallow plan reviews. A larger model, or Claude, reads plans much better.",
+    );
+    expect(be.sent("assistant_ask")).toHaveLength(1);
+  });
+
+  it("does not show the note for a short Explain or a larger model", async () => {
+    be.on("assistant_models", () => ({
+      ...CONFIGURED,
+      options: [
+        { provider: "ollama", model: "qwen2.5:0.5b", label: "qwen2.5:0.5b · Ollama" },
+        { provider: "ollama", model: "llama3.1:8b", label: "llama3.1:8b · Ollama" },
+      ],
+      defaultModel: "qwen2.5:0.5b",
+    }));
+    answerWith("It reads.");
+    render(<AssistantPanel {...props()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Explain the query" }));
+    await waitFor(() => expect(be.sent("assistant_ask")).toHaveLength(1));
+    expect(screen.queryByRole("note", { name: "Small model" })).not.toBeInTheDocument();
+    // A plan on the larger model: no note either.
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Model" }), "ollama:llama3.1:8b");
+    expect(screen.queryByRole("note", { name: "Small model" })).not.toBeInTheDocument();
+  });
+});

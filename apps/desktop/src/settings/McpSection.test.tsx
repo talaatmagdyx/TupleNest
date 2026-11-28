@@ -4,7 +4,15 @@ import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { McpSection, claudeCodeCommand, type McpAccessRow, type McpInfo } from "./McpSection";
+import {
+  DEFAULT_ENV_CAPS,
+  McpSection,
+  appliedAccess,
+  claudeCodeCommand,
+  type McpAccessRow,
+  type McpEnvCaps,
+  type McpInfo,
+} from "./McpSection";
 
 const invokeMock = vi.mocked(invoke);
 
@@ -21,10 +29,12 @@ const DEV: McpAccessRow = { id: "c1", name: "local dev", environment: "dev", acc
 const PROD: McpAccessRow = { id: "c2", name: "prod db", environment: "prod", access: "read_only", readWriteAllowed: false };
 const BARE: McpAccessRow = { id: "c3", name: "untagged", environment: null, access: "off", readWriteAllowed: true };
 
-function backend(rows: McpAccessRow[] = [DEV, PROD], info: McpInfo | undefined = INFO) {
-  invokeMock.mockImplementation(async (cmd: string) => {
+function backend(rows: McpAccessRow[] = [DEV, PROD], info: McpInfo | undefined = INFO, caps: McpEnvCaps = DEFAULT_ENV_CAPS) {
+  invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
     if (cmd === "mcp_info") return info;
     if (cmd === "mcp_access_list") return rows;
+    if (cmd === "mcp_env_caps_get") return caps;
+    if (cmd === "mcp_env_caps_set") return (args as { caps: McpEnvCaps }).caps;
     return undefined;
   });
 }
@@ -78,7 +88,11 @@ describe("McpSection", () => {
     // mock is reported as unhandled once the test ends.
     const refused = Promise.reject(new Error("read and write is not available"));
     refused.catch(() => {});
-    invokeMock.mockResolvedValueOnce(INFO).mockResolvedValueOnce([DEV]).mockReturnValueOnce(refused);
+    invokeMock
+      .mockResolvedValueOnce(INFO)
+      .mockResolvedValueOnce([DEV])
+      .mockResolvedValueOnce(DEFAULT_ENV_CAPS)
+      .mockReturnValueOnce(refused);
     const user = userEvent.setup();
     render(<McpSection />);
     const dev = await screen.findByLabelText("MCP access for local dev");
@@ -127,6 +141,45 @@ describe("McpSection", () => {
     render(<McpSection />);
     await user.click(await screen.findByRole("button", { name: "Copy configuration" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Could not copy/);
+  });
+});
+
+describe("Highest MCP access by environment", () => {
+  it("starts at today's rule and offers only the allowed ceilings", async () => {
+    backend();
+    render(<McpSection />);
+    const prod = (await screen.findByLabelText("Highest MCP access for prod")) as HTMLSelectElement;
+    expect(prod.value).toBe("read_only");
+    expect(Array.from(prod.options).map((o) => o.value)).toEqual(["read_only", "off"]);
+    const staging = screen.getByLabelText("Highest MCP access for staging") as HTMLSelectElement;
+    expect(Array.from(staging.options).map((o) => o.value)).toEqual(["read_only", "off"]);
+    for (const env of ["test", "dev"]) {
+      const s = screen.getByLabelText(`Highest MCP access for ${env}`) as HTMLSelectElement;
+      expect(s.value).toBe("read_write");
+      expect(Array.from(s.options).map((o) => o.value)).toEqual(["read_write", "read_only"]);
+    }
+  });
+
+  it("saves a ceiling through the backend and marks the connections it holds down", async () => {
+    backend([DEV, { ...PROD, cap: "read_only" }]);
+    const user = userEvent.setup();
+    render(<McpSection />);
+    const prod = await screen.findByLabelText("Highest MCP access for prod");
+    expect(screen.queryByLabelText("Capped for prod db")).not.toBeInTheDocument();
+    await user.selectOptions(prod, "off");
+    expect(invokeMock).toHaveBeenCalledWith("mcp_env_caps_set", {
+      caps: { ...DEFAULT_ENV_CAPS, prod: "off" },
+    });
+    expect(await screen.findByLabelText("Capped for prod db")).toHaveTextContent("Off by the prod cap");
+    // The connection's own access is kept.
+    expect(screen.getByLabelText("MCP access for prod db")).toHaveValue("read_only");
+  });
+
+  it("works out what applies as the lower of the two", () => {
+    expect(appliedAccess({ ...PROD, access: "read_only", cap: "off" })).toBe("off");
+    expect(appliedAccess({ ...DEV, access: "read_write", cap: "read_only" })).toBe("read_only");
+    expect(appliedAccess({ ...DEV, access: "off", cap: "read_only" })).toBe("off");
+    expect(appliedAccess({ ...BARE, access: "read_write" })).toBe("read_write");
   });
 });
 

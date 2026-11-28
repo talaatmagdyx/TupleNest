@@ -129,6 +129,15 @@ next Send would make, as the chosen provider would get it. It is built on
 this computer and sends nothing. Set it up in
 **Settings › Assistant**:
 
+- **Rules by environment**, at the top. For each environment tag (`prod`,
+  `staging`, `test`, `dev`, and no tag), choose **Any provider** (the
+  default everywhere), **Local models only** (Ollama on this computer: no
+  Ollama cloud model, no Ollama on another computer, no Anthropic key, no
+  Claude Code) or **Off** (nothing is sent). The rule follows the
+  environment you are connected to, as the Rust core knows it from the saved
+  connection, and a request it does not allow is refused with a message
+  naming the rule. While a rule applies, the panel says so in one line and
+  the Model menu marks the models it does not allow as unavailable.
 - **Anthropic, with your own API key.** The key is stored in the OS keychain
   and deleted when you remove the provider.
 - **Ollama.** `http://localhost:11434` by default.
@@ -163,6 +172,11 @@ The switches are enforced by the Rust core: a plan or result shape is
 refused when its switch is off, and the extra schema details are never added
 with theirs off, whatever the window asks for. *What will be sent* is local
 and has no switch.
+
+With a very small Ollama model selected (under 3B parameters, from the size
+Ollama lists or a tag such as `:0.5b` or `:1.5b`), *Ask about this plan* or
+*Explain* on a long query shows a note that a larger model, or Claude, reads
+plans much better. It is advice only and blocks nothing.
 
 What is sent and never sent is listed in
 [PRIVACY.md](../../PRIVACY.md#the-assistant). Requests are made by the Rust

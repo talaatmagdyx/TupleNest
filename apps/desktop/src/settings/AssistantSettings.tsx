@@ -17,6 +17,7 @@ import {
   type OllamaModel,
   type Provider,
 } from "../assistant/api";
+import EnvRulesGroup from "./EnvRulesGroup";
 import ReceiveGroup from "./ReceiveGroup";
 
 type Note = { ok: boolean; text: string } | null;
@@ -138,6 +139,7 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
         ...(next.schemaDetails === undefined ? {} : { schemaDetails: next.schemaDetails }),
         ...(next.allowPlans === undefined ? {} : { allowPlans: next.allowPlans }),
         ...(next.allowResultShape === undefined ? {} : { allowResultShape: next.allowResultShape }),
+        ...(next.envRules === undefined ? {} : { envRules: next.envRules }),
       });
       setS(out);
       setUrl(out.ollamaUrl);
@@ -246,6 +248,8 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
         Keys are kept in the OS keychain. The assistant is sent your question, the query and the names of tables and
         columns — never row data.
       </p>
+
+      <EnvRulesGroup s={s} persist={persist} />
 
       <div className="as-card">
         <div className="as-card-head">

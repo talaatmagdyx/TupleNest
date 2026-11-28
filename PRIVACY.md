@@ -32,14 +32,14 @@ Windows, `~/.local/share/app.tuplenest.desktop` on Linux.
 | What | Where | Notes |
 |---|---|---|
 | **Anthropic API key** (if you add one) | OS keychain | Stored the same way as database passwords: the value in the keychain, an opaque `tn-secret-*` reference in the SQLite settings. The window never receives the key or the reference back. Removing the provider in Settings › Assistant deletes the keychain entry. |
-| **Assistant settings** | `<data>` SQLite | Whether Ollama is on, its URL, whether a non-local Ollama is allowed, whether Ollama cloud models are allowed, whether Claude via your Claude Code is on and the path to `claude` if you set one, the default model, and the switches under What the assistant may receive. **Assistant conversations are not stored** — they live in the panel until you clear it or close the app. |
+| **Assistant settings** | `<data>` SQLite | Whether Ollama is on, its URL, whether a non-local Ollama is allowed, whether Ollama cloud models are allowed, whether Claude via your Claude Code is on and the path to `claude` if you set one, the default model, the switches under What the assistant may receive, and the rules by environment. **Assistant conversations are not stored** — they live in the panel until you clear it or close the app. |
 | **Claude Code run folder** (only if you turn it on) | `<cache>/claude-code/` | A private (0700) folder holding an always-empty working directory and a one-line settings file that turns hooks off. No prompt, answer or credential is ever written there; TupleNest empties it before each run. `<cache>` is the OS cache directory for the app. |
 | **Passwords and SSH key passphrases** | OS keychain | Keychain / Credential Manager / Secret Service. Never in the files below — the SQLite table has no password or passphrase column, only opaque references. |
 | **Connection profiles** | `<data>` SQLite | Host, port, database, username, TLS mode, SSH settings (including the key file's path, not the key). Not the password or the key's passphrase. |
 | **Query history** | `<data>` SQLite | Newest 1,000. **On prod-tagged connections the SQL text is not recorded** — only timing, row counts, and status. On other environments the SQL is stored with a best-effort scrub of secret literals (`PASSWORD '…'`, `IDENTIFIED BY '…'`, `key=…`, connection-string URLs → `[REDACTED]`). Add a `-- tuplenest:no-history` comment to a statement to skip its history row entirely. When a query fails, only a reduced error is stored (title, SQLSTATE, category); the server's DETAIL/HINT — which can quote row values like `Key (email)=(…)` — is shown on screen but **not** written to disk. |
 | **Audit log** | `<data>` SQLite | Separate from history and deliberately the opposite trade: on prod- and staging-tagged connections the SQL is **retained in full** (secret literals still scrubbed) so there is a record of what was run against them. This is an accountability record: `-- tuplenest:no-history` does **not** suppress it. If you do not want it, do not tag the connection prod or staging. Each row is written before its statement is sent, so it records what was submitted, including statements that then failed or were cut off; if the row cannot be written, the statement is not sent. |
 | **Cached schema** | `<data>` SQLite | The shape of the database, so the explorer works offline: schema, table, column, constraint, type and routine names, with what describes them (column types and defaults, comments, enum labels, partition bounds). Not row data, and not query text: health figures, server activity, index usage, object sizes and search terms are live-only and are never stored. |
-| **Snippets, layout, settings** | `<data>` SQLite | Includes each connection's MCP access (off, read only, read and write). |
+| **Snippets, layout, settings** | `<data>` SQLite | Includes each connection's MCP access (off, read only, read and write) and the highest MCP access by environment. |
 | **Dashboards** | `<data>` SQLite | Names, the connection, the refresh interval, and each chart's title, kind and SQL. **Not their results**: a chart re-runs its query each time. |
 | **Notebooks** | `<data>` SQLite | Text, SQL and chart cells, and **the last result of each SQL cell, up to 200 rows**, so a notebook reopens as you left it. This is row data on disk, unencrypted. Delete the notebook (or clear the cell) to remove it. Export to Markdown writes it where you choose. |
 | **Backups** | wherever you choose; the list in `<data>` SQLite | `pg_dump` writes the file to the path you pick. The app records each run's connection, database, file path, status and size (the most recent runs), not the contents. |
@@ -140,6 +140,27 @@ not just by hiding buttons: a plan or a result shape is refused while its
 switch is off, and the schema details are not added while theirs is off,
 whatever the window sends. Settings saved by an earlier version get these
 defaults.
+
+**Rules by environment.** Settings › Assistant › *Rules by environment* has
+one row for each environment tag (prod, staging, test, dev, and no tag) and,
+for each, a choice:
+
+| Rule | What may be used while connected to that environment |
+|---|---|
+| **Any provider** (the default for every environment) | Every provider you have set up, as before this setting existed |
+| **Local models only** | Ollama on this computer only. Not an Ollama cloud model (by its name, or by a `remote_host` in `/api/tags`, checked before each request), not Ollama on another computer (even with *Allow a server on another computer* on), not your Anthropic key, not Claude Code |
+| **Off** | Nothing. The assistant sends no request |
+
+The environment is the live session's own: the tag TupleNest connected with,
+taken from the saved connection by the Rust core — the same value the audit
+log uses — never one the window sends. The Rust core checks the rule before
+every request and every *What will be sent* preview, and refuses with a
+message naming the rule. The panel says when the current environment is
+restricted and marks the models the rule does not allow as unavailable. With
+no connection open, no rule applies: nothing of a database is in the request.
+A tag other than the four above counts as no tag. Every environment starts
+at Any provider, so settings saved by an earlier version keep working as
+they did.
 
 **What a request contains — and nothing else:**
 
@@ -283,6 +304,14 @@ model provider included. That is what MCP is for.
   profile gets (SQLite's own read-only mode for a SQLite file). **Read and
   write** refuses everything the destructive-statement guard would ask
   about, and is not available on prod, staging or read-only connections.
+- **Highest MCP access by environment**, in Settings › MCP server, is a
+  ceiling over every connection's own choice. By default prod and staging
+  are at most Read only, and test and dev may be Read and write. prod and
+  staging can be lowered to **Off**, so that no AI tool can see them at all,
+  and test and dev to Read only. A connection held to Off this way is not
+  listed and answers exactly as a name that does not exist. The MCP server
+  applies it on every call; if the setting cannot be read, it uses the
+  lowest ceiling for every environment, never the default.
 - A tool gets at most 500 rows (or 1 MB) per query, marked when cut off.
   Passwords are read from the keychain by TupleNest and never returned.
 - Statements are recorded in query history, and on prod and staging in the

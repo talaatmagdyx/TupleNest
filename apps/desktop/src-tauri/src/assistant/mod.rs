@@ -205,9 +205,15 @@ pub struct ModelOption {
     pub label: String,
     /// Runs off this computer (an Ollama cloud model, on ollama.com).
     pub cloud: bool,
-    /// False for a cloud model the user has not opted in to: shown, marked,
-    /// and refused by `assistant_ask`.
+    /// False for a cloud model the user has not opted in to, or one the rule
+    /// for the live session's environment does not allow: shown, marked, and
+    /// refused by `assistant_ask`.
     pub available: bool,
+    /// Why it is unavailable, when a rule by environment says so.
+    pub unavailable_reason: Option<String>,
+    /// Ollama's `details.parameter_size`, when its listing gave one. Advice
+    /// only: the panel's small-model note.
+    pub parameter_size: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -221,6 +227,9 @@ pub struct ModelsOut {
     pub ollama_allow_cloud: bool,
     /// Set when Claude Code is turned on but no usable `claude` was found.
     pub claude_code_error: Option<String>,
+    /// One line for the panel when the rule for the live session's
+    /// environment restricts the assistant; `None` under Any provider.
+    pub env_notice: Option<String>,
 }
 
 fn anthropic_options() -> Vec<ModelOption> {
@@ -232,6 +241,8 @@ fn anthropic_options() -> Vec<ModelOption> {
             label: format!("{label} · your key"),
             cloud: false,
             available: true,
+            unavailable_reason: None,
+            parameter_size: None,
         })
         .collect()
 }
@@ -245,6 +256,8 @@ fn claude_code_options() -> Vec<ModelOption> {
             label: format!("{label} · via your Claude Code"),
             cloud: false,
             available: true,
+            unavailable_reason: None,
+            parameter_size: None,
         })
         .collect()
 }
@@ -258,8 +271,57 @@ fn ollama_options(models: Vec<ollama::OllamaModel>, allow_cloud: bool) -> Vec<Mo
             available: allow_cloud || !m.cloud,
             cloud: m.cloud,
             model: m.name,
+            unavailable_reason: None,
+            parameter_size: m.parameter_size,
         })
         .collect()
+}
+
+/// The live session's environment, from the Rust side: see
+/// `pg::assistant_environment`.
+fn live_env(app: &tauri::AppHandle) -> Option<Option<String>> {
+    crate::pg::assistant_environment(&app.state::<crate::pg::PgState>())
+}
+
+/// How the panel and the model menu name an environment.
+fn env_short(env: Option<&str>) -> String {
+    env.map_or_else(|| "untagged connections".to_string(), str::to_string)
+}
+
+/// Mark the options the rule for `env` does not allow, and say so in one
+/// line. The same `check_env` that `assistant_ask` applies, plus what the
+/// listing knows: a cloud model is not local whatever its name.
+fn apply_env_rule(
+    c: &config::AssistantConfig,
+    env: Option<Option<&str>>,
+    options: &mut [ModelOption],
+) -> Option<String> {
+    let rule = config::env_rule(c, env);
+    let e = env.flatten();
+    let reason = match rule {
+        config::EnvRule::Any => return None,
+        config::EnvRule::LocalOnly => format!("local models only on {}", env_short(e)),
+        config::EnvRule::Off => format!("assistant off on {}", env_short(e)),
+    };
+    for o in options.iter_mut() {
+        let refused = config::check_env(c, env, o.provider, Some(&o.model)).is_err()
+            || (rule == config::EnvRule::LocalOnly && o.cloud);
+        if refused {
+            o.available = false;
+            o.unavailable_reason = Some(reason.clone());
+        }
+    }
+    let place = "Settings \u{203a} Assistant \u{203a} Rules by environment";
+    let words = e.map_or_else(
+        || "a connection with no environment tag".to_string(),
+        str::to_string,
+    );
+    Some(match rule {
+        config::EnvRule::LocalOnly => format!(
+            "Connected to {words}: only Ollama models on this computer can be used ({place})."
+        ),
+        _ => format!("Connected to {words}: the assistant is off and sends nothing ({place})."),
+    })
 }
 
 /// The stored default, unless it names a cloud model: those are only ever
@@ -285,8 +347,12 @@ fn safe_default(
 
 /// What the panel's model picker offers: the configured providers only.
 #[tauri::command]
-pub async fn assistant_models(app: tauri::State<'_, crate::AppState>) -> Result<ModelsOut, String> {
+pub async fn assistant_models(
+    app: tauri::State<'_, crate::AppState>,
+    pg: tauri::State<'_, crate::pg::PgState>,
+) -> Result<ModelsOut, String> {
     let c = config::load(&app.store)?;
+    let env = crate::pg::assistant_environment(&pg);
     let mut options = Vec::new();
     if c.anthropic_key_ref.is_some() {
         options.extend(anthropic_options());
@@ -310,6 +376,7 @@ pub async fn assistant_models(app: tauri::State<'_, crate::AppState>) -> Result<
             Err(e) => claude_code_error = Some(e),
         }
     }
+    let env_notice = apply_env_rule(&c, env.as_ref().map(Option::as_deref), &mut options);
     let (default_provider, default_model) =
         safe_default(&options, c.default_provider, c.default_model);
     Ok(ModelsOut {
@@ -319,6 +386,7 @@ pub async fn assistant_models(app: tauri::State<'_, crate::AppState>) -> Result<
         ollama_error,
         ollama_allow_cloud: c.ollama_allow_cloud,
         claude_code_error,
+        env_notice,
     })
 }
 
@@ -407,17 +475,33 @@ pub fn sent_view(provider: Provider, prompt: &context::Prompt) -> PromptPreview 
 /// What `assistant_ask` would send for `input`, without sending it: no
 /// network, no process, nothing started. The same checks and the same
 /// `build_prompt`, so a request the ask would refuse is refused here too.
+///
+/// `model`, when given, is checked against the rule for the environment as
+/// the ask would check it, short of asking Ollama what the model is.
 #[tauri::command]
 pub fn assistant_preview(
     app: tauri::AppHandle,
     provider: Provider,
+    model: Option<String>,
     input: AskInput,
 ) -> Result<PromptPreview, String> {
     let c = {
         let app_state = app.state::<crate::AppState>();
         config::load(&app_state.store)?
     };
+    env_gate(&c, &live_env(&app), provider, model.as_deref())?;
     Ok(sent_view(provider, &prompt_for(&app, &c, &input)?))
+}
+
+/// The rule for the live session's environment applied to a request. `env`
+/// is what `live_env` read from `PgState`; nothing in the request decides it.
+fn env_gate(
+    c: &config::AssistantConfig,
+    env: &Option<Option<String>>,
+    provider: Provider,
+    model: Option<&str>,
+) -> Result<(), String> {
+    config::check_env(c, env.as_ref().map(Option::as_deref), provider, model)
 }
 
 /// Ask the assistant. Pieces of the answer arrive as `assistant:chunk`
@@ -440,6 +524,10 @@ pub async fn assistant_ask(
     };
     // A switched-off action is refused before anything is read or sent.
     config::check_allowed(&c, input.action)?;
+    // So is a provider the rule for the live session's environment does not
+    // allow. The environment is the session's own, from PgState.
+    let env = live_env(&app);
+    env_gate(&c, &env, provider, Some(&model))?;
     // Checked before anything is read or sent.
     match provider {
         Provider::Anthropic if !anthropic::is_known_model(&model) => {
@@ -466,7 +554,15 @@ pub async fn assistant_ask(
             // A cloud model sends the prompt to ollama.com: refused, before
             // the schema is even read, unless the user opted in.
             let base = ollama::validate_url(&c.ollama_url, c.ollama_allow_remote)?;
-            http::ollama_cloud_gate(&http::client()?, &base, &model, c.ollama_allow_cloud).await?;
+            let client = http::client()?;
+            // Local models only: a model Ollama lists as running elsewhere is
+            // refused whatever its name, and whatever the cloud opt-in says.
+            let env = env.as_ref().map(Option::as_deref);
+            if config::env_rule(&c, env) == config::EnvRule::LocalOnly {
+                let listed = http::ollama_tags(&client, &base).await?;
+                config::check_env_listed(&c, env, &model, &listed)?;
+            }
+            http::ollama_cloud_gate(&client, &base, &model, c.ollama_allow_cloud).await?;
         }
         _ => {}
     }
@@ -749,6 +845,115 @@ mod tests {
         assert!(o[1].cloud && !o[1].available);
         assert!(o[2].cloud && !o[2].available);
         assert!(ollama_options(listed(), true).iter().all(|m| m.available));
+    }
+
+    fn rules(prod: config::EnvRule) -> config::AssistantConfig {
+        config::AssistantConfig {
+            ollama_allow_cloud: true,
+            env_rules: config::EnvRules {
+                prod,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn every_option() -> Vec<ModelOption> {
+        let mut o = anthropic_options();
+        o.extend(claude_code_options());
+        o.extend(ollama_options(listed(), true));
+        o
+    }
+
+    #[test]
+    fn the_model_menu_marks_what_the_rule_refuses() {
+        let prod = Some(Some("prod"));
+        // Any provider: nothing marked, no notice.
+        let mut o = every_option();
+        assert_eq!(
+            apply_env_rule(&rules(config::EnvRule::Any), prod, &mut o),
+            None
+        );
+        assert!(o
+            .iter()
+            .all(|m| m.available && m.unavailable_reason.is_none()));
+        // Local only: just the Ollama model on this computer is left.
+        let mut o = every_option();
+        let notice = apply_env_rule(&rules(config::EnvRule::LocalOnly), prod, &mut o).unwrap();
+        assert!(
+            notice.contains("Connected to prod") && notice.contains("this computer"),
+            "{notice}"
+        );
+        let usable: Vec<&str> = o
+            .iter()
+            .filter(|m| m.available)
+            .map(|m| m.model.as_str())
+            .collect();
+        assert_eq!(usable, ["llama3.2:latest"]);
+        // kimi:latest has no cloud name: the listing's remote_host decides.
+        let kimi = o.iter().find(|m| m.model == "kimi:latest").unwrap();
+        assert_eq!(
+            kimi.unavailable_reason.as_deref(),
+            Some("local models only on prod")
+        );
+        // Off: nothing is usable.
+        let mut o = every_option();
+        let notice = apply_env_rule(&rules(config::EnvRule::Off), prod, &mut o).unwrap();
+        assert!(notice.contains("off and sends nothing"), "{notice}");
+        assert!(o.iter().all(|m| !m.available));
+        // Not connected, or connected elsewhere: the prod rule does not apply.
+        for env in [None, Some(Some("dev")), Some(None)] {
+            let mut o = every_option();
+            assert_eq!(
+                apply_env_rule(&rules(config::EnvRule::Off), env, &mut o),
+                None
+            );
+            assert!(o.iter().all(|m| m.available));
+        }
+    }
+
+    #[test]
+    fn the_environment_comes_from_the_live_session_not_the_request() {
+        let pg = crate::pg::PgState::new(
+            tuplenest_metadata_cache::MetadataCache::open_in_memory().unwrap(),
+        );
+        let c = rules(config::EnvRule::Off);
+        // The WebView cannot name an environment: an extra field is ignored.
+        let input: AskInput =
+            serde_json::from_str(r#"{"action":"chat","message":"hi","environment":"dev"}"#)
+                .unwrap();
+        assert!(context::validate(&input).is_ok());
+        let gate = |pg: &crate::pg::PgState| {
+            env_gate(
+                &c,
+                &crate::pg::assistant_environment(pg),
+                Provider::Ollama,
+                Some("llama3.2"),
+            )
+        };
+        assert!(gate(&pg).is_ok(), "no session, no rule");
+        pg.pretend_live(Some("k"), Some("prod"));
+        let err = gate(&pg).unwrap_err();
+        assert!(err.contains("connected to prod"), "{err}");
+        pg.pretend_live(Some("k"), Some("dev"));
+        assert!(gate(&pg).is_ok());
+        // Disconnected: the tag the audit keeps no longer counts.
+        pg.pretend_live(None, Some("prod"));
+        assert!(gate(&pg).is_ok());
+    }
+
+    #[test]
+    fn options_carry_the_listed_parameter_size() {
+        let o = ollama_options(
+            ollama::parse_tags(
+                r#"{"models":[{"name":"qwen2.5:0.5b","details":{"parameter_size":"494.03M"}}]}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let json = serde_json::to_string(&o[0]).unwrap();
+        assert!(json.contains(r#""parameterSize":"494.03M""#), "{json}");
+        assert!(json.contains(r#""unavailableReason":null"#), "{json}");
     }
 
     #[test]

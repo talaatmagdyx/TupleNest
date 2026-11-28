@@ -16,6 +16,7 @@
 
 mod backend;
 pub mod commands;
+pub mod env_caps;
 mod server;
 
 #[cfg(test)]

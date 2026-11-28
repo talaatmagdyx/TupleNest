@@ -58,6 +58,147 @@ pub struct AssistantConfig {
     /// presses Ask about this result. On by default; `askResult` is refused
     /// when it is off.
     pub allow_result_shape: bool,
+    /// Rules by environment: which providers may be used while the live
+    /// session is tagged prod, staging, test or dev, or has no tag. Any
+    /// provider everywhere by default, so a row saved before this existed
+    /// loads unchanged.
+    pub env_rules: EnvRules,
+}
+
+/// What the assistant may use while connected to one environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EnvRule {
+    /// Every configured provider, as before this rule existed.
+    #[default]
+    Any,
+    /// Ollama on this computer only: no Ollama cloud model, no Ollama on
+    /// another computer, no Anthropic, no Claude Code.
+    LocalOnly,
+    /// Nothing is sent.
+    Off,
+}
+
+/// One rule per environment tag. A tag other than these four is treated as
+/// untagged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EnvRules {
+    pub prod: EnvRule,
+    pub staging: EnvRule,
+    pub test: EnvRule,
+    pub dev: EnvRule,
+    pub untagged: EnvRule,
+}
+
+impl EnvRules {
+    pub fn for_env(&self, env: Option<&str>) -> EnvRule {
+        match env {
+            Some("prod") => self.prod,
+            Some("staging") => self.staging,
+            Some("test") => self.test,
+            Some("dev") => self.dev,
+            _ => self.untagged,
+        }
+    }
+}
+
+const RULES_PLACE: &str = "Settings \u{203a} Assistant \u{203a} Rules by environment";
+
+/// How a message names the environment.
+fn env_words(env: Option<&str>) -> String {
+    match env {
+        Some(e) => e.to_string(),
+        None => "a connection with no environment tag".into(),
+    }
+}
+
+/// The rule for the live session's environment. `env` is
+/// `pg::assistant_environment`: `None` when no session is live, and then no
+/// rule applies, since nothing of a database is in the request.
+pub fn env_rule(c: &AssistantConfig, env: Option<Option<&str>>) -> EnvRule {
+    env.map_or(EnvRule::Any, |e| c.env_rules.for_env(e))
+}
+
+/// Refuse `provider` (and `model`, when known) under the rule for the live
+/// session's environment. Everything that can be told without the network:
+/// the provider, the Ollama URL's host and a cloud model's name. A cloud
+/// model whose name does not say so is caught by [`check_env_listed`].
+pub fn check_env(
+    c: &AssistantConfig,
+    env: Option<Option<&str>>,
+    provider: Provider,
+    model: Option<&str>,
+) -> Result<(), String> {
+    let Some(e) = env else {
+        return Ok(());
+    };
+    let words = env_words(e);
+    match c.env_rules.for_env(e) {
+        EnvRule::Any => Ok(()),
+        EnvRule::Off => Err(format!(
+            "The assistant is off while you are connected to {words}, by the rule in {RULES_PLACE}. \
+             Nothing was sent."
+        )),
+        EnvRule::LocalOnly => {
+            let why = match provider {
+                Provider::Anthropic => {
+                    Some("Claude through your key sends the request to api.anthropic.com".to_string())
+                }
+                Provider::ClaudeCode => {
+                    Some("Claude via your Claude Code sends the request to Anthropic".to_string())
+                }
+                Provider::Ollama if !ollama::is_local_url(&c.ollama_url) => Some(format!(
+                    "Ollama at {} is not on this computer",
+                    ollama::url_host(&c.ollama_url)
+                )),
+                Provider::Ollama if model.is_some_and(ollama::is_cloud_name) => Some(format!(
+                    "{} is an Ollama cloud model and runs on {}",
+                    model.unwrap_or_default(),
+                    ollama::CLOUD_HOST
+                )),
+                Provider::Ollama => None,
+            };
+            match why {
+                Some(why) => Err(local_only_refusal(&words, &why)),
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+fn local_only_refusal(words: &str, why: &str) -> String {
+    format!(
+        "Only models on this computer may be used while you are connected to {words}, by the rule \
+         in {RULES_PLACE}: {why}. Pick an Ollama model on this computer, or change the rule. \
+         Nothing was sent."
+    )
+}
+
+/// The rest of [`check_env`] for an Ollama model, once `/api/tags` has been
+/// read: a model listed as running elsewhere is not local, whatever its name.
+pub fn check_env_listed(
+    c: &AssistantConfig,
+    env: Option<Option<&str>>,
+    model: &str,
+    listed: &[ollama::OllamaModel],
+) -> Result<(), String> {
+    let Some(e) = env else {
+        return Ok(());
+    };
+    if c.env_rules.for_env(e) != EnvRule::LocalOnly {
+        return Ok(());
+    }
+    match listed.iter().find(|m| m.name == model && m.cloud) {
+        Some(m) => Err(local_only_refusal(
+            &env_words(e),
+            &format!(
+                "{model} is an Ollama cloud model and runs on {}",
+                m.cloud_host()
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Refuse an action the user has switched off in Settings › Assistant ›
@@ -94,6 +235,7 @@ impl Default for AssistantConfig {
             schema_details: false,
             allow_plans: true,
             allow_result_shape: true,
+            env_rules: EnvRules::default(),
         }
     }
 }
@@ -114,11 +256,13 @@ pub struct AssistantSettingsOut {
     pub schema_details: bool,
     pub allow_plans: bool,
     pub allow_result_shape: bool,
+    pub env_rules: EnvRules,
 }
 
 impl From<&AssistantConfig> for AssistantSettingsOut {
     fn from(c: &AssistantConfig) -> Self {
         Self {
+            env_rules: c.env_rules,
             schema_details: c.schema_details,
             allow_plans: c.allow_plans,
             allow_result_shape: c.allow_result_shape,
@@ -147,6 +291,9 @@ pub struct AssistantSettingsIn {
     pub allow_plans: Option<bool>,
     #[serde(default)]
     pub allow_result_shape: Option<bool>,
+    /// Rules by environment. Missing keeps what is stored, as above.
+    #[serde(default)]
+    pub env_rules: Option<EnvRules>,
     pub ollama_enabled: bool,
     pub ollama_url: String,
     pub ollama_allow_remote: bool,
@@ -218,6 +365,9 @@ pub fn update(store: &Mutex<Store>, input: AssistantSettingsIn) -> Result<Assist
     }
     if let Some(v) = input.allow_result_shape {
         c.allow_result_shape = v;
+    }
+    if let Some(v) = input.env_rules {
+        c.env_rules = v;
     }
     save(store, &c)?;
     Ok(c)
@@ -653,6 +803,201 @@ mod tests {
         let d = AssistantConfig::default();
         assert!(check_allowed(&d, Action::ExplainPlan).is_ok());
         assert!(check_allowed(&d, Action::AskResult).is_ok());
+    }
+
+    #[test]
+    fn env_rules_default_to_any_provider_everywhere_even_for_an_old_row() {
+        let d = AssistantConfig::default();
+        assert_eq!(d.env_rules, EnvRules::default());
+        for e in [
+            Some("prod"),
+            Some("staging"),
+            Some("test"),
+            Some("dev"),
+            None,
+        ] {
+            assert_eq!(d.env_rules.for_env(e), EnvRule::Any, "{e:?}");
+        }
+        // A 0.2.0 row, without the field, loads unchanged and with the default.
+        let s = store();
+        let row = serde_json::json!({
+            "anthropicKeyRef": "tn-secret-x", "ollamaEnabled": true,
+            "ollamaUrl": "http://localhost:11434", "ollamaAllowRemote": false,
+            "ollamaAllowCloud": true, "claudeCodeEnabled": true,
+            "claudeCodePath": null, "defaultProvider": "ollama",
+            "defaultModel": "llama3.2", "schemaDetails": true,
+            "allowPlans": false, "allowResultShape": true
+        });
+        s.lock().unwrap().setting_set(SETTINGS_KEY, &row).unwrap();
+        let old = load(&s).unwrap();
+        assert!(old.ollama_allow_cloud && old.claude_code_enabled && old.schema_details);
+        assert!(!old.allow_plans);
+        assert_eq!(old.env_rules, EnvRules::default());
+        // A row with only some environments set fills in the rest.
+        let part: AssistantConfig =
+            serde_json::from_str(r#"{"envRules":{"prod":"localOnly"}}"#).unwrap();
+        assert_eq!(part.env_rules.prod, EnvRule::LocalOnly);
+        assert_eq!(part.env_rules.staging, EnvRule::Any);
+        let out = serde_json::to_string(&AssistantSettingsOut::from(&part)).unwrap();
+        assert!(
+            out.contains(r#""envRules":{"prod":"localOnly","staging":"any""#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn env_rules_are_kept_when_not_sent_and_saved_when_sent() {
+        let s = store();
+        let set = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            env_rules: Some(EnvRules {
+                prod: EnvRule::Off,
+                staging: EnvRule::LocalOnly,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(update(&s, set).unwrap().env_rules.prod, EnvRule::Off);
+        let silent = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            ..Default::default()
+        };
+        let c = update(&s, silent).unwrap();
+        assert_eq!(c.env_rules.prod, EnvRule::Off);
+        assert_eq!(c.env_rules.staging, EnvRule::LocalOnly);
+        // From an older WebView's JSON, without the field: kept too.
+        let old: AssistantSettingsIn = serde_json::from_str(
+            r#"{"ollamaEnabled":false,"ollamaUrl":"http://localhost:11434","ollamaAllowRemote":false,"defaultProvider":null,"defaultModel":null}"#,
+        )
+        .unwrap();
+        assert!(old.env_rules.is_none());
+    }
+
+    fn ruled(rule: EnvRule, url: &str) -> AssistantConfig {
+        AssistantConfig {
+            ollama_url: url.into(),
+            ollama_allow_remote: true,
+            ollama_allow_cloud: true,
+            env_rules: EnvRules {
+                prod: rule,
+                staging: rule,
+                test: rule,
+                dev: rule,
+                untagged: rule,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn each_rule_refuses_what_it_names_for_every_provider() {
+        let local = "http://localhost:11434";
+        let remote = "http://gpu-box.lan:11434";
+        let envs = [
+            Some("prod"),
+            Some("staging"),
+            Some("test"),
+            Some("dev"),
+            None,
+        ];
+        for e in envs {
+            let env = Some(e);
+            // Any: everything goes, cloud and remote included.
+            let any = ruled(EnvRule::Any, remote);
+            for p in [Provider::Anthropic, Provider::ClaudeCode, Provider::Ollama] {
+                assert!(check_env(&any, env, p, Some("glm-5.2:cloud")).is_ok());
+            }
+            // Off: nothing goes, whatever the provider.
+            let off = ruled(EnvRule::Off, local);
+            for p in [Provider::Anthropic, Provider::ClaudeCode, Provider::Ollama] {
+                let err = check_env(&off, env, p, Some("llama3.2")).unwrap_err();
+                assert!(err.contains("The assistant is off"), "{err}");
+                assert!(err.contains("Rules by environment"), "{err}");
+                assert!(err.contains(&env_words(e)), "{err}");
+            }
+            // Local models only.
+            let lo = ruled(EnvRule::LocalOnly, local);
+            let err =
+                check_env(&lo, env, Provider::Anthropic, Some("claude-sonnet-5-5")).unwrap_err();
+            assert!(
+                err.contains("api.anthropic.com") && err.contains("Rules by environment"),
+                "{err}"
+            );
+            let err = check_env(&lo, env, Provider::ClaudeCode, Some("sonnet")).unwrap_err();
+            assert!(err.contains("Claude Code"), "{err}");
+            for cloud in ["glm-5.2:cloud", "gpt-oss:120b-cloud"] {
+                let err = check_env(&lo, env, Provider::Ollama, Some(cloud)).unwrap_err();
+                assert!(
+                    err.contains("cloud model") && err.contains("ollama.com"),
+                    "{err}"
+                );
+            }
+            assert!(check_env(&lo, env, Provider::Ollama, Some("llama3.2")).is_ok());
+            assert!(check_env(&lo, env, Provider::Ollama, None).is_ok());
+            // Ollama on another computer, even with remote servers allowed.
+            let lo_remote = ruled(EnvRule::LocalOnly, remote);
+            let err = check_env(&lo_remote, env, Provider::Ollama, Some("llama3.2")).unwrap_err();
+            assert!(err.contains("gpu-box.lan is not on this computer"), "{err}");
+            assert!(check_env(&lo_remote, env, Provider::Ollama, None).is_err());
+        }
+    }
+
+    #[test]
+    fn a_cloud_model_listed_without_a_cloud_name_is_refused_under_local_only() {
+        let listed = ollama::parse_tags(
+            r#"{"models":[{"name":"kimi:latest","remote_host":"https://ollama.com:443"},{"name":"llama3.2:latest"}]}"#,
+        )
+        .unwrap();
+        let lo = ruled(EnvRule::LocalOnly, "http://localhost:11434");
+        let env = Some(Some("prod"));
+        assert!(check_env(&lo, env, Provider::Ollama, Some("kimi:latest")).is_ok());
+        let err = check_env_listed(&lo, env, "kimi:latest", &listed).unwrap_err();
+        assert!(
+            err.contains("kimi:latest is an Ollama cloud model"),
+            "{err}"
+        );
+        assert!(check_env_listed(&lo, env, "llama3.2:latest", &listed).is_ok());
+        let any = ruled(EnvRule::Any, "http://localhost:11434");
+        assert!(check_env_listed(&any, env, "kimi:latest", &listed).is_ok());
+    }
+
+    #[test]
+    fn rules_follow_the_tag_and_nothing_applies_without_a_session() {
+        let c = AssistantConfig {
+            env_rules: EnvRules {
+                prod: EnvRule::Off,
+                staging: EnvRule::LocalOnly,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(check_env(&c, Some(Some("prod")), Provider::Ollama, None).is_err());
+        assert!(check_env(&c, Some(Some("staging")), Provider::Anthropic, None).is_err());
+        assert!(check_env(
+            &c,
+            Some(Some("staging")),
+            Provider::Ollama,
+            Some("llama3.2")
+        )
+        .is_ok());
+        assert!(check_env(&c, Some(Some("dev")), Provider::Anthropic, None).is_ok());
+        assert!(check_env(&c, Some(None), Provider::Anthropic, None).is_ok());
+        // No live session: no database is in the request, so no rule.
+        assert!(check_env(&c, None, Provider::Anthropic, None).is_ok());
+        assert_eq!(env_rule(&c, None), EnvRule::Any);
+        // An unknown tag is untagged.
+        let u = AssistantConfig {
+            env_rules: EnvRules {
+                untagged: EnvRule::Off,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(check_env(&u, Some(Some("qa")), Provider::Ollama, None).is_err());
+        assert!(check_env(&u, Some(None), Provider::Ollama, None)
+            .unwrap_err()
+            .contains("no environment tag"));
+        assert!(check_env(&u, Some(Some("prod")), Provider::Ollama, None).is_ok());
     }
 
     #[test]
