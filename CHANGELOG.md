@@ -5,6 +5,60 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-11-28
+
+The first stable release, and the first one the in-app updater will offer:
+every earlier one was a pre-release, which it never sees. Install this one by
+downloading it; later releases arrive as signed updates.
+
+### Safety (found by the phase 2 safety verification)
+- **A read-only profile could write** through the `COMMIT` of a failed
+  transaction. `COMMIT; BEGIN READ WRITE; DELETE FROM t; COMMIT` was sent
+  before the read-only checks, and every statement in it ran. That `COMMIT`
+  now goes out as exactly one statement (TN-032).
+- **A `COMMIT` typed in another tab** ended the transaction the first tab
+  owned. Typed `COMMIT`, `END`, `ROLLBACK` and `ABORT` are now held to the
+  same owner rule as the buttons (TN-035).
+- **CSV import changed values** after the first 500 rows (`007` stored as
+  `7`, a time dropped from a date). Every row is now checked, and the import
+  stops at the first value it would change. A typed column takes only the
+  form PostgreSQL gives back, so `yes`, `1e3` or ` 7 ` stay text instead of
+  becoming `true`, `1000` or `7` (TN-036).
+- **A password set inside a `DO` block**, a function body, an `EXECUTE`
+  string or a `format()` argument is now removed before history and the
+  audit log (TN-037).
+- **Staging is audited from the window**, as it already was through MCP: each
+  statement is written to the audit log before it runs (TN-033).
+- **The guard asks on every connection** before the worst statements (an
+  `UPDATE` or `DELETE` with no real `WHERE`, `DROP`, `TRUNCATE`), with one
+  click to answer, and staging wants the table name typed, as prod does
+  (TN-034).
+
+### Added
+- CSV import has a `timestamp` (without time zone) type for timestamps with no
+  offset, stored exactly as written.
+
+### Performance
+- A statement on a read-only PostgreSQL session costs 2 round trips instead of
+  4, the same as any other session (`SELECT 1` at +80 ms: 348 → 170 ms).
+- SQLite schema discovery no longer slows down with the number of tables: a
+  full walk of 10,000 tables went from 27–71 s to about 7 s.
+
+### Fixed (found testing 0.2.0)
+- Menus (Export, plan Export, the connection switcher) close on a click
+  outside them. The Export menu also closes when a failed run takes away the
+  result it would export, instead of staying open over a disabled button.
+- The first-run tour lays out Skip, Back and Next on one row.
+- *Check for updates* says plainly when GitHub has no update information,
+  instead of the updater's internal message cut off mid-sentence.
+
+### Release checks
+- The Smoke workflow verifies each published file's checksum, updater
+  signature and build attestation before installing it on Linux, Windows and
+  macOS, and checks every entry of the update manifest.
+
+### Also in this release
+
 In short: a redesign (island layout, a new palette, Inter, Space Grotesk and
 JetBrains Mono); SQLite beside PostgreSQL; the assistant; an MCP server for AI
 tools; History, Saved queries, Dashboards, Notebooks, Backup and restore, and
