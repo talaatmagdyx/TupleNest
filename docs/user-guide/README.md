@@ -103,7 +103,10 @@ tables, have it **explain** a query, **write SQL** from a plain request, or
   use `/login`, then press *Test*. Settings shows which `claude` it found and
   its version; set the full path if yours is somewhere unusual. Usage counts
   against your own Claude plan. Each question is a new, unsaved session with
-  no tools, so it can only answer, never act.
+  no tools, so it can only answer, never act. Your Claude Code settings file is
+  not loaded, so a sign-in set up there (an `apiKeyHelper`, or Bedrock or
+  Vertex in its `env` block) does not apply; `/login`, or the same values as
+  environment variables, does.
 
 What is sent and never sent is listed in
 [PRIVACY.md](../../PRIVACY.md#the-assistant). Requests are made by the Rust

@@ -143,6 +143,12 @@ subscription, a minimal environment and an empty working directory:
 
 ### What cannot be isolated
 
+- **Sign-in configured in Claude Code's settings files.** Your
+  `~/.claude/settings.json` is not loaded (`--setting-sources ""`), because it
+  is also where hooks, plugins and MCP servers come from. A sign-in that lives
+  there, such as an `apiKeyHelper` or an `env` block for Bedrock, Vertex or a
+  proxy, is therefore not available. The standard `/login` sign-in works, and
+  so do the same settings given as environment variables, which pass through.
 - **Claude Code's built-in plugins and agents** (in 2.1.328:
   `cc-plugin-agents-md`, `cc-plugin-telemetry`, `cc-plugin-privacy`,
   `cc-plugin-plugin-authoring`) still load. With no tools and no slash
