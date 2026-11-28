@@ -7,6 +7,7 @@ import type { Insight, ParsedPlanNode } from "../lib/explain";
 import { loadExplain } from "../lib/explain-load";
 import type { IndexSuggestion } from "../lib/index-advisor";
 import type { Catalog } from "../lib/complete";
+import { recordPlan } from "../lib/plan-history";
 
 /** The plan currently on screen, and the statement that produced it. */
 export type ExplainState = {
@@ -27,6 +28,10 @@ export type ExplainState = {
   /** The options that produced *this* plan, as opposed to the ones now set in
    *  the panel. The modal compares the two to say the plan is out of date. */
   ranOpts: ExplainOptions;
+  /** The plan history entry this plan was kept as, for "Compare with…".
+   *  Null while running, after an error, or for a format that cannot be read
+   *  back (YAML, XML). */
+  historyId?: number | null;
 };
 
 export type ExplainOutcome =
@@ -98,7 +103,7 @@ export function useExplain(serverMajor?: number): Explain {
       if (o.analyze && needsGuard(sql, env ?? null)) return { kind: "blocked", reason: "guard" };
       // The plan parser and index advisor are a chunk of their own, read from
       // disk the first time a plan is asked for rather than at startup.
-      const [{ buildExplain, optionIssues, parsePlan, readPlanPayload }, { catalogTypeLookup }] = await Promise.all([
+      const [{ buildExplain, explainLabel, optionIssues, parsePlan, readPlanPayload }, { catalogTypeLookup }] = await Promise.all([
         loadExplain(),
         import("../lib/index-advisor"),
       ]);
@@ -122,6 +127,7 @@ export function useExplain(serverMajor?: number): Explain {
         error: null,
         raw: x?.raw ?? "",
         ranOpts: x?.ranOpts ?? o,
+        historyId: null,
       }));
       onStart?.();
 
@@ -137,8 +143,20 @@ export function useExplain(serverMajor?: number): Explain {
 
         // Only FORMAT JSON can be walked into a tree; the rest are shown raw.
         if (o.format !== "json") {
+          // A text plan is still a plan the comparison can read (through the
+          // paste parser), so it is kept for "Compare with…". YAML and XML
+          // have no reader here and are not.
+          let historyId: number | null = null;
+          if (o.format === "text") {
+            const { detectPlanFormat } = await import("../lib/explain-text");
+            if (detectPlanFormat(raw) === "text") {
+              historyId = recordPlan({ sql, title, source: "run", format: "text", raw, label: explainLabel(o) }).id;
+            }
+          }
           setExplain((x) =>
-            x ? { ...x, raw, nodes: [], stats: [], insights: [], indexSuggestions: [], error: null, ranOpts: o } : x,
+            x
+              ? { ...x, raw, nodes: [], stats: [], insights: [], indexSuggestions: [], error: null, ranOpts: o, historyId }
+              : x,
           );
           return { kind: "ok", root: null };
         }
@@ -166,6 +184,8 @@ export function useExplain(serverMajor?: number): Explain {
           error: null,
           raw,
           ranOpts: o,
+          // Kept for "Compare with…": in memory, this session only.
+          historyId: recordPlan({ sql, title, source: "run", format: "json", raw, label: explainLabel(o) }).id,
         });
         return { kind: "ok", root };
       } catch (e) {

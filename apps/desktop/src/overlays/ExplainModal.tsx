@@ -13,6 +13,10 @@ import {
 } from "../lib/explain";
 import type { IndexSuggestion } from "../lib/index-advisor";
 import PlanAsk from "../assistant/PlanAsk";
+import PlanCompare from "./PlanCompare";
+import { readPlanDoc } from "../lib/plan-compare";
+import { recordPlan, usePlanHistory } from "../lib/plan-history";
+import { kbd } from "../lib/platform";
 
 /** Re-exported so callers keep importing the node shape from here. The drawing
  *  itself lives in PlanView, which the paste-a-plan window shares. */
@@ -46,10 +50,116 @@ type Props = {
   onClose: () => void;
   /** Ask the assistant about this plan. Absent, no button. */
   onAskAssistant?: () => void;
+  /** The plan history entry this plan was kept as. Absent (a format that is
+   *  not JSON or text, or a run that failed), nothing to compare. */
+  planId?: number | null;
 };
+
+/** What "Compare with…" is showing: nothing, the paste box for the other
+ *  side, or a comparison with a kept plan. */
+type CompareState = null | { kind: "paste" } | { kind: "with"; otherId: number; swapped: boolean };
 
 export default function ExplainModal(p: Props) {
   const [menu, setMenu] = useState(false);
+  const [cmpMenu, setCmpMenu] = useState(false);
+  const [compare, setCompare] = useState<CompareState>(null);
+  const [pasted, setPasted] = useState("");
+  const [pasteError, setPasteError] = useState(false);
+  const history = usePlanHistory();
+  const current = history.find((e) => e.id === p.planId) ?? null;
+  // Newest first: the plan you just ran before is the likeliest "before".
+  const others = history.filter((e) => e.id !== p.planId).reverse();
+  const other = compare?.kind === "with" ? (history.find((e) => e.id === compare.otherId) ?? null) : null;
+  // The older plan is "before" unless swapped.
+  const ordered =
+    current && other
+      ? (other.at <= current.at) !== (compare?.kind === "with" && compare.swapped)
+        ? { before: other, after: current }
+        : { before: current, after: other }
+      : null;
+
+  const comparePasted = () => {
+    const read = readPlanDoc(pasted);
+    if (!read) {
+      setPasteError(true);
+      return;
+    }
+    const e = recordPlan({ sql: null, title: "Pasted plan", source: "pasted", format: read.format, raw: pasted });
+    setPasteError(false);
+    setPasted("");
+    // A paste made for this comparison is the "before" — you paste the plan
+    // you had, to see what the one on screen changed.
+    setCompare({ kind: "with", otherId: e.id, swapped: true });
+  };
+
+  if (compare && current) {
+    return (
+      <Overlay onClose={p.onClose}>
+        <div className="modal explain-modal compare">
+          <ModalHead
+            title={
+              <span style={{ display: "inline-flex", gap: 9, alignItems: "center" }}>
+                <span className="chip" style={{ color: "var(--tn-accent)", background: "var(--tn-as)" }}>
+                  COMPARE PLANS
+                </span>
+                <span className="mono" style={{ fontSize: 12, color: "var(--tn-tm)" }}>
+                  read on this machine, nothing is run or sent
+                </span>
+              </span>
+            }
+            actions={
+              <button className="btn" onClick={() => setCompare(null)}>
+                Back to plan
+              </button>
+            }
+            onClose={p.onClose}
+          />
+          {compare.kind === "paste" && (
+            <div className="paste-wrap" style={{ paddingTop: 12 }}>
+              <div className={`paste-zone ${pasted ? "filled" : ""}`}>
+                <textarea
+                  aria-label="Paste the plan to compare with"
+                  placeholder="Paste the other plan — psql text or FORMAT JSON"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoFocus
+                  value={pasted}
+                  onChange={(e) => {
+                    setPasted(e.target.value);
+                    setPasteError(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && pasted.trim()) comparePasted();
+                  }}
+                />
+              </div>
+              <div className="paste-bar">
+                <span className="pb-meta">The pasted plan is the before side; swap it once shown.</span>
+                <span className="grow" />
+                <span className="pb-meta">{kbd("mod", "↵")}</span>
+                <button className="btn primary" disabled={!pasted.trim()} onClick={comparePasted}>
+                  Compare
+                </button>
+              </div>
+              {pasteError && (
+                <div className="ex-issue error" role="alert" style={{ marginTop: 10 }}>
+                  That doesn&apos;t look like a PostgreSQL plan. Paste the whole EXPLAIN output, text or JSON.
+                </div>
+              )}
+            </div>
+          )}
+          {ordered && compare.kind === "with" && (
+            <PlanCompare
+              before={ordered.before}
+              after={ordered.after}
+              onSwap={() => setCompare({ ...compare, swapped: !compare.swapped })}
+            />
+          )}
+        </div>
+      </Overlay>
+    );
+  }
   const issues = optionIssues(p.options, p.sql, p.serverMajor);
   const errors = issues.filter((i) => i.level === "error");
   const warnings = issues.filter((i) => i.level === "warning");
@@ -107,6 +217,54 @@ export default function ExplainModal(p: Props) {
                         Text tree
                       </button>
                     </MenuGroup>
+                  </Menu>
+                )}
+              </div>
+              <div className="menu-wrap">
+                <button
+                  className="btn"
+                  disabled={!current || p.busy}
+                  title={
+                    current
+                      ? "Compare this plan with an earlier one, or with a pasted plan"
+                      : "Comparison needs a finished plan in JSON or text format"
+                  }
+                  onClick={() => setCmpMenu((m) => !m)}
+                  aria-haspopup="menu"
+                  aria-expanded={cmpMenu}
+                >
+                  Compare with… <span aria-hidden>▾</span>
+                </button>
+                {cmpMenu && (
+                  <Menu className="drop-menu cmp-menu" label="Compare with" onClose={() => setCmpMenu(false)}>
+                    <MenuGroup id="plan-earlier" label="Earlier plans this session">
+                      {others.map((e) => (
+                        <button
+                          key={e.id}
+                          role="menuitem"
+                          onClick={() => {
+                            setCmpMenu(false);
+                            setCompare({ kind: "with", otherId: e.id, swapped: false });
+                          }}
+                        >
+                          <b className="cmp-mi-title">{e.title}</b>
+                          <span>
+                            {new Date(e.at).toLocaleTimeString()} · {e.source === "pasted" ? "pasted" : e.format}
+                          </span>
+                        </button>
+                      ))}
+                      {others.length === 0 && <div className="menu-empty">None yet. Re-run or paste a plan.</div>}
+                    </MenuGroup>
+                    <div className="divider" role="separator" />
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        setCmpMenu(false);
+                        setCompare({ kind: "paste" });
+                      }}
+                    >
+                      Paste a plan… <span>text or JSON</span>
+                    </button>
                   </Menu>
                 )}
               </div>

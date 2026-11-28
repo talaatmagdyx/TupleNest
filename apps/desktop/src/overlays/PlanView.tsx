@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { formatRatio, type Insight, type NodeFlag } from "../lib/explain";
 import type { IndexSuggestion } from "../lib/index-advisor";
 
@@ -72,6 +72,65 @@ export function nodeChips(n: PlanNode): { label: string; cls: string; title: str
   return chips;
 }
 
+/**
+ * One node of the tree: kind, title, badges, the time bar and the detail line.
+ * Shared with the plan comparison, which draws each side's nodes with it, so a
+ * node looks the same whether it is being read or compared.
+ */
+export function PlanNodeCard(p: {
+  n: PlanNode;
+  /** Pixels per tree level. The comparison has half the width per tree. */
+  indentStep?: number;
+  className?: string;
+  /** Extra badges after the node's own, such as the comparison's status. */
+  extra?: ReactNode;
+}) {
+  const n = p.n;
+  const kc = kindColors(n.kind, n.hot);
+  const chips = nodeChips(n);
+  const isBottleneck = (n.flags ?? []).includes("bottleneck");
+  // The bar shows where time is actually spent. With ANALYZE that is
+  // self-time; without it, cost share is all there is.
+  const hasSelf = n.selfMs != null && n.selfPct != null;
+  const barPct = hasSelf ? (n.selfPct as number) : n.pct;
+  return (
+    <div
+      className={`plan-node ${n.hot ? "hot" : ""} ${isBottleneck ? "bottleneck" : ""} ${p.className ?? ""}`}
+      style={{ marginLeft: n.indent * (p.indentStep ?? 22) }}
+    >
+      <div className="pn-head">
+        <span className="pn-kind" style={{ color: kc.color, background: kc.bg }}>
+          {n.kind.toUpperCase()}
+        </span>
+        <span className="pn-title">{n.title}</span>
+        {n.hot && <span className="hotchip">HOT</span>}
+        {chips.map((c) => (
+          <span key={c.label} className={`pn-chip ${c.cls}`} title={c.title}>
+            {c.label}
+          </span>
+        ))}
+        {p.extra}
+        <span className="pn-cost">
+          {(n.flags ?? []).includes("never-executed")
+            ? "never executed"
+            : hasSelf
+              ? `self ${(n.selfMs as number).toFixed(1)} ms`
+              : n.ms !== null
+                ? `${n.ms.toFixed(1)} ms`
+                : ""}
+        </span>
+      </div>
+      <div className="pn-bar" title={hasSelf ? "Share of execution self-time" : "Share of total cost"}>
+        <i style={{ width: `${Math.max(2, barPct)}%`, background: kc.color }} />
+      </div>
+      <div className="pn-detail">
+        {n.detail}
+        {hasSelf && n.ms !== null && <span className="pn-incl"> · {n.ms.toFixed(1)} ms total</span>}
+      </div>
+    </div>
+  );
+}
+
 type Props = {
   nodes: PlanNode[] | null; // null = still running
   stats: PlanStats;
@@ -106,52 +165,7 @@ export default function PlanView(p: Props) {
             plan — show them verbatim rather than sending the user away. */}
         {!p.error && !p.busy && p.rawOnly && <pre className="ex-raw">{p.raw || "—"}</pre>}
         {!p.error && !p.rawOnly && !p.nodes && p.placeholder && <div className="note muted">{p.placeholder}</div>}
-        {!p.error && !p.rawOnly &&
-          (p.nodes ?? []).map((n, i) => {
-            const kc = kindColors(n.kind, n.hot);
-            const chips = nodeChips(n);
-            const isBottleneck = (n.flags ?? []).includes("bottleneck");
-            // The bar shows where time is actually spent. With ANALYZE that is
-            // self-time; without it, cost share is all there is.
-            const hasSelf = n.selfMs != null && n.selfPct != null;
-            const barPct = hasSelf ? (n.selfPct as number) : n.pct;
-            return (
-              <div
-                key={i}
-                className={`plan-node ${n.hot ? "hot" : ""} ${isBottleneck ? "bottleneck" : ""}`}
-                style={{ marginLeft: n.indent * 22 }}
-              >
-                <div className="pn-head">
-                  <span className="pn-kind" style={{ color: kc.color, background: kc.bg }}>
-                    {n.kind.toUpperCase()}
-                  </span>
-                  <span className="pn-title">{n.title}</span>
-                  {n.hot && <span className="hotchip">HOT</span>}
-                  {chips.map((c) => (
-                    <span key={c.label} className={`pn-chip ${c.cls}`} title={c.title}>
-                      {c.label}
-                    </span>
-                  ))}
-                  <span className="pn-cost">
-                    {(n.flags ?? []).includes("never-executed")
-                      ? "never executed"
-                      : hasSelf
-                        ? `self ${(n.selfMs as number).toFixed(1)} ms`
-                        : n.ms !== null
-                          ? `${n.ms.toFixed(1)} ms`
-                          : ""}
-                  </span>
-                </div>
-                <div className="pn-bar" title={hasSelf ? "Share of execution self-time" : "Share of total cost"}>
-                  <i style={{ width: `${Math.max(2, barPct)}%`, background: kc.color }} />
-                </div>
-                <div className="pn-detail">
-                  {n.detail}
-                  {hasSelf && n.ms !== null && <span className="pn-incl"> · {n.ms.toFixed(1)} ms total</span>}
-                </div>
-              </div>
-            );
-          })}
+        {!p.error && !p.rawOnly && (p.nodes ?? []).map((n, i) => <PlanNodeCard key={i} n={n} />)}
       </div>
       <div className="plan-stats">
         <div className="sect-label" style={{ marginTop: 0 }}>
