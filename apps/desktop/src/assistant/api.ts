@@ -56,6 +56,10 @@ export type AssistantSettings = {
   /** What the assistant may receive: keys, index definitions and table sizes
    *  in the schema listing. Off by default; enforced in Rust. */
   schemaDetails?: boolean;
+  /** Query plans, when you press Ask about this plan. On by default. */
+  allowPlans?: boolean;
+  /** A result's shape, when you press Ask about this result. On by default. */
+  allowResultShape?: boolean;
 };
 
 export type AssistantSettingsInput = Omit<AssistantSettings, "anthropicConfigured">;

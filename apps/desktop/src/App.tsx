@@ -48,7 +48,7 @@ import { useHealth } from "./hooks/useHealth";
 import { useConnectionForm, timeoutMs, parseSsh } from "./hooks/useConnectionForm";
 import { matchShortcut } from "./lib/shortcuts";
 import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPanel";
-import type { ResultShape } from "./assistant/api";
+import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
 import AssistantSettings from "./settings/AssistantSettings";
 import { isConnectionLost, useQuery } from "./hooks/useQuery";
 import { defaultSearchPath } from "./lib/nodes";
@@ -218,6 +218,23 @@ export default function App() {
   const [assistantReq, setAssistantReq] = useState<AssistantRequest | null>(null);
   const [assistantReload, setAssistantReload] = useState(0);
   const [settingsAssistant, setSettingsAssistant] = useState(false);
+  // What the assistant may receive, for hiding the buttons a switch turns
+  // off. The Rust side refuses those requests whatever this says; until it
+  // is read, the defaults (both on) apply.
+  const [assistantCfg, setAssistantCfg] = useState<AssistantCfg | null>(null);
+  useEffect(() => {
+    let live = true;
+    getAssistantSettings()
+      .then((v) => {
+        if (live) setAssistantCfg(v);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [assistantReload]);
+  const plansAllowed = assistantCfg?.allowPlans ?? true;
+  const resultShapeAllowed = assistantCfg?.allowResultShape ?? true;
   /** The statement a Fix was asked for, so applying it replaces just that. */
   const fixTarget = useRef("");
   /** Three palette commands share the SQL-intelligence modal; this is which of
@@ -1938,8 +1955,8 @@ export default function App() {
               lastError={lastError}
               onFix={fixWithAssistant}
               ranSql={ranSql}
-              onAskPlan={(plan) => askAboutPlan(plan, ranSql)}
-              onAskResult={askAboutResult}
+              onAskPlan={plansAllowed ? (plan) => askAboutPlan(plan, ranSql) : undefined}
+              onAskResult={resultShapeAllowed ? askAboutResult : undefined}
               queryEpoch={queryEpoch}
               resultTab={resultTab}
               onResultTab={pickResultTab}
@@ -2427,7 +2444,10 @@ export default function App() {
         />
       )}
       {overlay === "pastePlan" && (
-        <PastePlanModal onClose={() => setOverlay(null)} onAskAssistant={(plan) => askAboutPlan(plan, null)} />
+        <PastePlanModal
+          onClose={() => setOverlay(null)}
+          onAskAssistant={plansAllowed ? (plan) => askAboutPlan(plan, null) : undefined}
+        />
       )}
 
       {overlay === "explain" && explain && (
@@ -2450,7 +2470,7 @@ export default function App() {
           onRerun={() => runExplain(explainOpts)}
           onExport={exportPlan}
           onCopy={copyPlan}
-          onAskAssistant={() => askAboutPlan(explain.raw, explain.sql)}
+          onAskAssistant={plansAllowed ? () => askAboutPlan(explain.raw, explain.sql) : undefined}
           onClose={() => setOverlay(null)}
         />
       )}

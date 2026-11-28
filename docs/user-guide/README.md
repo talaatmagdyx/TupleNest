@@ -126,12 +126,18 @@ this computer and sends nothing. Set it up in
 
 **What the assistant may receive** (Settings › Assistant) lists what is
 always sent — your question, the SQL, error messages, and table and column
-names and types — and has a switch for more:
+names and types — and has a switch for each of the rest:
 
-- **Keys, indexes and table sizes** (off by default): adds primary and
-  foreign keys, unique constraints, `CREATE INDEX` definitions, row
-  estimates and table sizes, for the tables the explorer has loaded. A
-  partial index's definition can contain a constant from its `WHERE`.
+| Switch | Default | What it allows |
+|---|---|---|
+| **Keys, indexes and table sizes** | Off | Primary and foreign keys, unique constraints, `CREATE INDEX` definitions, row estimates and table sizes, for the tables the explorer has loaded. A partial index's definition can contain a constant from its `WHERE` |
+| **Query plans** (when you press *Ask about this plan*) | On | The plan you press the button on. Off hides the button everywhere |
+| **Result shape: columns, row count, timing** (when you press *Ask about this result*) | On | The result's column names and types, row count, timing and rows affected. Never a value. Off hides the button |
+
+The switches are enforced by the Rust core: a plan or result shape is
+refused when its switch is off, and the extra schema details are never added
+with theirs off, whatever the window asks for. *What will be sent* is local
+and has no switch.
 
 What is sent and never sent is listed in
 [PRIVACY.md](../../PRIVACY.md#the-assistant). Requests are made by the Rust

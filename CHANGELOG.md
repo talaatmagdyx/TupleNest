@@ -25,6 +25,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   reading stopped at the limit, the duration and rows affected. Never a
   cell value: the shape is sent as fields the Rust core words itself, and a
   shape with any other field is refused.
+- **What the assistant may receive**, a group in Settings › Assistant. It
+  lists what is always sent and has a switch for each optional part: Keys,
+  indexes and table sizes (off by default), Query plans (on) and Result
+  shape (on). The Rust core enforces them: a switched-off plan or result
+  request is refused, and its button is hidden. Settings saved by 0.2.0
+  load with these defaults.
 - **Keys, indexes and table sizes**, a setting under Settings › Assistant ›
   What the assistant may receive, off by default. When on, the table listing
   the assistant gets also has primary keys, foreign keys, unique

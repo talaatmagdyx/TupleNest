@@ -336,19 +336,30 @@ fn prompt_for(
     c: &config::AssistantConfig,
     input: &AskInput,
 ) -> Result<context::Prompt, String> {
-    context::validate(input)?;
-    let hint = input.sql.clone().unwrap_or_default();
-    // The details setting is read from the stored settings, never from the
-    // request: nothing the WebView sends turns it on.
-    let schema = {
+    checked_prompt(c, input, |hint, details| {
         let pg = app.state::<crate::pg::PgState>();
-        crate::pg::assistant_schema(
-            &pg,
-            &format!("{hint}\n{}", input.message),
-            context::SCHEMA_CAP,
-            c.schema_details,
-        )
-    };
+        crate::pg::assistant_schema(&pg, hint, context::SCHEMA_CAP, details)
+    })
+}
+
+/// The checks and the build, apart from where the schema comes from:
+/// `schema(hint, details)` reads the digest. The input must fit its action,
+/// the action must not be switched off, and the details switch is read from
+/// the stored settings — never from the request, so nothing the WebView
+/// sends turns it on.
+fn checked_prompt(
+    c: &config::AssistantConfig,
+    input: &AskInput,
+    schema: impl FnOnce(&str, bool) -> String,
+) -> Result<context::Prompt, String> {
+    context::validate(input)?;
+    config::check_allowed(c, input.action)?;
+    let hint = format!(
+        "{}\n{}",
+        input.sql.as_deref().unwrap_or_default(),
+        input.message
+    );
+    let schema = schema(&hint, c.schema_details);
     Ok(context::build_prompt(input, &schema))
 }
 
@@ -427,6 +438,8 @@ pub async fn assistant_ask(
         let app_state = app.state::<crate::AppState>();
         config::load(&app_state.store)?
     };
+    // A switched-off action is refused before anything is read or sent.
+    config::check_allowed(&c, input.action)?;
     // Checked before anything is read or sent.
     match provider {
         Provider::Anthropic if !anthropic::is_known_model(&model) => {
@@ -592,6 +605,72 @@ mod tests {
             assert_eq!(m["content"], v.text);
         }
         assert_eq!(sent_view(Provider::Ollama, &p), view);
+    }
+
+    fn plan_request() -> AskInput {
+        serde_json::from_str(
+            r#"{"action":"explainPlan","sql":"select * from orders","plan":"Seq Scan on orders"}"#,
+        )
+        .unwrap()
+    }
+
+    fn result_request() -> AskInput {
+        serde_json::from_str(
+            r#"{"action":"askResult","sql":"select id from orders","result":{"columns":[{"name":"id","dbType":"int8"}],"rowCount":3}}"#,
+        )
+        .unwrap()
+    }
+
+    /// The digest as the cache would give it, details only when asked.
+    fn digest(_hint: &str, details: bool) -> String {
+        if details {
+            "table public.orders(id bigint)\n  primary key (id)\n".into()
+        } else {
+            "table public.orders(id bigint)\n".into()
+        }
+    }
+
+    #[test]
+    fn a_switched_off_action_is_refused_whatever_the_webview_sends() {
+        let mut c = config::AssistantConfig::default();
+        assert!(checked_prompt(&c, &plan_request(), digest).is_ok());
+        assert!(checked_prompt(&c, &result_request(), digest).is_ok());
+        c.allow_plans = false;
+        let err = checked_prompt(&c, &plan_request(), digest).unwrap_err();
+        assert!(err.contains("Query plans"), "{err}");
+        assert!(checked_prompt(&c, &result_request(), digest).is_ok());
+        c.allow_result_shape = false;
+        assert!(checked_prompt(&c, &result_request(), digest)
+            .unwrap_err()
+            .contains("Result shape"));
+        // The schema is not even read for a refused request.
+        let mut read = false;
+        let _ = checked_prompt(&c, &plan_request(), |_, _| {
+            read = true;
+            String::new()
+        });
+        assert!(!read);
+        // Everything else still goes.
+        let chat: AskInput = serde_json::from_str(r#"{"action":"chat","message":"hi"}"#).unwrap();
+        assert!(checked_prompt(&c, &chat, digest).is_ok());
+    }
+
+    #[test]
+    fn the_preview_follows_the_switches() {
+        let mut c = config::AssistantConfig::default();
+        let chat: AskInput =
+            serde_json::from_str(r#"{"action":"chat","message":"hi","sql":"select 1"}"#).unwrap();
+        let shown = |c: &config::AssistantConfig| {
+            checked_prompt(c, &chat, digest).map(|p| sent_view(Provider::Anthropic, &p))
+        };
+        assert!(!shown(&c).unwrap().messages[0].text.contains("primary key"));
+        c.schema_details = true;
+        assert!(shown(&c).unwrap().messages[0]
+            .text
+            .contains("  primary key (id)"));
+        // A switched-off action has no preview either: the same refusal.
+        c.allow_plans = false;
+        assert!(checked_prompt(&c, &plan_request(), digest).is_err());
     }
 
     #[test]

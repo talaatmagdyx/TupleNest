@@ -238,3 +238,46 @@ describe("App — Ask the assistant about this result", () => {
     expect(screen.queryByRole("button", { name: RESULT_BUTTON })).not.toBeInTheDocument();
   });
 });
+
+describe("App — the switches in What the assistant may receive", () => {
+  const settings = (over: Record<string, boolean>) =>
+    be.on("assistant_settings_get", () => ({
+      anthropicConfigured: true,
+      ollamaEnabled: false,
+      ollamaUrl: "http://localhost:11434",
+      ollamaAllowRemote: false,
+      ollamaAllowCloud: false,
+      claudeCodeEnabled: false,
+      claudeCodePath: null,
+      defaultProvider: "anthropic",
+      defaultModel: "claude-sonnet-5-5",
+      schemaDetails: false,
+      allowPlans: true,
+      allowResultShape: true,
+      ...over,
+    }));
+
+  it("hides every plan button when query plans are off", async () => {
+    settings({ allowPlans: false });
+    be.on("pg_query", (a) => (a.detached ? PLAN_RESULT : textPlan(LINES)));
+    be.on("pg_rows", pageOf(LINES));
+    const user = await connected();
+    await run(user, "explain analyze select * from orders");
+    expect(await screen.findByText(/Rows Removed by Filter/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+    // The result button is its own switch, still on.
+    expect(screen.getByRole("button", { name: "Ask the assistant about this result" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Plan" }));
+    await screen.findAllByText(/Seq Scan on pg_class/);
+    expect(screen.queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+  });
+
+  it("hides the result button when the result shape is off", async () => {
+    settings({ allowResultShape: false });
+    const user = await connected();
+    await run(user, "select kind, n from t");
+    expect(await screen.findByText("13109")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask the assistant about this result" })).not.toBeInTheDocument();
+  });
+});

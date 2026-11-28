@@ -136,6 +136,8 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
         defaultModel: next.defaultModel,
         // Sent only when known: left out, the Rust side keeps what is stored.
         ...(next.schemaDetails === undefined ? {} : { schemaDetails: next.schemaDetails }),
+        ...(next.allowPlans === undefined ? {} : { allowPlans: next.allowPlans }),
+        ...(next.allowResultShape === undefined ? {} : { allowResultShape: next.allowResultShape }),
       });
       setS(out);
       setUrl(out.ollamaUrl);

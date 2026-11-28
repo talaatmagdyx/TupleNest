@@ -54,6 +54,29 @@ describe("What the assistant may receive", () => {
     );
   });
 
+  it("has query plans and result shapes on by default, and turns them off", async () => {
+    delete current.allowPlans;
+    delete current.allowResultShape;
+    const user = userEvent.setup();
+    render(<AssistantSettings />);
+    const g = await group();
+    const plans = g.getByRole("switch", { name: "Query plans (when you press Ask about this plan)" });
+    const shape = g.getByRole("switch", {
+      name: "Result shape: columns, row count, timing (when you press Ask about this result)",
+    });
+    expect(plans).toHaveAttribute("aria-checked", "true");
+    expect(shape).toHaveAttribute("aria-checked", "true");
+    await user.click(plans);
+    await waitFor(() => expect(be.sent("assistant_settings_set")).toHaveLength(1));
+    expect(be.sent("assistant_settings_set")[0].settings).toMatchObject({ allowPlans: false });
+    await user.click(
+      g.getByRole("switch", { name: "Result shape: columns, row count, timing (when you press Ask about this result)" }),
+    );
+    await waitFor(() => expect(be.sent("assistant_settings_set")).toHaveLength(2));
+    expect(be.sent("assistant_settings_set")[1].settings).toMatchObject({ allowPlans: false, allowResultShape: false });
+    expect(g.getByText(/has no switch/)).toBeInTheDocument();
+  });
+
   it("leaves a switch the backend did not report out of the update", async () => {
     delete current.schemaDetails;
     const user = userEvent.setup();
