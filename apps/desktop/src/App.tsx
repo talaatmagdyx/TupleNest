@@ -1737,7 +1737,13 @@ export default function App() {
       pendingUpdate.current = up;
       setUpdateInfo({ version: up.version, notes: up.body ?? "" });
     } catch (e) {
-      showToast(`Could not check for updates: ${errText(e).slice(0, 60)}`);
+      // The updater's own text ("Could not fetch a valid release JSON from the
+      // remote") means GitHub had no latest.json to give: offline, or no
+      // stable release published yet (pre-releases are never "latest").
+      const why = /release JSON|404|not found/i.test(errText(e))
+        ? "no update information was found on GitHub"
+        : errText(e).slice(0, 80);
+      showToast(`Could not check for updates: ${why}. New versions are also on the Releases page.`);
     }
   }, [showToast]);
 
