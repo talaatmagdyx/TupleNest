@@ -43,9 +43,12 @@ pub fn notebook_save(
         connection_id,
         cells,
     };
-    lock(&state)?
-        .notebook_save(&record)
-        .map_err(|e| e.to_string())
+    let store = lock(&state)?;
+    let saved = store.notebook_save(&record).map_err(|e| e.to_string())?;
+    // Mirrored to the workspace folder when that is on: text and SQL only,
+    // never a cell's result rows.
+    crate::share::mirror_notebook(&store, &saved);
+    Ok(saved)
 }
 
 #[tauri::command]

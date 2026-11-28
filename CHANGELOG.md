@@ -50,6 +50,32 @@ versions follow [Semantic Versioning](https://semver.org/).
   explorer's cache (on SQLite, keys and indexes only). They are cut first
   when the listing is over its cap. A partial index's definition can contain
   a constant; the setting says so.
+- **Export and import connection profiles** (Settings › Sharing). Export
+  writes the profiles you tick to a JSON file (`"tuplenest": "profiles"`,
+  version 1) with their name, engine, tag, colour, read-only flag, address,
+  TLS and SSH settings, statement timeout and options. Never a password, a
+  keychain reference, an SSH key passphrase, the assistant key or an app id:
+  the file is built from an explicit list of fields. Import previews the
+  file (new, same name: keep both or skip, or why a row is refused), checks
+  every field with the connection form's own checks, refuses other versions,
+  unknown fields and files over 1 MB, and creates new profiles with no
+  password. Their first connect opens the editor to ask for it. A `prod` or
+  `staging` tag is kept.
+- **Keep saved queries and notebooks in a folder**, off by default. When on,
+  each save writes `queries/<name>.sql` (with a title and tags header) or
+  `notebooks/<name>.md` (text and SQL cells in `sql` fences) into the folder
+  you chose. A notebook's result rows are never written. One way, on save;
+  only files the app wrote are rewritten, nothing is deleted, and links are
+  not followed. *Import from folder* reads a folder's `.sql` and `.md` files
+  back as new saved queries and notebooks, after a preview; a name you have
+  already keeps both, with ` (imported)`, or is skipped.
+
+### Changed
+- Saving a connection now runs the same field checks an import does: an
+  unknown environment tag, a host with a space in it, port 0, a
+  `verify-ca` profile without a CA file or a statement timeout past
+  PostgreSQL's maximum is refused with the reason, before anything is
+  written to the keychain.
 
 ## [0.2.0] — 2026-11-28
 

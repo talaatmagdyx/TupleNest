@@ -46,6 +46,8 @@ Windows, `~/.local/share/app.tuplenest.desktop` on Linux.
 | **Logs** | `<data>/logs/tuplenest.log.*` | One file a day, the last 14 kept. Session events — connected/disconnected, with host and database name — timings, row counts and redacted errors. **Never query text**, never passwords. |
 | **Crash reports** | `<data>/crashes/*.txt` | Written locally on a panic. **Never uploaded.** Timestamp, thread, source location, panic message. Delete them freely. |
 | **Exports** | wherever you choose | CSV/JSON/Markdown go only where the save dialog puts them. |
+| **Exported connection profiles** | wherever you choose | A JSON file with each profile's name, engine, environment tag, colour, read-only flag, host, port, database, username, TLS mode and CA file path, SSH host, user, port, key file path and host key fingerprint, statement timeout and options. **No password, no keychain reference, no SSH key passphrase, no assistant key, no app id.** The file is built from that list of fields only. Imported profiles have no password until you type one. |
+| **Workspace folder** (only if you turn it on in Settings › Sharing) | the folder you choose | Plain text files you control: `queries/*.sql` (title, tags, SQL) and `notebooks/*.md` (title, the connection's name, text and SQL cells). **Never a notebook's result rows**, never anything from history or the audit log, and no password. Nothing in them is sent anywhere by TupleNest; who else sees them depends on where you keep the folder. TupleNest never deletes a file there. |
 
 Row data from your database is held in memory while a result is on screen,
 and is dropped when you run the next query, switch connection or close the
@@ -80,7 +82,9 @@ apart:
   `-- tuplenest:no-history` does not skip it.
 - **Keeping it off the disk entirely:** run it on a connection that is not
   tagged prod, with `-- tuplenest:no-history`. Don't put it in anything you
-  save yourself: a saved query, a notebook, a dashboard or an export.
+  save yourself: a saved query, a notebook, a dashboard or an export. With
+  the workspace folder on, a saved query or notebook is also a plain text
+  file in that folder.
 
 ## Telemetry
 

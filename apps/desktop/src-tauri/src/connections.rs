@@ -115,6 +115,120 @@ impl ConnectionInput {
     }
 }
 
+/// The environment tags a profile may carry (the store's CHECK constraint).
+pub const ENVIRONMENTS: [&str; 4] = ["dev", "test", "staging", "prod"];
+
+/// PostgreSQL's own ceiling on `statement_timeout` (an int of milliseconds).
+pub const MAX_STATEMENT_TIMEOUT_MS: u64 = i32::MAX as u64;
+
+/// Bytes of a profile's `options_json` at most.
+pub const MAX_OPTIONS_BYTES: usize = 4096;
+
+/// One line of text from a form field: no control characters, not too long.
+fn field(label: &str, value: &str, max: usize) -> Result<(), String> {
+    if value.chars().count() > max {
+        return Err(format!("{label} is longer than {max} characters."));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("{label} contains a control character."));
+    }
+    Ok(())
+}
+
+/// A host name: present, and no spaces or control characters in it.
+fn host_field(label: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{label} is empty."));
+    }
+    field(label, value, 255)?;
+    if value.chars().any(char::is_whitespace) {
+        return Err(format!("{label} contains a space."));
+    }
+    Ok(())
+}
+
+/// The checks every saved profile passes, from the connection form
+/// (`connection_save`) or from an imported file (`share::profiles`): the one
+/// copy, so a file cannot store what the form would refuse.
+pub fn validate_profile(r: &ConnectionRecord) -> Result<(), String> {
+    if r.name.trim().is_empty() {
+        return Err("A connection needs a name.".into());
+    }
+    field("The name", &r.name, 200)?;
+    let engine = Engine::parse(Some(&r.engine))?;
+    if let Some(env) = r.environment.as_deref() {
+        if !ENVIRONMENTS.contains(&env) {
+            return Err(format!(
+                "`{env}` is not an environment tag (dev, test, staging or prod)."
+            ));
+        }
+    }
+    if let Some(c) = r.color.as_deref() {
+        if c.len() > 32 || !c.chars().all(|c| c.is_ascii_alphanumeric() || c == '#') {
+            return Err("The colour is not a colour name or #hex value.".into());
+        }
+    }
+    if r.statement_timeout_ms > MAX_STATEMENT_TIMEOUT_MS {
+        return Err("The statement timeout is longer than PostgreSQL allows.".into());
+    }
+    if let Some(o) = r.options_json.as_deref() {
+        if o.len() > MAX_OPTIONS_BYTES {
+            return Err("The options are too large.".into());
+        }
+        match serde_json::from_str::<serde_json::Value>(o) {
+            Ok(serde_json::Value::Object(_)) => {}
+            _ => return Err("The options are not a JSON object.".into()),
+        }
+    }
+    match engine {
+        Engine::Sqlite => {
+            if r.database.trim().is_empty() {
+                return Err("A SQLite connection needs the path of its database file.".into());
+            }
+            field("The database file", &r.database, 4096)?;
+        }
+        Engine::Postgres => {
+            host_field("The host", &r.host)?;
+            if r.port == 0 {
+                return Err("The port is 0.".into());
+            }
+            field("The database", &r.database, 255)?;
+            field("The username", &r.username, 255)?;
+            crate::pg::parse_tls_mode(Some(&r.tls_mode))?;
+            let ca = r.tls_ca_path.as_deref().filter(|c| !c.trim().is_empty());
+            if let Some(ca) = ca {
+                field("The CA file", ca, 4096)?;
+            }
+            if r.tls_mode == "verify-ca" && ca.is_none() {
+                return Err("TLS mode verify-ca needs a CA file.".into());
+            }
+            if let Some(json) = r.ssh_json.as_deref().filter(|j| !j.trim().is_empty()) {
+                let ssh: SshParams = serde_json::from_str(json)
+                    .map_err(|_| "The SSH settings are not valid.".to_string())?;
+                host_field("The SSH host", &ssh.host)?;
+                if ssh.port == 0 {
+                    return Err("The SSH port is 0.".into());
+                }
+                field("The SSH user", &ssh.username, 255)?;
+                field("The SSH key file", &ssh.key_path, 4096)?;
+                field("The SSH host key fingerprint", &ssh.fingerprint, 200)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The profile's options with the "ask for the password" mark removed:
+/// saving from the form is the user having answered it.
+fn options_without_ask(options: Option<String>) -> Option<String> {
+    let mut map = match serde_json::from_str::<serde_json::Value>(options.as_deref()?) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => return None,
+    };
+    map.remove(crate::share::profiles::ASK_PASSWORD);
+    (!map.is_empty()).then(|| serde_json::Value::Object(map).to_string())
+}
+
 fn parse_ssh(json: Option<&str>) -> Option<SshParams> {
     json.filter(|j| !j.trim().is_empty())
         .and_then(|j| serde_json::from_str::<SshParams>(j).ok())
@@ -145,6 +259,31 @@ pub fn connection_save(
         .map_err(|_| "store lock poisoned")?
         .connection_get(&id)
         .map_err(|e| e.to_string())?;
+    let existing_options =
+        options_without_ask(existing.as_ref().and_then(|c| c.options_json.clone()));
+    // Checked before any keychain write, so a refused profile leaves no
+    // entry behind.
+    validate_profile(&ConnectionRecord {
+        id: id.clone(),
+        name: input.name.clone(),
+        engine: engine.as_str().into(),
+        environment: input.environment.clone(),
+        color: input.color.clone(),
+        read_only: input.read_only,
+        host: input.host.clone(),
+        port: input.port,
+        database: input.database.clone(),
+        username: input.username.clone(),
+        secret_ref: None,
+        tls_mode: input
+            .tls_mode
+            .clone()
+            .unwrap_or_else(|| "verify-full".into()),
+        tls_ca_path: input.tls_ca_path.clone(),
+        ssh_json: input.ssh_json.clone(),
+        options_json: existing_options.clone(),
+        statement_timeout_ms: input.statement_timeout_ms,
+    })?;
     let typed_password = input.password.as_deref().is_some_and(|p| !p.is_empty());
     let typed_passphrase = input
         .ssh_passphrase
@@ -268,7 +407,7 @@ pub fn connection_save(
         tls_mode: input.tls_mode.unwrap_or_else(|| "verify-full".into()),
         tls_ca_path: input.tls_ca_path,
         ssh_json,
-        options_json: None,
+        options_json: existing_options,
         statement_timeout_ms: input.statement_timeout_ms,
     };
     state

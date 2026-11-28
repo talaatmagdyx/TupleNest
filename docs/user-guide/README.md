@@ -172,6 +172,89 @@ press Run, through the same checks as anything you type.
 
 ![The assistant](../site/shots/screen-assist-2.jpg)
 
+## Sharing a workspace
+
+**Settings › Sharing** lets a team start from the same connections, saved
+queries and notebooks. Nothing is synced over the network: you get files, and
+you share them however you like (a shared drive, a Git repository, email).
+
+### Connection profiles
+
+*Export profiles…* writes the profiles you tick to a JSON file you choose in
+the save panel. For each profile it holds the name, engine, environment tag,
+colour, read-only flag, host, port, database, username, TLS mode and CA file
+path, SSH settings (host, user, port, key file path and pinned host key
+fingerprint), statement timeout and options. **It never holds a password, a
+keychain reference, an SSH key passphrase, the assistant key or an app id.**
+The file is built from that list of fields only, so nothing else can end up
+in it.
+
+```json
+{
+  "tuplenest": "profiles",
+  "version": 1,
+  "profiles": [
+    { "name": "Sales prod", "engine": "postgres", "environment": "prod",
+      "host": "db.internal", "port": 5432, "database": "sales",
+      "username": "analyst", "tlsMode": "verify-full", "readOnly": true,
+      "ssh": null, "statementTimeoutMs": 30000, "…": "…" }
+  ]
+}
+```
+
+*Import profiles…* opens the file and shows a preview first:
+
+| Row | What happens |
+|---|---|
+| **New** | Imported as it is |
+| **Same name as a saved one** | *Keep both* (the new one gets ` (imported)` after its name) or *Skip*. Nothing you have is replaced |
+| **Cannot be imported** | Shown with the reason. A field the connection form would refuse (an unknown engine or environment, a bad TLS mode, port 0, `verify-ca` without a CA file, …) is never imported |
+
+Imported profiles get new ids and **no password**. A `prod` or `staging` tag,
+and the read-only flag, come across as they were. The first time you connect
+to an imported profile, the connection editor opens and asks for its
+password; *Save & Connect* stores it in your keychain, and from then on it
+connects like any other profile. A file of another version, a file over 1 MB,
+or a field TupleNest does not know (a `secretRef`, say) is refused as a
+whole. Importing never runs anything.
+
+### Saved queries and notebooks in a folder
+
+Turn on *Keep saved queries and notebooks in a folder* and choose the folder.
+It is off until you do. From then on, each time you save:
+
+- a saved query is written to `<folder>/queries/<name>.sql`, with a small
+  header (`-- tuplenest:query v1`, then `-- title:` and `-- tags:` lines)
+  before its SQL;
+- a notebook is written to `<folder>/notebooks/<name>.md`: a title, its text
+  cells as written, its SQL cells in ` ```sql ` fences, and a one-line marker
+  for each chart, with the connection's name in a comment at the top.
+  **A SQL cell's stored result rows are never written** to these files, nor
+  its errors: only text and SQL.
+
+Turning it on writes everything you have once. The rules for the files:
+
+- **One way**, app to folder. Editing a file does not change the app; use
+  *Import from folder* for that.
+- **Only the app's own files are rewritten.** A file is replaced only if this
+  app wrote it for that item (it keeps a list in its own settings, not in the
+  folder) and it still starts with the app's header. Anything else at that
+  name is left alone, and the item is written to `<name>-2.sql` instead.
+- **Nothing is ever deleted.** Deleting a saved query or a notebook leaves
+  its file. Renaming one moves the app's own file to the new name.
+- File names are made from the title: letters, digits and `-`. Links are not
+  followed: a `queries` or `notebooks` that is a link to somewhere else is
+  refused, and so is a file that is a link. Files over 512 KB are not written.
+
+*Import from folder…* reads the `.sql` files in `queries/` and the `.md` files
+in `notebooks/` of any folder (a teammate's, say), shows a preview, and adds
+the ones you choose as **new** saved queries and notebooks. A name you already
+have keeps both, with ` (imported)` after the new one, or is skipped. A file
+without the app's header is read too: its name becomes the title. A
+notebook's connection is matched by name to one of your profiles, if you have
+one with that name. Links, files over 512 KB and files that are not UTF-8 are
+listed and not read.
+
 ## Themes
 
 ![The light theme](../site/shots/screen-light.jpg)

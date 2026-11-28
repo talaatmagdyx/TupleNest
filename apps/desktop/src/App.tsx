@@ -82,6 +82,8 @@ import {
 } from "./overlays/lazy";
 import { UpdateToast } from "./overlays/Overlays";
 import { McpSection } from "./settings/McpSection";
+import { ShareSection } from "./settings/ShareSection";
+import { needsPassword } from "./lib/share";
 import { ParamPrompt } from "./overlays/Overlays";
 import {
   FirstRun,
@@ -136,6 +138,10 @@ type OverlayKind =
   | "parts"
   | "snippetName"
   | "audit";
+
+/** What the editor says when an imported profile is opened to connect. */
+const PASSWORD_PROMPT =
+  "Imported profile: enter its password, then Save & Connect. Leave it empty if the server needs none.";
 
 /** Rows a "Copy as…" will build into a string.
  *
@@ -578,6 +584,15 @@ export default function App() {
   const selectProfile = useCallback(
     async (c: ConnectionRecord) => {
       setConnMenu(false);
+      // An imported profile carries no password. Its first connect asks for
+      // one in the editor instead of failing at the server.
+      if (needsPassword(c)) {
+        loadProfile(c);
+        session.clearTest();
+        setStatus(PASSWORD_PROMPT);
+        setOverlay("connEditor");
+        return;
+      }
       if (await transactionOpen()) {
         setOverlay("txPrompt");
         return;
@@ -613,7 +628,7 @@ export default function App() {
       afterConnect();
       showToast(`Connected — ${c.name}`);
     },
-    [transactionOpen, session, forgetSession, loadProfile, afterConnect, showToast]
+    [transactionOpen, session, forgetSession, loadProfile, afterConnect, showToast, setStatus]
   );
 
   /* ---------------- test / save profile ---------------- */
@@ -703,9 +718,10 @@ export default function App() {
     (c: ConnectionRecord) => {
       loadProfile(c);
       session.clearTest();
+      if (needsPassword(c)) setStatus(PASSWORD_PROMPT);
       setOverlay("connEditor");
     },
-    [loadProfile, session]
+    [loadProfile, session, setStatus]
   );
 
   const doDeleteProfile = useCallback(
@@ -2365,6 +2381,7 @@ export default function App() {
           onNews={() => reopenFirstRun("news")}
           onTour={() => reopenFirstRun("tour")}
           mcp={<McpSection />}
+          share={<ShareSection connections={saved} onImported={() => void refreshSaved()} />}
           onClose={() => {
             setSettingsAssistant(false);
             setOverlay(null);

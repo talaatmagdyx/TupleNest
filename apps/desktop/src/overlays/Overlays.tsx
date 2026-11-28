@@ -563,7 +563,7 @@ export function ConnLost(p: { detail: string; onReconnect: () => void; onClose: 
 
 /* ---------- settings ---------- */
 
-export type SettingsSection = "general" | "assistant" | "mcp" | "shortcuts" | "about";
+export type SettingsSection = "general" | "assistant" | "mcp" | "share" | "shortcuts" | "about";
 
 /** One setting: a label and its help on the left, its control on the right. */
 function SettingRow(p: { title: string; help: string; children: React.ReactNode }) {
@@ -587,6 +587,8 @@ export function Settings(p: {
   /** The MCP server section (settings/McpSection). A slot rather than a
    *  child component so this dialog stays free of backend calls. */
   mcp?: React.ReactNode;
+  /** Sharing a workspace (settings/ShareSection), a slot for the same reason. */
+  share?: React.ReactNode;
   /** Which section is showing when the dialog opens. */
   section?: SettingsSection;
   /** For the About section. */
@@ -599,6 +601,7 @@ export function Settings(p: {
     { id: "general", label: "General" },
     ...(p.children ? [{ id: "assistant" as const, label: "Assistant" }] : []),
     ...(p.mcp ? [{ id: "mcp" as const, label: "MCP server" }] : []),
+    ...(p.share ? [{ id: "share" as const, label: "Sharing" }] : []),
     { id: "shortcuts", label: "Shortcuts" },
     { id: "about", label: "About" },
   ];
@@ -668,6 +671,7 @@ export function Settings(p: {
             )}
             {section === "assistant" && p.children}
             {section === "mcp" && p.mcp}
+            {section === "share" && p.share}
             {section === "shortcuts" && (
               <div className="set-group">
                 <h3 className="set-h">Keyboard shortcuts</h3>
