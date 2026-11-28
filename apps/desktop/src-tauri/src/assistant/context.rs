@@ -11,6 +11,13 @@
 //!   (`Key (email)=(alice@example.com) already exists`);
 //! - schema names: schema, table and column names and column types of the
 //!   connected database, read from the metadata cache and capped;
+//! - only with the "Keys, indexes and table sizes" setting on (off by
+//!   default, `AssistantConfig::schema_details`): for each relation the cache
+//!   has them for, its primary key, foreign-key and unique constraint
+//!   definitions, `CREATE INDEX` definitions (which can quote the constant of
+//!   a partial index's `WHERE`), the planner's row estimate and its size.
+//!   Dropped first when the digest is over its cap. CHECK constraints are not
+//!   sent;
 //! - for Ask about this plan (`explainPlan`) only, and only when the user
 //!   presses that button: the text of one query plan (`EXPLAIN` output, text
 //!   or JSON), capped. A plan holds node types, costs, timings, row counts and
@@ -24,8 +31,10 @@
 //! There is no parameter through which a result cell, a history entry, a
 //! connection's host, user or password, or another connection's schema could
 //! arrive. The schema digest reads one cache key — the live session's — and
-//! from each cached entry takes `name`, `kind` and `dbType` only: comments,
-//! index definitions, size and row estimates stay behind.
+//! from each cached entry takes `name`, `kind` and `dbType` only — comments,
+//! index definitions, size and row estimates stay behind — unless the
+//! details setting is on, when [`SchemaDetails`] lists what else is read.
+//! Comments never leave.
 
 use serde::{Deserialize, Serialize};
 use tuplenest_metadata_cache::MetadataCache;
@@ -174,6 +183,115 @@ pub struct SchemaObject {
     pub kind: String,
     /// (name, type); empty when the columns were never loaded into the cache.
     pub columns: Vec<(String, String)>,
+    /// Keys, indexes and size. `None` unless the user turned on "Keys,
+    /// indexes and table sizes" — and then only what the cache holds.
+    pub details: Option<SchemaDetails>,
+}
+
+/// The optional extras of one relation: still no values from any row, but
+/// an index definition can quote the constant of a partial index's `WHERE`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SchemaDetails {
+    /// Primary-key column names, in table order.
+    pub primary_key: Vec<String>,
+    /// Foreign-key and unique constraint definitions, as the server words
+    /// them (`FOREIGN KEY (customer_id) REFERENCES customers(id)`).
+    pub constraints: Vec<String>,
+    /// `CREATE INDEX` text.
+    pub indexes: Vec<String>,
+    /// The planner's row estimate (`reltuples`); never a count of rows.
+    pub rows_estimate: Option<i64>,
+    /// Total size on disk, as the server prints it.
+    pub total_size: Option<String>,
+}
+
+impl SchemaDetails {
+    fn is_empty(&self) -> bool {
+        self == &SchemaDetails::default()
+    }
+
+    /// The lines under a relation in the digest, each indented two spaces.
+    fn lines(&self) -> String {
+        let mut out = String::new();
+        if !self.primary_key.is_empty() {
+            out.push_str(&format!(
+                "  primary key ({})\n",
+                self.primary_key.join(", ")
+            ));
+        }
+        for c in &self.constraints {
+            out.push_str(&format!("  {c}\n"));
+        }
+        for i in &self.indexes {
+            out.push_str(&format!("  {i}\n"));
+        }
+        match (self.rows_estimate, &self.total_size) {
+            (Some(r), Some(s)) => out.push_str(&format!("  about {r} rows, {s}\n")),
+            (Some(r), None) => out.push_str(&format!("  about {r} rows\n")),
+            (None, Some(s)) => out.push_str(&format!("  {s}\n")),
+            (None, None) => {}
+        }
+        out
+    }
+}
+
+/// Caps on what one relation's details may add, before the overall cap.
+const DETAIL_ITEMS: usize = 20;
+const DETAIL_ITEM_CAP: usize = 400;
+
+/// Read the details of one relation from its cached `columns` entry (primary
+/// key, index definitions, row estimate, size) and its cached `constraints`
+/// entry (foreign keys and unique constraints only: a CHECK constraint is
+/// not sent).
+fn read_details(cache: &MetadataCache, key: &str, schema: &str, name: &str) -> SchemaDetails {
+    let get = |kind: &str| {
+        cache
+            .get(key, kind, schema, name)
+            .ok()
+            .flatten()
+            .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.payload_json).ok())
+    };
+    let item = |s: &str| cap_text(s.trim(), DETAIL_ITEM_CAP);
+    let mut d = SchemaDetails::default();
+    if let Some(v) = get("columns") {
+        d.primary_key = v["columns"]
+            .as_array()
+            .map(|cols| {
+                cols.iter()
+                    .filter(|c| c["primaryKey"].as_bool() == Some(true))
+                    .filter_map(|c| c["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        d.indexes = v["indexes"]
+            .as_array()
+            .map(|ix| {
+                ix.iter()
+                    .filter_map(|i| i["def"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .take(DETAIL_ITEMS)
+                    .map(item)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // reltuples is -1 for a table never analysed: no estimate at all.
+        d.rows_estimate = v["rowsEstimate"].as_i64().filter(|r| *r >= 0);
+        d.total_size = v["totalSize"].as_str().map(item);
+    }
+    if let Some(v) = get("constraints") {
+        d.constraints = v
+            .as_array()
+            .map(|cs| {
+                cs.iter()
+                    .filter(|c| matches!(c["kind"].as_str(), Some("foreign key" | "unique")))
+                    .filter_map(|c| c["definition"].as_str())
+                    .take(DETAIL_ITEMS)
+                    .map(item)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    d
 }
 
 fn is_system_schema(s: &str) -> bool {
@@ -182,8 +300,10 @@ fn is_system_schema(s: &str) -> bool {
 
 /// Read the shape of one database from the metadata cache.
 ///
-/// Only `name`, `kind` and `dbType` are copied out of each cached payload.
-pub fn read_schema(cache: &MetadataCache, key: &str) -> Vec<SchemaObject> {
+/// Only `name`, `kind` and `dbType` are copied out of each cached payload —
+/// and, when `details` is on (the "Keys, indexes and table sizes" setting),
+/// what [`read_details`] reads.
+pub fn read_schema(cache: &MetadataCache, key: &str, details: bool) -> Vec<SchemaObject> {
     let schemas = cache.list(key, "schema", "").unwrap_or_default();
     let mut out = Vec::new();
     for s in schemas {
@@ -212,11 +332,15 @@ pub fn read_schema(cache: &MetadataCache, key: &str) -> Vec<SchemaObject> {
                     })
                 })
                 .unwrap_or_default();
+            let details = details
+                .then(|| read_details(cache, key, &schema, &o.name))
+                .filter(|d| !d.is_empty());
             out.push(SchemaObject {
                 schema: schema.clone(),
                 name: o.name,
                 kind,
                 columns,
+                details,
             });
         }
     }
@@ -226,14 +350,18 @@ pub fn read_schema(cache: &MetadataCache, key: &str) -> Vec<SchemaObject> {
 /// A compact text listing of the schema, at most `cap` characters.
 ///
 /// Relations the SQL names come first, so the tables a question is about
-/// survive the cap on a large database.
+/// survive the cap on a large database. Details (keys, indexes, sizes) are
+/// fitted in only after every name and type line that fits: when space runs
+/// short they are dropped first, the tables the query names keeping theirs
+/// longest.
 pub fn schema_digest(objects: &[SchemaObject], sql_hint: &str, cap: usize) -> String {
     let hint = sql_hint.to_ascii_lowercase();
     let mentioned = |o: &SchemaObject| hint.contains(&o.name.to_ascii_lowercase());
     let mut ordered: Vec<&SchemaObject> = objects.iter().collect();
     // Stable: mentioned first, otherwise cache order (schema, then name).
     ordered.sort_by_key(|o| !mentioned(o));
-    let mut out = String::new();
+    let mut lines: Vec<(String, Option<String>)> = Vec::new();
+    let mut used = 0usize;
     let mut omitted = 0usize;
     for o in ordered {
         let cols = o
@@ -253,11 +381,31 @@ pub fn schema_digest(objects: &[SchemaObject], sql_hint: &str, cap: usize) -> St
         } else {
             format!("{} {}.{}({cols})\n", o.kind, o.schema, o.name)
         };
-        if out.chars().count() + line.chars().count() > cap {
+        let n = line.chars().count();
+        if used + n > cap {
             omitted += 1;
             continue;
         }
+        used += n;
+        lines.push((line, o.details.as_ref().map(SchemaDetails::lines)));
+    }
+    // Then the details, in the same order, while they fit.
+    let mut out = String::new();
+    let mut dropped = 0usize;
+    for (line, details) in lines {
         out.push_str(&line);
+        if let Some(d) = details.filter(|d| !d.is_empty()) {
+            let n = d.chars().count();
+            if used + n <= cap {
+                used += n;
+                out.push_str(&d);
+            } else {
+                dropped += 1;
+            }
+        }
+    }
+    if dropped > 0 {
+        out.push_str(&format!("…keys and indexes of {dropped} more not listed\n"));
     }
     if omitted > 0 {
         out.push_str(&format!("…and {omitted} more not listed\n"));
@@ -540,7 +688,7 @@ mod tests {
     #[test]
     fn the_digest_holds_names_and_types_only() {
         let cache = cache_with_schema();
-        let objects = read_schema(&cache, "svc@prod.db:5432/app");
+        let objects = read_schema(&cache, "svc@prod.db:5432/app", false);
         let digest = schema_digest(&objects, "", SCHEMA_CAP);
         assert!(digest.contains("table public.orders(id bigint, total numeric(10,2))"));
         assert!(digest.contains("table public.customers"));
@@ -561,11 +709,15 @@ mod tests {
     #[test]
     fn the_digest_never_reads_another_connection() {
         let cache = cache_with_schema();
-        let digest = schema_digest(&read_schema(&cache, "svc@prod.db:5432/app"), "", SCHEMA_CAP);
+        let digest = schema_digest(
+            &read_schema(&cache, "svc@prod.db:5432/app", false),
+            "",
+            SCHEMA_CAP,
+        );
         assert!(!digest.contains("payroll"));
         assert!(!digest.contains("salaries"));
         // And an unknown key reads nothing at all.
-        assert!(read_schema(&cache, "nobody@nowhere:1/x").is_empty());
+        assert!(read_schema(&cache, "nobody@nowhere:1/x", true).is_empty());
     }
 
     #[test]
@@ -579,6 +731,7 @@ mod tests {
                     ("id".into(), "bigint".into()),
                     ("name".into(), "text".into()),
                 ],
+                details: None,
             })
             .collect();
         let digest = schema_digest(&objects, "", 2_000);
@@ -594,6 +747,7 @@ mod tests {
                 name: format!("filler_{i:03}"),
                 kind: "table".into(),
                 columns: vec![("id".into(), "bigint".into())],
+                details: None,
             })
             .collect();
         objects.push(SchemaObject {
@@ -601,9 +755,129 @@ mod tests {
             name: "invoices".into(),
             kind: "table".into(),
             columns: vec![("amount".into(), "numeric".into())],
+            details: None,
         });
         let digest = schema_digest(&objects, "select amount from invoices", 300);
         assert!(digest.starts_with("table public.invoices(amount numeric)"));
+    }
+
+    /// The cache fixture, plus constraints for `orders` as the explorer
+    /// caches them.
+    fn cache_with_details() -> MetadataCache {
+        let c = cache_with_schema();
+        c.put(
+            "svc@prod.db:5432/app",
+            "constraints",
+            "public",
+            "orders",
+            r#"[{"name":"orders_pkey","kind":"primary key","definition":"PRIMARY KEY (id)","isValid":true},
+                {"name":"orders_customer_fk","kind":"foreign key","definition":"FOREIGN KEY (customer_id) REFERENCES customers(id)","isValid":true},
+                {"name":"orders_ref_key","kind":"unique","definition":"UNIQUE (ref)","isValid":true},
+                {"name":"orders_total_check","kind":"check","definition":"CHECK ((total > 'CHECK-CONSTANT'::numeric))","isValid":true}]"#,
+        )
+        .unwrap();
+        c
+    }
+
+    #[test]
+    fn details_are_left_out_unless_asked_for() {
+        let cache = cache_with_details();
+        let objects = read_schema(&cache, "svc@prod.db:5432/app", false);
+        assert!(objects.iter().all(|o| o.details.is_none()));
+        let digest = schema_digest(&objects, "", SCHEMA_CAP);
+        for absent in [
+            "PRIMARY KEY",
+            "primary key",
+            "FOREIGN KEY",
+            "UNIQUE",
+            "CREATE",
+            "rows",
+            "42 GB",
+        ] {
+            assert!(
+                !digest.contains(absent),
+                "{absent} without the setting: {digest}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_setting_keys_indexes_and_sizes_are_listed() {
+        let cache = cache_with_details();
+        let digest = schema_digest(
+            &read_schema(&cache, "svc@prod.db:5432/app", true),
+            "",
+            SCHEMA_CAP,
+        );
+        assert!(digest
+            .contains("table public.orders(id bigint, total numeric(10,2))\n  primary key (id)\n"));
+        assert!(digest.contains("  FOREIGN KEY (customer_id) REFERENCES customers(id)\n"));
+        assert!(digest.contains("  UNIQUE (ref)\n"));
+        assert!(digest.contains("  CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id) WHERE secret_flag\n"));
+        assert!(digest.contains("  about 987654321 rows, 42 GB\n"));
+        // Still never a comment, a CHECK constraint, or another connection.
+        for leaked in [
+            "SECRET-COMMENT",
+            "COLUMN-COMMENT",
+            "TABLE-COMMENT",
+            "CHECK-CONSTANT",
+            "payroll",
+        ] {
+            assert!(!digest.contains(leaked), "{leaked}: {digest}");
+        }
+        // A table with nothing cached gets no detail lines.
+        assert!(digest.contains("table public.customers\n"));
+    }
+
+    #[test]
+    fn details_are_dropped_before_any_table_and_the_cap_holds() {
+        let detailed = |i: usize| SchemaObject {
+            schema: "public".into(),
+            name: format!("t{i:03}"),
+            kind: "table".into(),
+            columns: vec![("id".into(), "bigint".into())],
+            details: Some(SchemaDetails {
+                primary_key: vec!["id".into()],
+                indexes: vec![format!(
+                    "CREATE INDEX t{i:03}_x ON public.t{i:03} USING btree (x) {}",
+                    "y".repeat(60)
+                )],
+                ..Default::default()
+            }),
+        };
+        let plain = |n: usize, hint: &str| {
+            let objects: Vec<SchemaObject> = (0..n)
+                .map(detailed)
+                .map(|o| SchemaObject { details: None, ..o })
+                .collect();
+            schema_digest(&objects, hint, 1_000)
+        };
+        // More tables than fit: details give way to every table line.
+        let many: Vec<SchemaObject> = (0..40).map(detailed).collect();
+        let rich = schema_digest(&many, "", 1_000);
+        for line in plain(40, "").lines().filter(|l| l.starts_with("table ")) {
+            assert!(rich.contains(line), "{line} lost to details");
+        }
+        assert!(
+            rich.chars().count() <= 1_000 + 120,
+            "{}",
+            rich.chars().count()
+        );
+        assert!(!rich.contains("CREATE INDEX"), "{rich}");
+
+        // Room for some details: the table the query names gets them first.
+        let objects: Vec<SchemaObject> = (0..28).map(detailed).collect();
+        let rich = schema_digest(&objects, "select * from t027", 1_000);
+        for line in plain(28, "select * from t027")
+            .lines()
+            .filter(|l| l.starts_with("table "))
+        {
+            assert!(rich.contains(line), "{line} lost to details");
+        }
+        assert!(rich.chars().count() <= 1_000 + 120);
+        assert!(rich.contains("keys and indexes of"));
+        // The table the query names keeps its details longest.
+        assert!(rich.starts_with("table public.t027(id bigint)\n  primary key (id)\n"));
     }
 
     #[test]
@@ -629,7 +903,11 @@ mod tests {
     #[test]
     fn the_prompt_carries_only_the_allowed_parts() {
         let cache = cache_with_schema();
-        let schema = schema_digest(&read_schema(&cache, "svc@prod.db:5432/app"), "", SCHEMA_CAP);
+        let schema = schema_digest(
+            &read_schema(&cache, "svc@prod.db:5432/app", false),
+            "",
+            SCHEMA_CAP,
+        );
         let mut fix = input(Action::Fix);
         fix.error = Some(
             "Bad value [SQLSTATE 22P02]\ninvalid input\nDetail: row (42, 'carol@corp.test')".into(),

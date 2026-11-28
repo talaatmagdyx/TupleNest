@@ -17,6 +17,7 @@ import {
   type OllamaModel,
   type Provider,
 } from "../assistant/api";
+import ReceiveGroup from "./ReceiveGroup";
 
 type Note = { ok: boolean; text: string } | null;
 
@@ -133,6 +134,8 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
         claudeCodePath: next.claudeCodePath ?? null,
         defaultProvider: next.defaultProvider,
         defaultModel: next.defaultModel,
+        // Sent only when known: left out, the Rust side keeps what is stored.
+        ...(next.schemaDetails === undefined ? {} : { schemaDetails: next.schemaDetails }),
       });
       setS(out);
       setUrl(out.ollamaUrl);
@@ -427,6 +430,8 @@ export default function AssistantSettings(p: { onChanged?: () => void; focus?: b
           </ul>
         )}
       </div>
+
+      <ReceiveGroup s={s} persist={persist} />
 
       <div className="section-row">
         <div>

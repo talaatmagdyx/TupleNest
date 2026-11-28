@@ -333,17 +333,20 @@ pub struct AskOutcome {
 /// both come through here, so the preview cannot drift from what is sent.
 fn prompt_for(
     app: &tauri::AppHandle,
-    _c: &config::AssistantConfig,
+    c: &config::AssistantConfig,
     input: &AskInput,
 ) -> Result<context::Prompt, String> {
     context::validate(input)?;
     let hint = input.sql.clone().unwrap_or_default();
+    // The details setting is read from the stored settings, never from the
+    // request: nothing the WebView sends turns it on.
     let schema = {
         let pg = app.state::<crate::pg::PgState>();
         crate::pg::assistant_schema(
             &pg,
             &format!("{hint}\n{}", input.message),
             context::SCHEMA_CAP,
+            c.schema_details,
         )
     };
     Ok(context::build_prompt(input, &schema))

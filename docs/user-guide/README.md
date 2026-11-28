@@ -120,6 +120,15 @@ this computer and sends nothing. Set it up in
   Vertex in its `env` block) does not apply; `/login`, or the same values as
   environment variables, does.
 
+**What the assistant may receive** (Settings › Assistant) lists what is
+always sent — your question, the SQL, error messages, and table and column
+names and types — and has a switch for more:
+
+- **Keys, indexes and table sizes** (off by default): adds primary and
+  foreign keys, unique constraints, `CREATE INDEX` definitions, row
+  estimates and table sizes, for the tables the explorer has loaded. A
+  partial index's definition can contain a constant from its `WHERE`.
+
 What is sent and never sent is listed in
 [PRIVACY.md](../../PRIVACY.md#the-assistant). Requests are made by the Rust
 core, so the window never holds your key or talks to Claude Code itself. A suggestion reaches the editor only

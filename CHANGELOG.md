@@ -19,6 +19,13 @@ versions follow [Semantic Versioning](https://semver.org/).
   as the chosen provider gets them. The Rust core builds it with the same
   code as the real request; it is computed locally, only while open, and
   sends nothing.
+- **Keys, indexes and table sizes**, a setting under Settings › Assistant ›
+  What the assistant may receive, off by default. When on, the table listing
+  the assistant gets also has primary keys, foreign keys, unique
+  constraints, `CREATE INDEX` definitions, row estimates and sizes, from the
+  explorer's cache (on SQLite, keys and indexes only). They are cut first
+  when the listing is over its cap. A partial index's definition can contain
+  a constant; the setting says so.
 
 ## [0.2.0] — 2026-11-28
 

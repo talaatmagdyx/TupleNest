@@ -3178,15 +3178,16 @@ pub async fn pg_role_privileges(
 
 /// The schema digest the assistant may send: names and types of the live
 /// session's database, from the metadata cache, at most `cap` characters.
-/// Empty when no session is live. See `assistant::context` for what is read.
-pub fn assistant_schema(state: &PgState, sql_hint: &str, cap: usize) -> String {
+/// Empty when no session is live. `details` is the "Keys, indexes and table
+/// sizes" setting. See `assistant::context` for what is read.
+pub fn assistant_schema(state: &PgState, sql_hint: &str, cap: usize, details: bool) -> String {
     let Some(key) = state.live_key.lock().ok().and_then(|k| k.clone()) else {
         return String::new();
     };
     let Ok(cache) = state.cache.lock() else {
         return String::new();
     };
-    let objects = crate::assistant::context::read_schema(&cache, &key);
+    let objects = crate::assistant::context::read_schema(&cache, &key, details);
     let digest = crate::assistant::context::schema_digest(&objects, sql_hint, cap);
     // The assistant is told it writes PostgreSQL; a SQLite session says
     // otherwise, first thing in what it is shown of the database.
@@ -3217,9 +3218,66 @@ mod assistant_schema_tests {
         let state = PgState::new(cache);
         // Offline browsing keeps cache_key; the assistant must not use it.
         *state.cache_key.lock().unwrap() = Some("k".into());
-        assert_eq!(assistant_schema(&state, "", 1000), "");
+        assert_eq!(assistant_schema(&state, "", 1000, true), "");
         *state.live_key.lock().unwrap() = Some("k".into());
-        assert_eq!(assistant_schema(&state, "", 1000), "table public.t\n");
+        assert_eq!(
+            assistant_schema(&state, "", 1000, false),
+            "table public.t\n"
+        );
+    }
+
+    #[test]
+    fn a_sqlite_session_sends_its_keys_and_indexes_only_with_the_setting() {
+        let mut cache = tuplenest_metadata_cache::MetadataCache::open_in_memory().unwrap();
+        let key = "sqlite:/data/app.db";
+        cache
+            .replace_list(key, "schema", "", &[("main".into(), "\"main\"".into())])
+            .unwrap();
+        cache
+            .replace_list(
+                key,
+                "object",
+                "main",
+                &[(
+                    "orders".into(),
+                    r#"{"name":"orders","kind":"table"}"#.into(),
+                )],
+            )
+            .unwrap();
+        // As the SQLite driver describes a table: no estimate or size.
+        cache
+            .put(
+                key,
+                "columns",
+                "main",
+                "orders",
+                r#"{"columns":[{"name":"id","dbType":"INTEGER","primaryKey":true}],
+                    "indexes":[{"name":"orders_by_customer","def":"CREATE INDEX orders_by_customer ON orders(customer_id)"},
+                               {"name":"sqlite_autoindex_orders_1","def":null}],
+                    "rowsEstimate":null,"totalSize":null,"comment":null}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                key,
+                "constraints",
+                "main",
+                "orders",
+                r#"[{"name":"orders_fk_0","kind":"foreign key","definition":"FOREIGN KEY (customer_id) REFERENCES customers(id)"}]"#,
+            )
+            .unwrap();
+        let state = PgState::new(cache);
+        *state.live_key.lock().unwrap() = Some(key.into());
+        assert_eq!(
+            assistant_schema(&state, "", 1000, false),
+            "Engine: SQLite. Write SQLite SQL, not PostgreSQL.\ntable main.orders(id INTEGER)\n"
+        );
+        assert_eq!(
+            assistant_schema(&state, "", 1000, true),
+            "Engine: SQLite. Write SQLite SQL, not PostgreSQL.\ntable main.orders(id INTEGER)\n  \
+             primary key (id)\n  FOREIGN KEY (customer_id) REFERENCES customers(id)\n  \
+             CREATE INDEX orders_by_customer ON orders(customer_id)\n"
+        );
     }
 
     #[test]
@@ -3240,7 +3298,7 @@ mod assistant_schema_tests {
         let state = PgState::new(cache);
         *state.live_key.lock().unwrap() = Some(key.into());
         assert_eq!(
-            assistant_schema(&state, "", 1000),
+            assistant_schema(&state, "", 1000, false),
             "Engine: SQLite. Write SQLite SQL, not PostgreSQL.\ntable main.t\n"
         );
     }

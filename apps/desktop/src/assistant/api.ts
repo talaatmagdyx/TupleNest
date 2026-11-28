@@ -36,6 +36,9 @@ export type AssistantSettings = {
   claudeCodePath: string | null;
   defaultProvider: Provider | null;
   defaultModel: string | null;
+  /** What the assistant may receive: keys, index definitions and table sizes
+   *  in the schema listing. Off by default; enforced in Rust. */
+  schemaDetails?: boolean;
 };
 
 export type AssistantSettingsInput = Omit<AssistantSettings, "anthropicConfigured">;

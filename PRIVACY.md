@@ -132,9 +132,19 @@ window never makes one itself and never holds your key.
 - the names of the schemas, tables and views of the database you are
   connected to, with their column names and types, from the explorer's
   cache. Capped at 12,000 characters; tables your query names go first.
-  Comments, index definitions, sizes and row estimates are not included.
+  Comments, index definitions, sizes and row estimates are not included
+  unless you turn on the next item.
   On a SQLite session the digest also says it is SQLite. Nothing is sent
   about a database you are not connected to;
+- only with **Keys, indexes and table sizes** turned on (off by default, in
+  Settings › Assistant › What the assistant may receive), and only for the
+  tables the explorer has loaded: primary keys, foreign-key and unique
+  constraint definitions, `CREATE INDEX` definitions, the planner's row
+  estimate and the table's size. No row values — but **an index definition
+  can contain a constant**: a partial index's `WHERE status = 'vip'` is sent
+  as written. CHECK constraints and comments are never sent. These are cut
+  first when the listing is over its 12,000-character cap. On SQLite there
+  is no row estimate or size;
 - for **Ask the assistant about this plan** only, and only when you press
   that button: the text of one query plan, capped at 32,000 characters. The
   button is shown only where a plan is on screen — the Explain view, a plan
@@ -159,13 +169,15 @@ the connection's host, port, user name or password, SSH settings, other
 connections' schemas, or anything from another tab.
 
 **"No rows" is not the same as "nothing sensitive".** Values can still reach
-the provider in four ways:
+the provider in five ways:
 
 - a value written into the SQL, such as a literal in `WHERE email = '…'`
 - a value you type into your message
 - a value quoted in an error's main message line, which is sent for Fix
 - a constant in a plan's conditions, which is sent for Ask the assistant
   about this plan
+- a constant in a partial index's definition, sent only with Keys, indexes
+  and table sizes on
 
 Use a local model for work where that matters.
 

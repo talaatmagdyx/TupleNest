@@ -46,6 +46,10 @@ pub struct AssistantConfig {
     pub claude_code_path: Option<String>,
     pub default_provider: Option<Provider>,
     pub default_model: Option<String>,
+    /// What the assistant may receive: keys, index definitions and table
+    /// sizes in the schema digest. Off by default; `build_prompt` is given
+    /// them only when this is on.
+    pub schema_details: bool,
 }
 
 impl Default for AssistantConfig {
@@ -60,6 +64,7 @@ impl Default for AssistantConfig {
             claude_code_path: None,
             default_provider: None,
             default_model: None,
+            schema_details: false,
         }
     }
 }
@@ -77,11 +82,13 @@ pub struct AssistantSettingsOut {
     pub claude_code_path: Option<String>,
     pub default_provider: Option<Provider>,
     pub default_model: Option<String>,
+    pub schema_details: bool,
 }
 
 impl From<&AssistantConfig> for AssistantSettingsOut {
     fn from(c: &AssistantConfig) -> Self {
         Self {
+            schema_details: c.schema_details,
             anthropic_configured: c.anthropic_key_ref.is_some(),
             ollama_enabled: c.ollama_enabled,
             ollama_url: c.ollama_url.clone(),
@@ -96,9 +103,13 @@ impl From<&AssistantConfig> for AssistantSettingsOut {
 }
 
 /// The fields the WebView may change.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantSettingsIn {
+    /// What the assistant may receive. Missing (an older WebView) keeps what
+    /// is stored, so nothing is turned on or off by accident.
+    #[serde(default)]
+    pub schema_details: Option<bool>,
     pub ollama_enabled: bool,
     pub ollama_url: String,
     pub ollama_allow_remote: bool,
@@ -162,6 +173,9 @@ pub fn update(store: &Mutex<Store>, input: AssistantSettingsIn) -> Result<Assist
     c.claude_code_path = path;
     c.default_provider = input.default_provider;
     c.default_model = input.default_model.filter(|m| !m.is_empty());
+    if let Some(v) = input.schema_details {
+        c.schema_details = v;
+    }
     save(store, &c)?;
     Ok(c)
 }
@@ -353,6 +367,7 @@ mod tests {
                 claude_code_path: None,
                 default_provider: Some(Provider::Anthropic),
                 default_model: Some("claude-haiku-5-5".into()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -395,6 +410,7 @@ mod tests {
             claude_code_path: None,
             default_provider: Some(Provider::Ollama),
             default_model: Some("llama3.2".into()),
+            ..Default::default()
         };
         assert!(update(&s, input(false))
             .unwrap_err()
@@ -418,6 +434,7 @@ mod tests {
                 claude_code_path: None,
                 default_provider: Some(Provider::Anthropic),
                 default_model: Some("gpt-9".into()),
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -437,6 +454,7 @@ mod tests {
             claude_code_path: None,
             default_provider: Some(Provider::Ollama),
             default_model: Some(model.into()),
+            ..Default::default()
         };
         // Even with the opt-in on, a cloud model is not made the default.
         let err = update(&s, input(true, "glm-5.2:cloud")).unwrap_err();
@@ -467,6 +485,7 @@ mod tests {
             claude_code_path: path.map(str::to_string),
             default_provider: model.map(|_| Provider::ClaudeCode),
             default_model: model.map(str::to_string),
+            ..Default::default()
         }
     }
 
@@ -504,6 +523,33 @@ mod tests {
         )
         .unwrap();
         assert!(!old.claude_code_enabled);
+    }
+
+    #[test]
+    fn schema_details_are_off_by_default_kept_when_not_sent_and_remembered() {
+        let s = store();
+        assert!(!load(&s).unwrap().schema_details);
+        // A settings row written before the switch existed loads with it off.
+        let old: AssistantConfig =
+            serde_json::from_str(r#"{"ollamaEnabled":true,"ollamaUrl":"http://localhost:11434"}"#)
+                .unwrap();
+        assert!(!old.schema_details);
+        let on = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            schema_details: Some(true),
+            ..Default::default()
+        };
+        assert!(update(&s, on).unwrap().schema_details);
+        // A WebView that does not send it leaves it as it is.
+        let silent = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            ..Default::default()
+        };
+        let c = update(&s, silent).unwrap();
+        assert!(c.schema_details);
+        assert!(serde_json::to_string(&AssistantSettingsOut::from(&c))
+            .unwrap()
+            .contains("\"schemaDetails\":true"));
     }
 
     #[test]
