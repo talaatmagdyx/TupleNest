@@ -13,13 +13,18 @@
  * exercised end to end by sending real key events to a real window.
  */
 
-const editor = () => $('textarea[aria-label="SQL editor"]');
+import { appReady, openEditor } from "../support/app.js";
+
 const META = process.platform === "win32" ? "Control" : "Meta";
 
-/** Empty the editor and put the caret in it. */
+// The launch is disconnected, so the main area starts on the Welcome screen
+// (and, if no tour has been finished yet, under the tour).
+before(appReady);
+
+/** Empty the editor and put the caret in it. Reaches it from the Welcome
+ *  screen the first time, the way a user does; after that it is just there. */
 async function clear() {
-  const ta = await editor();
-  await ta.waitForExist({ timeout: 60000 });
+  const ta = await openEditor();
   await ta.click();
   await browser.keys([META, "a"]);
   await browser.keys(["Backspace"]);
