@@ -69,6 +69,11 @@ describe("inferType", () => {
   it("detects dates", () => expect(inferType(["2024-01-01", "2024-12-31"])).toBe("date"));
   it("detects timestamps", () =>
     expect(inferType(["2024-01-01 10:00:00+00", "2024-06-01 12:30:00.5+05:30"])).toBe("timestamptz"));
+  // No offset: stored as written in a `timestamp` column, no zone assumed.
+  it("detects timestamps without a time zone", () =>
+    expect(inferType(["2024-01-01 10:00:00", "2024-06-01 12:30:00.25"])).toBe("timestamp"));
+  it("keeps a column that mixes offsets and none as text", () =>
+    expect(inferType(["2024-01-01 10:00:00", "2024-01-01 10:00:00+00"])).toBe("text"));
   it("falls back to text on mixed input", () => expect(inferType(["1", "abc"])).toBe("text"));
   it("ignores empty cells when inferring", () => expect(inferType(["1", "", QUOTED_EMPTY, "2"])).toBe("int8"));
   it("uses text for an all-blank column", () => expect(inferType(["", "  "])).toBe("text"));
@@ -173,14 +178,16 @@ describe("buildInsert", () => {
         { name: "n", type: "numeric" as const },
         { name: "b", type: "boolean" as const },
         { name: "ts", type: "timestamptz" as const },
+        { name: "t", type: "timestamp" as const },
       ],
-      [["2024-01-01", "1.50", "true", "2024-01-01 10:00"]]
+      [["2024-01-01", "1.50", "true", "2024-01-01 10:00", "2024-01-01 10:00:00"]]
     );
+    expect(r.sql).toContain("$5::text::timestamp)");
     expect(r.sql).toContain("$1::text::date");
     expect(r.sql).toContain("$2::text::numeric");
     expect(r.sql).toContain("$3::text::boolean");
     expect(r.sql).toContain("$4::text::timestamptz");
-    expect(r.params).toEqual(["2024-01-01", "1.50", "true", "2024-01-01 10:00"]);
+    expect(r.params).toEqual(["2024-01-01", "1.50", "true", "2024-01-01 10:00", "2024-01-01 10:00:00"]);
   });
 
   it("does not double-cast a text column", () => {
@@ -459,7 +466,7 @@ describe("CSV import integrity (TN-023)", () => {
     });
 
     it("accepts an empty cell in any column: it is NULL, not a changed value", () => {
-      for (const type of ["int8", "numeric", "boolean", "date", "timestamptz", "text"] as const) {
+      for (const type of ["int8", "numeric", "boolean", "date", "timestamptz", "timestamp", "text"] as const) {
         expect(() => checkRow([""], cols(type), 501)).not.toThrow();
         expect(() => checkRow([QUOTED_EMPTY], cols(type), 501)).not.toThrow();
         expect(() => checkRow([], cols(type), 501)).not.toThrow();
@@ -504,8 +511,10 @@ describe("only canonical forms are stored as a type", () => {
     ["numeric", ["-0.0"]],
     ["numeric", [" 1.5"]],
     ["date", [" 2024-03-01"]],
-    ["timestamptz", ["2024-03-01 10:30:00"]],
     ["timestamptz", ["2024-03-01T10:30:00+00"]],
+    ["timestamp", ["2024-03-01 10:30"]],
+    ["timestamp", ["2024-03-01T10:30:00"]],
+    ["timestamp", ["2024-03-01 10:30:00.500"]],
     ["timestamptz", ["2024-03-01 10:30:00Z"]],
     ["timestamptz", ["2024-03-01 10:30+00"]],
     ["timestamptz", ["2024-03-01 10:30:00.500+00"]],
@@ -531,6 +540,9 @@ describe("only canonical forms are stored as a type", () => {
     ["date", "2024-03-01 "],
     ["timestamptz", "2024-03-01 10:30"],
     ["timestamptz", "2024-03-01T10:30:00Z"],
+    ["timestamp", "2024-03-01 10:30:00+00"],
+    ["timestamp", "2024-03-01 10:30"],
+    ["timestamp", "2024-03-01T10:30:00"],
   ] as const)("a column the user set to %s refuses %j, naming the row", (type, value) => {
     expect(() => checkRow([value], cols(type), 7)).toThrow(/row 7.*"v"/s);
   });
@@ -541,6 +553,8 @@ describe("only canonical forms are stored as a type", () => {
     ["numeric", "123456789012345678901234567890.10"],
     ["timestamptz", "2024-03-01 10:30:00.123456-03:30"],
     ["timestamptz", "2024-03-01 10:30:00+05"],
+    ["timestamp", "2024-03-01 10:30:00"],
+    ["timestamp", "2024-03-01 10:30:00.123456"],
   ] as const)("a column set to %s accepts %j", (type, value) => {
     expect(() => checkRow([value], cols(type), 7)).not.toThrow();
   });
