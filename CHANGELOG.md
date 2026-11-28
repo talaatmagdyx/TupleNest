@@ -5,6 +5,40 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Ask the assistant about this plan.** A button in the Explain view, under
+  a pasted plan, and above a result that is a typed `EXPLAIN` or SQLite
+  `EXPLAIN QUERY PLAN`, sends that plan and the query for a review: the
+  slowest node, row-estimate errors, buffers and bloat signals, missing
+  indexes, and what to change. The plan is sent only when you press it,
+  capped at 32,000 characters; it can contain constants from its conditions,
+  and the line beside the button says so. Result rows are still never sent,
+  and the Rust core refuses a plan on any other action.
+- **What will be sent.** A collapsible section under the assistant's message
+  box shows the exact system text and messages the next Send would transmit,
+  as the chosen provider gets them. The Rust core builds it with the same
+  code as the real request; it is computed locally, only while open, and
+  sends nothing.
+- **Ask the assistant about this result.** On any finished run (rows, none,
+  a write, a failure, a result cut at the row limit) a button sends the SQL
+  and the result's shape: column names and types, the row count, whether
+  reading stopped at the limit, the duration and rows affected. Never a
+  cell value: the shape is sent as fields the Rust core words itself, and a
+  shape with any other field is refused.
+- **What the assistant may receive**, a group in Settings › Assistant. It
+  lists what is always sent and has a switch for each optional part: Keys,
+  indexes and table sizes (off by default), Query plans (on) and Result
+  shape (on). The Rust core enforces them: a switched-off plan or result
+  request is refused, and its button is hidden. Settings saved by 0.2.0
+  load with these defaults.
+- **Keys, indexes and table sizes**, a setting under Settings › Assistant ›
+  What the assistant may receive, off by default. When on, the table listing
+  the assistant gets also has primary keys, foreign keys, unique
+  constraints, `CREATE INDEX` definitions, row estimates and sizes, from the
+  explorer's cache (on SQLite, keys and indexes only). They are cut first
+  when the listing is over its cap. A partial index's definition can contain
+  a constant; the setting says so.
+
 ## [0.2.0] — 2026-11-28
 
 The first stable release, and the first one the in-app updater will offer:

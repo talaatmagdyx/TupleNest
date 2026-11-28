@@ -46,6 +46,37 @@ pub struct AssistantConfig {
     pub claude_code_path: Option<String>,
     pub default_provider: Option<Provider>,
     pub default_model: Option<String>,
+    /// What the assistant may receive: keys, index definitions and table
+    /// sizes in the schema digest. Off by default; `build_prompt` is given
+    /// them only when this is on.
+    pub schema_details: bool,
+    /// What the assistant may receive: a query plan, when the user presses
+    /// Ask about this plan. On by default; `assistant_ask` and
+    /// `assistant_preview` refuse `explainPlan` when it is off.
+    pub allow_plans: bool,
+    /// What the assistant may receive: a result's shape, when the user
+    /// presses Ask about this result. On by default; `askResult` is refused
+    /// when it is off.
+    pub allow_result_shape: bool,
+}
+
+/// Refuse an action the user has switched off in Settings › Assistant ›
+/// What the assistant may receive, whatever the WebView asked for.
+pub fn check_allowed(c: &AssistantConfig, action: super::context::Action) -> Result<(), String> {
+    use super::context::Action;
+    match action {
+        Action::ExplainPlan if !c.allow_plans => Err(
+            "Sending query plans to the assistant is turned off. Turn on \u{201c}Query plans\u{201d} \
+             in Settings \u{203a} Assistant \u{203a} What the assistant may receive."
+                .into(),
+        ),
+        Action::AskResult if !c.allow_result_shape => Err(
+            "Sending a result\u{2019}s shape to the assistant is turned off. Turn on \u{201c}Result \
+             shape\u{201d} in Settings \u{203a} Assistant \u{203a} What the assistant may receive."
+                .into(),
+        ),
+        _ => Ok(()),
+    }
 }
 
 impl Default for AssistantConfig {
@@ -60,6 +91,9 @@ impl Default for AssistantConfig {
             claude_code_path: None,
             default_provider: None,
             default_model: None,
+            schema_details: false,
+            allow_plans: true,
+            allow_result_shape: true,
         }
     }
 }
@@ -77,11 +111,17 @@ pub struct AssistantSettingsOut {
     pub claude_code_path: Option<String>,
     pub default_provider: Option<Provider>,
     pub default_model: Option<String>,
+    pub schema_details: bool,
+    pub allow_plans: bool,
+    pub allow_result_shape: bool,
 }
 
 impl From<&AssistantConfig> for AssistantSettingsOut {
     fn from(c: &AssistantConfig) -> Self {
         Self {
+            schema_details: c.schema_details,
+            allow_plans: c.allow_plans,
+            allow_result_shape: c.allow_result_shape,
             anthropic_configured: c.anthropic_key_ref.is_some(),
             ollama_enabled: c.ollama_enabled,
             ollama_url: c.ollama_url.clone(),
@@ -96,9 +136,17 @@ impl From<&AssistantConfig> for AssistantSettingsOut {
 }
 
 /// The fields the WebView may change.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantSettingsIn {
+    /// What the assistant may receive. Missing (an older WebView) keeps what
+    /// is stored, so nothing is turned on or off by accident.
+    #[serde(default)]
+    pub schema_details: Option<bool>,
+    #[serde(default)]
+    pub allow_plans: Option<bool>,
+    #[serde(default)]
+    pub allow_result_shape: Option<bool>,
     pub ollama_enabled: bool,
     pub ollama_url: String,
     pub ollama_allow_remote: bool,
@@ -162,6 +210,15 @@ pub fn update(store: &Mutex<Store>, input: AssistantSettingsIn) -> Result<Assist
     c.claude_code_path = path;
     c.default_provider = input.default_provider;
     c.default_model = input.default_model.filter(|m| !m.is_empty());
+    if let Some(v) = input.schema_details {
+        c.schema_details = v;
+    }
+    if let Some(v) = input.allow_plans {
+        c.allow_plans = v;
+    }
+    if let Some(v) = input.allow_result_shape {
+        c.allow_result_shape = v;
+    }
     save(store, &c)?;
     Ok(c)
 }
@@ -353,6 +410,7 @@ mod tests {
                 claude_code_path: None,
                 default_provider: Some(Provider::Anthropic),
                 default_model: Some("claude-haiku-5-5".into()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -395,6 +453,7 @@ mod tests {
             claude_code_path: None,
             default_provider: Some(Provider::Ollama),
             default_model: Some("llama3.2".into()),
+            ..Default::default()
         };
         assert!(update(&s, input(false))
             .unwrap_err()
@@ -418,6 +477,7 @@ mod tests {
                 claude_code_path: None,
                 default_provider: Some(Provider::Anthropic),
                 default_model: Some("gpt-9".into()),
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -437,6 +497,7 @@ mod tests {
             claude_code_path: None,
             default_provider: Some(Provider::Ollama),
             default_model: Some(model.into()),
+            ..Default::default()
         };
         // Even with the opt-in on, a cloud model is not made the default.
         let err = update(&s, input(true, "glm-5.2:cloud")).unwrap_err();
@@ -467,6 +528,7 @@ mod tests {
             claude_code_path: path.map(str::to_string),
             default_provider: model.map(|_| Provider::ClaudeCode),
             default_model: model.map(str::to_string),
+            ..Default::default()
         }
     }
 
@@ -504,6 +566,93 @@ mod tests {
         )
         .unwrap();
         assert!(!old.claude_code_enabled);
+    }
+
+    #[test]
+    fn schema_details_are_off_by_default_kept_when_not_sent_and_remembered() {
+        let s = store();
+        assert!(!load(&s).unwrap().schema_details);
+        // A settings row written before the switch existed loads with it off.
+        let old: AssistantConfig =
+            serde_json::from_str(r#"{"ollamaEnabled":true,"ollamaUrl":"http://localhost:11434"}"#)
+                .unwrap();
+        assert!(!old.schema_details);
+        let on = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            schema_details: Some(true),
+            ..Default::default()
+        };
+        assert!(update(&s, on).unwrap().schema_details);
+        // A WebView that does not send it leaves it as it is.
+        let silent = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            ..Default::default()
+        };
+        let c = update(&s, silent).unwrap();
+        assert!(c.schema_details);
+        assert!(serde_json::to_string(&AssistantSettingsOut::from(&c))
+            .unwrap()
+            .contains("\"schemaDetails\":true"));
+    }
+
+    #[test]
+    fn plans_and_result_shapes_are_allowed_by_default_even_for_an_old_row() {
+        let s = store();
+        let c = load(&s).unwrap();
+        assert!(c.allow_plans && c.allow_result_shape && !c.schema_details);
+        // A row saved by 0.2.0, before these switches existed.
+        s.lock()
+            .unwrap()
+            .setting_set(
+                SETTINGS_KEY,
+                &serde_json::json!({
+                    "anthropicKeyRef": null, "ollamaEnabled": true,
+                    "ollamaUrl": "http://localhost:11434", "ollamaAllowRemote": false,
+                    "ollamaAllowCloud": false, "claudeCodeEnabled": false,
+                    "claudeCodePath": null, "defaultProvider": "ollama",
+                    "defaultModel": "llama3.2"
+                }),
+            )
+            .unwrap();
+        let old = load(&s).unwrap();
+        assert!(old.ollama_enabled, "the row was read");
+        assert!(old.allow_plans && old.allow_result_shape && !old.schema_details);
+        let out = serde_json::to_string(&AssistantSettingsOut::from(&old)).unwrap();
+        assert!(out.contains("\"allowPlans\":true"), "{out}");
+        assert!(out.contains("\"allowResultShape\":true"), "{out}");
+        assert!(out.contains("\"schemaDetails\":false"), "{out}");
+    }
+
+    #[test]
+    fn switched_off_actions_are_refused_and_others_are_not() {
+        use crate::assistant::context::Action;
+        let s = store();
+        let off = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            allow_plans: Some(false),
+            allow_result_shape: Some(false),
+            ..Default::default()
+        };
+        let c = update(&s, off).unwrap();
+        assert!(!c.allow_plans && !c.allow_result_shape);
+        assert!(check_allowed(&c, Action::ExplainPlan)
+            .unwrap_err()
+            .contains("Query plans"));
+        assert!(check_allowed(&c, Action::AskResult)
+            .unwrap_err()
+            .contains("Result shape"));
+        for a in [Action::Chat, Action::Explain, Action::Fix, Action::Write] {
+            assert!(check_allowed(&c, a).is_ok(), "{a:?}");
+        }
+        // Not sent: kept off.
+        let silent = AssistantSettingsIn {
+            ollama_url: ollama::DEFAULT_URL.into(),
+            ..Default::default()
+        };
+        assert!(!update(&s, silent).unwrap().allow_plans);
+        let d = AssistantConfig::default();
+        assert!(check_allowed(&d, Action::ExplainPlan).is_ok());
+        assert!(check_allowed(&d, Action::AskResult).is_ok());
     }
 
     #[test]

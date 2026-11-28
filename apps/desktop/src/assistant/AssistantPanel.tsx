@@ -1,18 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { errorText, listModels, PRIVACY_NOTE, type Action, type ModelOption } from "./api";
+import { errorText, listModels, PRIVACY_NOTE, type Action, type ModelOption, type ResultShape } from "./api";
 import { renderMarkdown } from "../lib/markdown";
 import { isSqlBlock, splitAnswer } from "./answer";
 import CodeCard from "./CodeCard";
+import SendPreview from "./SendPreview";
 import { useAssistant, type Message } from "./useAssistant";
 
-/** An action asked for from outside the panel: Fix from the error view, or a
- *  question typed into the command palette. */
+/** An action asked for from outside the panel: Fix from the error view, Ask
+ *  about this plan from a plan on screen, or a question typed into the
+ *  command palette. */
 export type AssistantRequest = {
   /** Bumped per request, so the same Fix twice is two requests. */
   n: number;
   action: Action;
   sql: string;
   error?: string | null;
+  /** For `explainPlan`: the plan the user pressed Ask about this plan on. */
+  plan?: string | null;
+  /** For `askResult`: the shape of the result the button was pressed on. */
+  result?: ResultShape | null;
   /** Put this in the message box instead of sending anything: what was typed
    *  in the palette is a draft, and the person sends it when it reads right. */
   draft?: string;
@@ -47,6 +53,8 @@ const ACTION_WORDS: Record<Action, string> = {
   explain: "Explain this query: what it does and why it might be slow.",
   fix: "Fix this error.",
   write: "",
+  explainPlan: "Review this query plan.",
+  askResult: "What does this result tell me?",
 };
 
 export default function AssistantPanel(p: Props) {
@@ -108,7 +116,14 @@ export default function AssistantPanel(p: Props) {
     const r = p.request;
     if (!r || r.draft !== undefined || handled.current === r.n || !chosen || busy) return;
     handled.current = r.n;
-    void send(chosen, { action: r.action, message: ACTION_WORDS[r.action], sql: r.sql, error: r.error });
+    void send(chosen, {
+      action: r.action,
+      message: ACTION_WORDS[r.action],
+      sql: r.sql,
+      error: r.error,
+      plan: r.action === "explainPlan" ? r.plan : undefined,
+      result: r.action === "askResult" ? r.result : undefined,
+    });
   }, [p.request, chosen, busy, send]);
 
   useEffect(() => {
@@ -263,6 +278,13 @@ export default function AssistantPanel(p: Props) {
             </button>
           )}
         </form>
+        {!empty && (
+          <SendPreview
+            chosen={chosen}
+            input={{ action: mode, message: draft.trim(), sql: mode === "write" ? null : p.sql }}
+            messages={messages}
+          />
+        )}
         <span className="ap-privacy">{PRIVACY_NOTE}</span>
       </div>
     </aside>

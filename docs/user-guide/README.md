@@ -42,7 +42,14 @@ Screenshots are from the app, taken on the demo data described in
 - **Index suggestions:** for a sequential scan with a filter, it offers
   candidate `CREATE INDEX` statements to copy. It never runs them.
 - **Pasted plans:** you can paste a plan (psql text or JSON) and have it
-  analysed without a connection. Nothing is uploaded.
+  analysed without a connection. Nothing is uploaded unless you press *Ask
+  the assistant about this plan*.
+- **Ask the assistant about this plan:** in the Explain view, under a pasted
+  plan, and above a result that is a typed `EXPLAIN` (or SQLite's `EXPLAIN
+  QUERY PLAN`). It sends that plan and the query to the assistant for a
+  review: the slowest node, wrong row estimates, buffers, missing indexes,
+  what to change. The plan can include constants from its conditions. It is
+  sent only when you press the button, and never result rows.
 
 ## Schema
 
@@ -85,7 +92,16 @@ PostgreSQL.
 
 <kbd>⌘J</kbd> opens the assistant. You can ask it about the query or your
 tables, have it **explain** a query, **write SQL** from a plain request, or
-**fix** a failed statement (shown as a diff). Set it up in
+**fix** a failed statement (shown as a diff). Wherever a plan is on screen,
+*Ask the assistant about this plan* sends that plan for a review
+([Explain](#explain)). On any finished run — rows, no rows, a write or an
+error — *Ask the assistant about this result* sends the SQL and the
+result's shape: column names and types, the row count, whether it stopped
+at the row limit, the timing and rows affected. Never a value from the
+grid. Open
+*What will be sent* under the message box to read the exact request your
+next Send would make, as the chosen provider would get it. It is built on
+this computer and sends nothing. Set it up in
 **Settings › Assistant**:
 
 - **Anthropic, with your own API key.** The key is stored in the OS keychain
@@ -107,6 +123,21 @@ tables, have it **explain** a query, **write SQL** from a plain request, or
   not loaded, so a sign-in set up there (an `apiKeyHelper`, or Bedrock or
   Vertex in its `env` block) does not apply; `/login`, or the same values as
   environment variables, does.
+
+**What the assistant may receive** (Settings › Assistant) lists what is
+always sent — your question, the SQL, error messages, and table and column
+names and types — and has a switch for each of the rest:
+
+| Switch | Default | What it allows |
+|---|---|---|
+| **Keys, indexes and table sizes** | Off | Primary and foreign keys, unique constraints, `CREATE INDEX` definitions, row estimates and table sizes, for the tables the explorer has loaded. A partial index's definition can contain a constant from its `WHERE` |
+| **Query plans** (when you press *Ask about this plan*) | On | The plan you press the button on. Off hides the button everywhere |
+| **Result shape: columns, row count, timing** (when you press *Ask about this result*) | On | The result's column names and types, row count, timing and rows affected. Never a value. Off hides the button |
+
+The switches are enforced by the Rust core: a plan or result shape is
+refused when its switch is off, and the extra schema details are never added
+with theirs off, whatever the window asks for. *What will be sent* is local
+and has no switch.
 
 What is sent and never sent is listed in
 [PRIVACY.md](../../PRIVACY.md#the-assistant). Requests are made by the Rust

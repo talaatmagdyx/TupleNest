@@ -328,6 +328,98 @@ pub struct AskOutcome {
     pub cancelled: bool,
 }
 
+/// The prompt for `input`: checked, with the live session's schema digest,
+/// built by `context::build_prompt`. `assistant_ask` and `assistant_preview`
+/// both come through here, so the preview cannot drift from what is sent.
+fn prompt_for(
+    app: &tauri::AppHandle,
+    c: &config::AssistantConfig,
+    input: &AskInput,
+) -> Result<context::Prompt, String> {
+    checked_prompt(c, input, |hint, details| {
+        let pg = app.state::<crate::pg::PgState>();
+        crate::pg::assistant_schema(&pg, hint, context::SCHEMA_CAP, details)
+    })
+}
+
+/// The checks and the build, apart from where the schema comes from:
+/// `schema(hint, details)` reads the digest. The input must fit its action,
+/// the action must not be switched off, and the details switch is read from
+/// the stored settings — never from the request, so nothing the WebView
+/// sends turns it on.
+fn checked_prompt(
+    c: &config::AssistantConfig,
+    input: &AskInput,
+    schema: impl FnOnce(&str, bool) -> String,
+) -> Result<context::Prompt, String> {
+    context::validate(input)?;
+    config::check_allowed(c, input.action)?;
+    let hint = format!(
+        "{}\n{}",
+        input.sql.as_deref().unwrap_or_default(),
+        input.message
+    );
+    let schema = schema(&hint, c.schema_details);
+    Ok(context::build_prompt(input, &schema))
+}
+
+/// One message of a preview, as the provider is given it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewMessage {
+    pub role: context::Role,
+    pub text: String,
+}
+
+/// Exactly what a request would transmit: the system text and the messages,
+/// laid out as `provider` receives them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPreview {
+    pub system: String,
+    pub messages: Vec<PreviewMessage>,
+}
+
+/// The prompt as `provider` gets it. Anthropic and Ollama take the messages
+/// as they are; Claude Code is handed the system text as an argument and one
+/// standard-input text built by `claude_code::stdin_text`.
+pub fn sent_view(provider: Provider, prompt: &context::Prompt) -> PromptPreview {
+    let messages = match provider {
+        Provider::ClaudeCode => vec![PreviewMessage {
+            role: context::Role::User,
+            text: claude_code::stdin_text(prompt),
+        }],
+        Provider::Anthropic | Provider::Ollama => prompt
+            .messages
+            .iter()
+            .map(|(role, text)| PreviewMessage {
+                role: *role,
+                text: text.clone(),
+            })
+            .collect(),
+    };
+    PromptPreview {
+        system: prompt.system.clone(),
+        messages,
+    }
+}
+
+/// What `assistant_ask` would send for `input`, without sending it: no
+/// network, no process, nothing started. The same checks and the same
+/// `build_prompt`, so a request the ask would refuse is refused here too.
+#[tauri::command]
+pub fn assistant_preview(
+    app: tauri::AppHandle,
+    provider: Provider,
+    input: AskInput,
+) -> Result<PromptPreview, String> {
+    let c = {
+        let app_state = app.state::<crate::AppState>();
+        config::load(&app_state.store)?
+    };
+    Ok(sent_view(provider, &prompt_for(&app, &c, &input)?))
+}
+
 /// Ask the assistant. Pieces of the answer arrive as `assistant:chunk`
 /// events carrying `id`; the call returns when the answer is complete, was
 /// cancelled, or failed.
@@ -341,10 +433,13 @@ pub async fn assistant_ask(
     input: AskInput,
 ) -> Result<AskOutcome, String> {
     valid_id(&id)?;
+    context::validate(&input)?;
     let c = {
         let app_state = app.state::<crate::AppState>();
         config::load(&app_state.store)?
     };
+    // A switched-off action is refused before anything is read or sent.
+    config::check_allowed(&c, input.action)?;
     // Checked before anything is read or sent.
     match provider {
         Provider::Anthropic if !anthropic::is_known_model(&model) => {
@@ -376,16 +471,7 @@ pub async fn assistant_ask(
         _ => {}
     }
 
-    let hint = input.sql.clone().unwrap_or_default();
-    let schema = {
-        let pg = app.state::<crate::pg::PgState>();
-        crate::pg::assistant_schema(
-            &pg,
-            &format!("{hint}\n{}", input.message),
-            context::SCHEMA_CAP,
-        )
-    };
-    let prompt = context::build_prompt(&input, &schema);
+    let prompt = prompt_for(&app, &c, &input)?;
 
     let cancel = state.start(&id)?;
     let emit = |text: &str| {
@@ -455,6 +541,152 @@ pub fn assistant_cancel(state: tauri::State<'_, AssistantState>, id: String) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A prompt with everything a request can carry: schema, SQL, a plan and
+    /// earlier turns.
+    fn full_prompt() -> context::Prompt {
+        context::build_prompt(
+            &AskInput {
+                action: context::Action::ExplainPlan,
+                message: "why slow?".into(),
+                sql: Some("select * from orders".into()),
+                error: None,
+                turns: vec![
+                    context::Turn {
+                        role: context::Role::User,
+                        text: "earlier".into(),
+                    },
+                    context::Turn {
+                        role: context::Role::Assistant,
+                        text: "an answer".into(),
+                    },
+                ],
+                plan: Some("Seq Scan on orders  (cost=0.00..1.00 rows=1 width=4)".into()),
+                result: None,
+            },
+            "table public.orders(id bigint)\n",
+        )
+    }
+
+    #[test]
+    fn the_preview_is_what_anthropic_and_ollama_are_sent() {
+        let p = full_prompt();
+        let view = sent_view(Provider::Anthropic, &p);
+        let body = anthropic::request_body("claude-sonnet-5-5", &p);
+        assert_eq!(body["system"], view.system);
+        let sent: Vec<(String, String)> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["role"].as_str().unwrap().into(),
+                    m["content"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        let shown: Vec<(String, String)> = view
+            .messages
+            .iter()
+            .map(|m| (format!("{:?}", m.role).to_lowercase(), m.text.clone()))
+            .collect();
+        assert_eq!(sent, shown);
+        // The schema and the plan are in it, as sent.
+        let last = &view.messages.last().unwrap().text;
+        assert!(last.contains("<schema>\ntable public.orders(id bigint)"));
+        assert!(last.contains("<plan>\nSeq Scan on orders"));
+
+        let o = ollama::request_body("llama3.2", &p);
+        let o = o["messages"].as_array().unwrap();
+        assert_eq!(o[0]["role"], "system");
+        assert_eq!(o[0]["content"], view.system);
+        assert_eq!(o.len(), view.messages.len() + 1);
+        for (m, v) in o[1..].iter().zip(&view.messages) {
+            assert_eq!(m["content"], v.text);
+        }
+        assert_eq!(sent_view(Provider::Ollama, &p), view);
+    }
+
+    fn plan_request() -> AskInput {
+        serde_json::from_str(
+            r#"{"action":"explainPlan","sql":"select * from orders","plan":"Seq Scan on orders"}"#,
+        )
+        .unwrap()
+    }
+
+    fn result_request() -> AskInput {
+        serde_json::from_str(
+            r#"{"action":"askResult","sql":"select id from orders","result":{"columns":[{"name":"id","dbType":"int8"}],"rowCount":3}}"#,
+        )
+        .unwrap()
+    }
+
+    /// The digest as the cache would give it, details only when asked.
+    fn digest(_hint: &str, details: bool) -> String {
+        if details {
+            "table public.orders(id bigint)\n  primary key (id)\n".into()
+        } else {
+            "table public.orders(id bigint)\n".into()
+        }
+    }
+
+    #[test]
+    fn a_switched_off_action_is_refused_whatever_the_webview_sends() {
+        let mut c = config::AssistantConfig::default();
+        assert!(checked_prompt(&c, &plan_request(), digest).is_ok());
+        assert!(checked_prompt(&c, &result_request(), digest).is_ok());
+        c.allow_plans = false;
+        let err = checked_prompt(&c, &plan_request(), digest).unwrap_err();
+        assert!(err.contains("Query plans"), "{err}");
+        assert!(checked_prompt(&c, &result_request(), digest).is_ok());
+        c.allow_result_shape = false;
+        assert!(checked_prompt(&c, &result_request(), digest)
+            .unwrap_err()
+            .contains("Result shape"));
+        // The schema is not even read for a refused request.
+        let mut read = false;
+        let _ = checked_prompt(&c, &plan_request(), |_, _| {
+            read = true;
+            String::new()
+        });
+        assert!(!read);
+        // Everything else still goes.
+        let chat: AskInput = serde_json::from_str(r#"{"action":"chat","message":"hi"}"#).unwrap();
+        assert!(checked_prompt(&c, &chat, digest).is_ok());
+    }
+
+    #[test]
+    fn the_preview_follows_the_switches() {
+        let mut c = config::AssistantConfig::default();
+        let chat: AskInput =
+            serde_json::from_str(r#"{"action":"chat","message":"hi","sql":"select 1"}"#).unwrap();
+        let shown = |c: &config::AssistantConfig| {
+            checked_prompt(c, &chat, digest).map(|p| sent_view(Provider::Anthropic, &p))
+        };
+        assert!(!shown(&c).unwrap().messages[0].text.contains("primary key"));
+        c.schema_details = true;
+        assert!(shown(&c).unwrap().messages[0]
+            .text
+            .contains("  primary key (id)"));
+        // A switched-off action has no preview either: the same refusal.
+        c.allow_plans = false;
+        assert!(checked_prompt(&c, &plan_request(), digest).is_err());
+    }
+
+    #[test]
+    fn the_preview_is_what_claude_code_is_given() {
+        let p = full_prompt();
+        let view = sent_view(Provider::ClaudeCode, &p);
+        assert_eq!(view.system, p.system);
+        assert!(claude_code::constant_system(&view.system).is_some());
+        assert_eq!(view.messages.len(), 1);
+        assert_eq!(view.messages[0].text, claude_code::stdin_text(&p));
+        assert!(view.messages[0]
+            .text
+            .contains("<turn role=\"assistant\">\nan answer"));
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("\"role\":\"user\""), "{json}");
+    }
 
     #[test]
     fn ids_are_short_and_plain() {

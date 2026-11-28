@@ -48,6 +48,7 @@ import { useHealth } from "./hooks/useHealth";
 import { useConnectionForm, timeoutMs, parseSsh } from "./hooks/useConnectionForm";
 import { matchShortcut } from "./lib/shortcuts";
 import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPanel";
+import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
 import AssistantSettings from "./settings/AssistantSettings";
 import { isConnectionLost, useQuery } from "./hooks/useQuery";
 import { defaultSearchPath } from "./lib/nodes";
@@ -217,6 +218,23 @@ export default function App() {
   const [assistantReq, setAssistantReq] = useState<AssistantRequest | null>(null);
   const [assistantReload, setAssistantReload] = useState(0);
   const [settingsAssistant, setSettingsAssistant] = useState(false);
+  // What the assistant may receive, for hiding the buttons a switch turns
+  // off. The Rust side refuses those requests whatever this says; until it
+  // is read, the defaults (both on) apply.
+  const [assistantCfg, setAssistantCfg] = useState<AssistantCfg | null>(null);
+  useEffect(() => {
+    let live = true;
+    getAssistantSettings()
+      .then((v) => {
+        if (live) setAssistantCfg(v);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [assistantReload]);
+  const plansAllowed = assistantCfg?.allowPlans ?? true;
+  const resultShapeAllowed = assistantCfg?.allowResultShape ?? true;
   /** The statement a Fix was asked for, so applying it replaces just that. */
   const fixTarget = useRef("");
   /** Three palette commands share the SQL-intelligence modal; this is which of
@@ -936,6 +954,31 @@ export default function App() {
     setAssistantOpen(true);
     setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "fix", sql, error: lastError }));
   }, [ranSql, currentSql, lastError]);
+
+  /** Ask about this plan: the plan the user pressed the button on, and the
+   *  query it belongs to (null for a pasted plan). Sent only from that
+   *  press; the answer lands in the panel, so a plan window closes for it. */
+  const askAboutPlan = useCallback((plan: string, sql: string | null) => {
+    setOverlay(null);
+    setAssistantOpen(true);
+    setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "explainPlan", sql: sql ?? "", plan }));
+  }, []);
+
+  /** Ask about this result: the statement that ran, its error if it failed,
+   *  and the result's shape — never a value. Sent only from that press. */
+  const askAboutResult = useCallback(
+    (result: ResultShape) => {
+      setAssistantOpen(true);
+      setAssistantReq((r) => ({
+        n: (r?.n ?? 0) + 1,
+        action: "askResult",
+        sql: ranSql.trim() ? ranSql : currentSql,
+        error: lastError,
+        result,
+      }));
+    },
+    [ranSql, currentSql, lastError],
+  );
 
   /** The backend says the session is gone ("Connection lost: …"). Run was
    *  the only path that noticed; Begin, Commit, Apply and Import failures left
@@ -1911,6 +1954,9 @@ export default function App() {
               result={result}
               lastError={lastError}
               onFix={fixWithAssistant}
+              ranSql={ranSql}
+              onAskPlan={plansAllowed ? (plan) => askAboutPlan(plan, ranSql) : undefined}
+              onAskResult={resultShapeAllowed ? askAboutResult : undefined}
               queryEpoch={queryEpoch}
               resultTab={resultTab}
               onResultTab={pickResultTab}
@@ -2397,7 +2443,12 @@ export default function App() {
           onDismiss={() => setUpdateInfo(null)}
         />
       )}
-      {overlay === "pastePlan" && <PastePlanModal onClose={() => setOverlay(null)} />}
+      {overlay === "pastePlan" && (
+        <PastePlanModal
+          onClose={() => setOverlay(null)}
+          onAskAssistant={plansAllowed ? (plan) => askAboutPlan(plan, null) : undefined}
+        />
+      )}
 
       {overlay === "explain" && explain && (
         <ExplainModal
@@ -2419,6 +2470,7 @@ export default function App() {
           onRerun={() => runExplain(explainOpts)}
           onExport={exportPlan}
           onCopy={copyPlan}
+          onAskAssistant={plansAllowed ? () => askAboutPlan(explain.raw, explain.sql) : undefined}
           onClose={() => setOverlay(null)}
         />
       )}

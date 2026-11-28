@@ -73,7 +73,8 @@ getting in the way when you're working on dev.
 ### AI on your terms
 
 - **The assistant isn't sent result rows.** It gets the question, the SQL,
-  error text and schema names. It uses your own Anthropic key or a local
+  error text and schema names; a query plan, or a result's column names and
+  row count, only when you press the button that sends it. It uses your own Anthropic key or a local
   Ollama model.
 - **It never runs anything by itself.** Suggestions go into the editor, and
   you press Run.
@@ -201,7 +202,8 @@ request, or fixes a failed statement. It uses either your own Anthropic API
 key or an [Ollama](https://ollama.com) model.
 
 - It receives your message, the editor's SQL, error text, and schema names
-  and types. It is never sent result rows. Values you type into the SQL or the
+  and types, plus a query plan when you press *Ask the assistant about this
+  plan*. It is never sent result rows. Values you type into the SQL or the
   message, or that appear in an error's main line, do go with them.
 - It never runs anything. A suggestion reaches the editor only when you insert
   it, and runs only when you press Run, through the same checks as anything

@@ -275,3 +275,27 @@ describe("ExplainModal — export", () => {
     expect(onExport).not.toHaveBeenCalled();
   });
 });
+
+describe("ExplainModal — Ask the assistant about this plan", () => {
+  const ask = /Ask the assistant about this plan/;
+
+  it("offers it with its disclosure, and asks only when pressed", async () => {
+    const onAsk = vi.fn();
+    render(<ExplainModal {...base} raw='[{"Plan":{}}]' onAskAssistant={onAsk} />);
+    expect(screen.getByText(/Never result rows\./)).toBeInTheDocument();
+    expect(onAsk).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: ask }));
+    expect(onAsk).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not offered without a handler, while running, or after an error", () => {
+    const { rerender } = render(<ExplainModal {...base} raw="[]" />);
+    expect(screen.queryByRole("button", { name: ask })).not.toBeInTheDocument();
+    rerender(<ExplainModal {...base} raw="[]" busy onAskAssistant={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: ask })).not.toBeInTheDocument();
+    rerender(<ExplainModal {...base} raw="[]" error="boom" onAskAssistant={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: ask })).not.toBeInTheDocument();
+    rerender(<ExplainModal {...base} raw="" onAskAssistant={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: ask })).not.toBeInTheDocument();
+  });
+});

@@ -335,6 +335,8 @@ mod tests {
                 sql: Some("select 1".into()),
                 error: None,
                 turns: vec![],
+                plan: None,
+                result: None,
             },
             "table public.orders(id bigint)\n",
         )

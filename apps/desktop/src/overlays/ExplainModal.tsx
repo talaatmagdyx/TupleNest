@@ -12,6 +12,7 @@ import {
   type Insight,
 } from "../lib/explain";
 import type { IndexSuggestion } from "../lib/index-advisor";
+import PlanAsk from "../assistant/PlanAsk";
 
 /** Re-exported so callers keep importing the node shape from here. The drawing
  *  itself lives in PlanView, which the paste-a-plan window shares. */
@@ -43,6 +44,8 @@ type Props = {
   onExport: (kind: "json" | "txt" | "md") => void;
   onCopy: (kind: "json" | "txt" | "md") => void;
   onClose: () => void;
+  /** Ask the assistant about this plan. Absent, no button. */
+  onAskAssistant?: () => void;
 };
 
 export default function ExplainModal(p: Props) {
@@ -167,6 +170,12 @@ export default function ExplainModal(p: Props) {
         <div className="ex-stmt mono" title={p.statement}>
           {p.statement}
         </div>
+
+        {/* Only a finished plan, and only when pressed: never while it runs
+            or after it failed. */}
+        {p.onAskAssistant && !p.busy && !p.error && p.nodes && p.raw.trim() && (
+          <PlanAsk onAsk={p.onAskAssistant} />
+        )}
 
         <PlanView
           nodes={p.nodes}

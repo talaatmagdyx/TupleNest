@@ -8,7 +8,22 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** `claudecode`: the user's own installed and signed-in Claude Code CLI. */
 export type Provider = "anthropic" | "ollama" | "claudecode";
-export type Action = "chat" | "explain" | "fix" | "write";
+/** `explainPlan`: Ask about this plan, the only action that sends a plan.
+ *  `askResult`: Ask about this result, the only one that sends a result's shape. */
+export type Action = "chat" | "explain" | "fix" | "write" | "explainPlan" | "askResult";
+
+/** A result's shape for Ask about this result: names, types and counts,
+ *  never a value. The Rust side refuses any other field. */
+export type ResultShape = {
+  columns: { name: string; dbType: string }[];
+  rowCount: number;
+  /** Reading stopped at the app's row limit; the query returns more. */
+  stoppedAtLimit: boolean;
+  elapsedMs: number | null;
+  rowsAffected: number | null;
+  /** The statement failed; the error goes in `AskInput.error`. */
+  failed: boolean;
+};
 export type Role = "user" | "assistant";
 
 /** Event each piece of an answer arrives on (`CHUNK_EVENT` in Rust). */
@@ -17,6 +32,13 @@ export type ChunkPayload = { id: string; text: string };
 
 /** Shown in the panel footer. Says what the Rust side enforces. */
 export const PRIVACY_NOTE = "Sends the query and table names. Row data is never sent.";
+
+/** Shown next to every Ask about this plan button. */
+export const PLAN_NOTE =
+  "Sends the query plan: operations, costs, timings, row counts and any constants in its conditions. Never result rows.";
+
+/** Shown next to every Ask about this result button. */
+export const RESULT_NOTE = "Sends column names and types, the row count and timing. Never any values.";
 
 export type AssistantSettings = {
   anthropicConfigured: boolean;
@@ -31,6 +53,13 @@ export type AssistantSettings = {
   claudeCodePath: string | null;
   defaultProvider: Provider | null;
   defaultModel: string | null;
+  /** What the assistant may receive: keys, index definitions and table sizes
+   *  in the schema listing. Off by default; enforced in Rust. */
+  schemaDetails?: boolean;
+  /** Query plans, when you press Ask about this plan. On by default. */
+  allowPlans?: boolean;
+  /** A result's shape, when you press Ask about this result. On by default. */
+  allowResultShape?: boolean;
 };
 
 export type AssistantSettingsInput = Omit<AssistantSettings, "anthropicConfigured">;
@@ -73,6 +102,11 @@ export type AskInput = {
   sql?: string | null;
   error?: string | null;
   turns?: { role: Role; text: string }[];
+  /** The query plan, for `explainPlan` only; refused by the Rust side on any
+   *  other action. */
+  plan?: string | null;
+  /** The result's shape, for `askResult` only; refused on any other action. */
+  result?: ResultShape | null;
 };
 
 export const ANTHROPIC_MODELS: { model: string; label: string }[] = [
@@ -102,6 +136,11 @@ export const testClaudeCode = () => invoke<string>("assistant_claude_code_test")
 export const listModels = () => invoke<ModelsOut>("assistant_models");
 export const ask = (id: string, provider: Provider, model: string, input: AskInput) =>
   invoke<{ cancelled: boolean }>("assistant_ask", { id, provider, model, input });
+/** Exactly what `ask` would transmit for `input`, built by the same Rust code
+ *  (`build_prompt`). Local: nothing is sent and nothing runs. */
+export type PromptPreview = { system: string; messages: { role: Role; text: string }[] };
+export const preview = (provider: Provider, input: AskInput) =>
+  invoke<PromptPreview>("assistant_preview", { provider, input });
 export const cancel = (id: string) => invoke<boolean>("assistant_cancel", { id });
 
 /** Tauri rejects with the command's error string; anything else is stringified. */

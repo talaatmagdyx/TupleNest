@@ -32,7 +32,7 @@ Windows, `~/.local/share/app.tuplenest.desktop` on Linux.
 | What | Where | Notes |
 |---|---|---|
 | **Anthropic API key** (if you add one) | OS keychain | Stored the same way as database passwords: the value in the keychain, an opaque `tn-secret-*` reference in the SQLite settings. The window never receives the key or the reference back. Removing the provider in Settings › Assistant deletes the keychain entry. |
-| **Assistant settings** | `<data>` SQLite | Whether Ollama is on, its URL, whether a non-local Ollama is allowed, whether Ollama cloud models are allowed, whether Claude via your Claude Code is on and the path to `claude` if you set one, the default model. **Assistant conversations are not stored** — they live in the panel until you clear it or close the app. |
+| **Assistant settings** | `<data>` SQLite | Whether Ollama is on, its URL, whether a non-local Ollama is allowed, whether Ollama cloud models are allowed, whether Claude via your Claude Code is on and the path to `claude` if you set one, the default model, and the switches under What the assistant may receive. **Assistant conversations are not stored** — they live in the panel until you clear it or close the app. |
 | **Claude Code run folder** (only if you turn it on) | `<cache>/claude-code/` | A private (0700) folder holding an always-empty working directory and a one-line settings file that turns hooks off. No prompt, answer or credential is ever written there; TupleNest empties it before each run. `<cache>` is the OS cache directory for the app. |
 | **Passwords and SSH key passphrases** | OS keychain | Keychain / Credential Manager / Secret Service. Never in the files below — the SQLite table has no password or passphrase column, only opaque references. |
 | **Connection profiles** | `<data>` SQLite | Host, port, database, username, TLS mode, SSH settings (including the key file's path, not the key). Not the password or the key's passphrase. |
@@ -116,8 +116,26 @@ TupleNest makes exactly these connections:
 
 The assistant does nothing until you add a provider in Settings › Assistant,
 and sends nothing until you send a message, press Explain, press Fix with the
-assistant, or press Test. Every request is made by the app's Rust core; the
+assistant, press Ask the assistant about this plan or about this result, or
+press Test. Every request is made by the app's Rust core; the
 window never makes one itself and never holds your key.
+
+**You choose what it may receive.** Settings › Assistant › *What the
+assistant may receive* lists what every request can contain — your
+question, the SQL, error messages, and table and column names and types —
+and has a switch for each optional part:
+
+| Switch | Default |
+|---|---|
+| Keys, indexes and table sizes | Off |
+| Query plans (when you press Ask about this plan) | On |
+| Result shape: columns, row count, timing (when you press Ask about this result) | On |
+
+They are stored with the assistant settings and enforced by the Rust core,
+not just by hiding buttons: a plan or a result shape is refused while its
+switch is off, and the schema details are not added while theirs is off,
+whatever the window sends. Settings saved by an earlier version get these
+defaults.
 
 **What a request contains — and nothing else:**
 
@@ -132,20 +150,60 @@ window never makes one itself and never holds your key.
 - the names of the schemas, tables and views of the database you are
   connected to, with their column names and types, from the explorer's
   cache. Capped at 12,000 characters; tables your query names go first.
-  Comments, index definitions, sizes and row estimates are not included.
+  Comments, index definitions, sizes and row estimates are not included
+  unless you turn on the next item.
   On a SQLite session the digest also says it is SQLite. Nothing is sent
-  about a database you are not connected to.
+  about a database you are not connected to;
+- only with **Keys, indexes and table sizes** turned on (off by default, in
+  Settings › Assistant › What the assistant may receive), and only for the
+  tables the explorer has loaded: primary keys, foreign-key and unique
+  constraint definitions, `CREATE INDEX` definitions, the planner's row
+  estimate and the table's size. No row values — but **an index definition
+  can contain a constant**: a partial index's `WHERE status = 'vip'` is sent
+  as written. CHECK constraints and comments are never sent. These are cut
+  first when the listing is over its 12,000-character cap. On SQLite there
+  is no row estimate or size;
+- for **Ask the assistant about this plan** only, and only when you press
+  that button: the text of one query plan, capped at 32,000 characters. The
+  button is shown only where a plan is on screen — the Explain view, a plan
+  pasted into the analyser, or a result that is itself `EXPLAIN` output (one
+  column named `QUERY PLAN` from a statement that starts with `EXPLAIN`, or
+  SQLite's `EXPLAIN QUERY PLAN`). A plan holds node types, costs, timings,
+  row counts and buffer counts, and **any constants in its conditions**:
+  usually the ones in your SQL, but also constants from a view definition or
+  a row-level-security policy the query touches. It is never result rows; no
+  other action can carry a plan, and the Rust core refuses one that tries;
+- for **Ask the assistant about this result** only, and only when you press
+  that button on a finished run: the SQL, the result's column names and
+  types, its row count and whether reading stopped at the row limit, the
+  duration and rows affected — and for a failed statement, its error with
+  `DETAIL` and `CONTEXT` removed, as for Fix. **Never a single cell value.**
+  The shape travels as separate fields that the Rust core turns into text;
+  it refuses a shape with any other field in it, and refuses a shape on any
+  other action.
 
-**Never sent:** row data or any result cell, query history, the audit log,
+**See it before it goes.** *What will be sent*, under the panel's message
+box, shows the exact system text and messages your next Send would
+transmit, laid out as the chosen provider gets them. It is built by the
+same Rust code that builds the real request, so it cannot differ from it.
+Opening it sends nothing: it is computed on this computer, only while it is
+open.
+
+**Never sent:** row data or any result cell (other than a plan you press Ask
+the assistant about this plan on), query history, the audit log,
 the connection's host, port, user name or password, SSH settings, other
 connections' schemas, or anything from another tab.
 
 **"No rows" is not the same as "nothing sensitive".** Values can still reach
-the provider in three ways:
+the provider in five ways:
 
 - a value written into the SQL, such as a literal in `WHERE email = '…'`
 - a value you type into your message
 - a value quoted in an error's main message line, which is sent for Fix
+- a constant in a plan's conditions, which is sent for Ask the assistant
+  about this plan
+- a constant in a partial index's definition, sent only with Keys, indexes
+  and table sizes on
 
 Use a local model for work where that matters.
 
