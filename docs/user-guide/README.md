@@ -50,6 +50,31 @@ Screenshots are from the app, taken on the demo data described in
   review: the slowest node, wrong row estimates, buffers, missing indexes,
   what to change. The plan can include constants from its conditions. It is
   sent only when you press the button, and never result rows.
+- **Compare two plans:** *Compare with…* in the Explain view puts the plan on
+  screen next to another one, to see what an index or a rewrite changed. The
+  other side is one of the last 10 plans you ran or analysed this session, or
+  a plan you paste (text or JSON). The older plan is *before*; ⇄ swaps them.
+  - **Headline:** execution time, planning time, shared buffers hit and read,
+    and the top node's rows, each as a difference and a ratio ("3.4×
+    faster"). Only numbers both plans have are shown. If either plan ran
+    without ANALYZE, estimated cost and rows are compared instead, and
+    marked as estimates.
+  - **Side by side:** the two trees, one row per pair of nodes. Nodes are
+    paired by place in the tree and by node type plus relation or index. A
+    row is *replaced* when a different node does the step (a Seq Scan that
+    became an Index Scan), *moved* when the same node sits elsewhere (a
+    reordered join), or *only before* / *only after*. Where two siblings
+    look the same, the pairing is a guess and is marked *ambiguous*.
+  - **Per node:** each row's change button opens its actual time (inclusive,
+    per loop, as PostgreSQL reports it), self time (exclusive), rows, loops,
+    buffers and cost. The biggest improvement and the biggest regression, by
+    self time, are named at the top.
+  - Plans for different SQL are still compared (a rewrite is a fair
+    comparison), with a note saying so. A pasted plan has no SQL to check.
+  - The kept plans live in memory only and are gone when the app quits.
+    Comparing runs nothing and sends nothing. YAML and XML plans are not
+    kept, and SQLite's `EXPLAIN QUERY PLAN` is not compared: it has no
+    timings or costs, only a tree.
 
 ## Schema
 

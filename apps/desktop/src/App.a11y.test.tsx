@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
-import { CONNECTION, backend, type Backend } from "./test/backend";
+import { CONNECTION, PLAN_RESULT, backend, type Backend } from "./test/backend";
+import { clearPlanHistory } from "./lib/plan-history";
 
 /** What a screen reader hears from the main window: the query outcome region,
  *  and the editor tabs that own the query panel. */
@@ -85,5 +86,56 @@ describe("App — editor tabs own the query panel", () => {
     const panel = document.getElementById(tab.getAttribute("aria-controls")!)!;
     expect(panel).toHaveAttribute("role", "tabpanel");
     expect(panel).toHaveAttribute("aria-labelledby", tab.id);
+  });
+});
+
+describe("App — Compare with… from the keyboard", () => {
+  beforeEach(() => clearPlanHistory());
+
+  /** The same query after an index: the Seq Scan on pg_class is now an Index Scan. */
+  const indexed = [
+    {
+      Plan: {
+        "Node Type": "Index Scan",
+        "Relation Name": "pg_class",
+        "Index Name": "pg_class_oid_index",
+        "Actual Total Time": 2.0,
+        "Actual Rows": 21662,
+        Plans: [{ "Node Type": "Result", "Actual Total Time": 1.0 }],
+      },
+      "Planning Time": 0.07,
+      "Execution Time": 3.9,
+    },
+  ];
+
+  it("picks the earlier plan and reads out the change, with nothing new sent", async () => {
+    const user = await connected();
+    const ta = screen.getByRole("textbox", { name: /sql editor/i });
+    await user.click(ta);
+    await user.clear(ta);
+    await user.type(ta, "select * from pg_class");
+    await user.click(screen.getByRole("button", { name: "Plan" }));
+    await screen.findAllByText(/Seq Scan on pg_class/);
+
+    be.on("pg_query", () => ({ ...PLAN_RESULT, rows: [[JSON.stringify(indexed)]] }));
+    await user.click(screen.getByRole("button", { name: "Re-run" }));
+    await screen.findAllByText(/Index Scan on pg_class/);
+    const sent = be.calls().length;
+
+    const compare = screen.getByRole("button", { name: /compare with/i });
+    compare.focus();
+    await user.keyboard("{Enter}");
+    // The menu takes focus on its first item: the earlier plan.
+    const menu = await screen.findByRole("menu", { name: "Compare with" });
+    const first = within(menu).getAllByRole("menuitem")[0];
+    await waitFor(() => expect(first).toHaveFocus());
+    await user.keyboard("{Enter}");
+
+    const head = await screen.findByRole("list", { name: "Headline numbers" });
+    expect(within(head).getByText("Execution time").closest(".cmp-cell")).toHaveTextContent("3.4× faster");
+    const table = screen.getByRole("table", { name: "Plans side by side" });
+    expect(within(table).getAllByText("replaced").length).toBeGreaterThan(0);
+    // Comparing is arithmetic on plans already in memory: no command sent.
+    expect(be.calls()).toHaveLength(sent);
   });
 });

@@ -6,6 +6,18 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Compare two plans.** *Compare with…* in the Explain view sets the plan on
+  screen beside an earlier one (the last 10 plans run or analysed this
+  session, kept in memory only) or a pasted one, text or JSON. It shows
+  execution and planning time, shared buffers hit and read and the top
+  node's rows as a difference and a ratio ("3.4× faster"), or estimated cost
+  and rows, marked as estimates, when a plan has no ANALYZE. The two trees
+  sit side by side with matching nodes on the same row, paired by place and
+  by node type plus relation or index; nodes that were replaced, moved or
+  are on one side only are marked. Each pair opens its time (inclusive and
+  self), rows, loops and buffers, and the biggest improvement and regression
+  are named. Plans for different SQL are compared with a note. Nothing is
+  run or sent. SQLite's `EXPLAIN QUERY PLAN` is not compared.
 - **Ask the assistant about this plan.** A button in the Explain view, under
   a pasted plan, and above a result that is a typed `EXPLAIN` or SQLite
   `EXPLAIN QUERY PLAN`, sends that plan and the query for a review: the

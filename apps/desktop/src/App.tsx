@@ -2471,6 +2471,7 @@ export default function App() {
           onExport={exportPlan}
           onCopy={copyPlan}
           onAskAssistant={plansAllowed ? () => askAboutPlan(explain.raw, explain.sql) : undefined}
+          planId={explain.historyId}
           onClose={() => setOverlay(null)}
         />
       )}

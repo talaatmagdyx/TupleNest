@@ -6,6 +6,7 @@ import { kbd } from "../lib/platform";
 import { parsePlan, type ParsedPlan } from "../lib/explain";
 import { detectPlanFormat, parseTextPlan, planCaveats, type PlanCaveat } from "../lib/explain-text";
 import PlanAsk from "../assistant/PlanAsk";
+import { recordPlan } from "../lib/plan-history";
 
 /**
  * Analyse a plan someone pasted — from psql, a ticket, a colleague's message.
@@ -90,7 +91,12 @@ export default function PastePlanModal(p: Props) {
 
   const analyze = () => {
     setSubmitted(text);
-    if (analyzePasted(text).kind === "ok") setEditing(false);
+    const r = analyzePasted(text);
+    if (r.kind === "ok") {
+      setEditing(false);
+      // Kept, in memory, so the Explain view can compare against it.
+      recordPlan({ sql: null, title: "Pasted plan", source: "pasted", format: r.format, raw: text });
+    }
   };
   const reset = () => {
     setText("");
