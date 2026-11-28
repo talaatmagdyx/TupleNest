@@ -69,7 +69,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
       # `cargo test --workspace` includes credential-store's
-      # `live_os_keychain_contract`, which talks to the real OS keychain. On
+      # `live_os_keychain_contract`, which talks to the real OS keychain. It
+      # runs when `CI` is set (always, on Actions) or with
+      # TUPLENEST_TEST_KEYCHAIN=1, so a local run never touches it unasked. On
       # macOS and Windows the runner has one. On Linux the keychain *is* the
       # Secret Service, and a bare runner has no daemon owning
       # `org.freedesktop.secrets` — so the test panicked and this leg was red.

@@ -44,6 +44,13 @@ fn refs_serialize_but_secrets_do_not_leak_via_debug() {
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[test]
 fn live_os_keychain_contract() {
+    // It writes to the real OS keychain, which a developer's `cargo test
+    // --workspace` should not do unasked (on macOS it can also prompt). CI
+    // sets `CI` and so always runs it; locally, opt in.
+    if std::env::var_os("CI").is_none() && std::env::var_os("TUPLENEST_TEST_KEYCHAIN").is_none() {
+        eprintln!("skipped: set TUPLENEST_TEST_KEYCHAIN=1 to test against the OS keychain");
+        return;
+    }
     use tuplenest_credential_store::KeychainStore;
     // Separate service name so test entries never mix with real app secrets.
     let store = KeychainStore::with_service("app.tuplenest.desktop.test");
