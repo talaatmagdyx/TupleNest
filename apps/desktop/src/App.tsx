@@ -232,6 +232,12 @@ export default function App() {
   const [page, setPage] = useState<RailView | Page>("explorer");
   const [connMenu, setConnMenu] = useState(false);
   const [exportMenu, setExportMenu] = useState(false);
+  // A run that leaves nothing to export closes the menu, so it does not pop
+  // back open when the next result arrives.
+  const exportable = !!result && result.columns.length > 0;
+  useEffect(() => {
+    if (!exportable) setExportMenu(false);
+  }, [exportable]);
   // CSV export neutralizes spreadsheet formulas by default (security FILE-01).
   const [csvSafe, setCsvSafe] = useState(true);
   const [resultTab, setResultTab] = useState<ResultTab>("results");

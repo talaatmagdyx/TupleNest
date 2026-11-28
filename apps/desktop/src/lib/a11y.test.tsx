@@ -131,6 +131,24 @@ describe("Menu", () => {
     expect(screen.getByRole("menuitem", { name: "Three" })).toHaveFocus();
   });
 
+  it("closes on a press outside it, and a press on its trigger still only toggles it", async () => {
+    render(
+      <>
+        <div>
+          <MenuHost />
+        </div>
+        <button>Elsewhere</button>
+      </>
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("closes on Escape without letting it reach an enclosing handler, and refocuses the opener", async () => {
     const outer = vi.fn();
     render(

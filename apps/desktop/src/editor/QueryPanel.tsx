@@ -139,7 +139,9 @@ export default function QueryPanel(p: Props) {
             >
               Export <span aria-hidden>▾</span>
             </button>
-            {p.exportMenu && (
+            {/* Nothing to export (a failed or empty run) means no menu, even
+                if it was open when the result went away. */}
+            {p.exportMenu && r && r.columns.length > 0 && (
               <Menu className="drop-menu" label="Export result" onClose={p.onToggleExport}>
                 <MenuGroup id="export-save" label="Save result as">
                   <button role="menuitem" onClick={() => p.onExport("csv")}>
