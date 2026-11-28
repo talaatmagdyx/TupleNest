@@ -184,7 +184,7 @@ export function parseCsv(text: string, delimiter = ","): CsvTable {
   return { header, rows };
 }
 
-export type InferredType = "int8" | "numeric" | "boolean" | "timestamptz" | "date" | "text";
+export type InferredType = "int8" | "numeric" | "boolean" | "timestamptz" | "timestamp" | "date" | "text";
 
 // Each type takes only the text PostgreSQL gives back for it (its canonical
 // output form), so a value round-trips exactly. Anything else the server
@@ -197,6 +197,8 @@ export type InferredType = "int8" | "numeric" | "boolean" | "timestamptz" | "dat
 //    without one the session's zone is assumed. Fractions stop at 6 digits
 //    (microseconds) with no trailing zero, and `+05:00` is printed `+05`. It
 //    is then the same instant, but shown in the reading session's zone.
+//  - a timestamp with no offset is `timestamp` (without time zone), the same
+//    form minus the offset: stored as written, no zone assumed.
 //  - no surrounding whitespace: the parser keeps it, a text column keeps it,
 //    so a typed column refuses it rather than trimming it away.
 const INT_RE = /^(0|-?[1-9]\d{0,17})$/;
@@ -204,6 +206,7 @@ const NUM_RE = /^(?!-0(\.0+)?$)-?(0|[1-9]\d*)(\.\d+)?$/;
 const BOOL_RE = /^(true|false)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TS_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{0,5}[1-9])?[-+]\d{2}(:(?!00)\d{2})?$/;
+const TS_NAIVE_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{0,5}[1-9])?$/;
 
 /** An empty field: NULL in a typed column. A field of spaces is not empty. */
 const isBlank = (v: string) => v === QUOTED_EMPTY || v === "";
@@ -223,6 +226,7 @@ export function inferType(values: string[]): InferredType {
   if (all(NUM_RE)) return "numeric";
   if (all(DATE_RE)) return "date";
   if (all(TS_RE)) return "timestamptz";
+  if (all(TS_NAIVE_RE)) return "timestamp";
   return "text";
 }
 
@@ -242,6 +246,7 @@ const FITS: Record<Exclude<InferredType, "text">, RegExp> = {
   boolean: BOOL_RE,
   date: DATE_RE,
   timestamptz: TS_RE,
+  timestamp: TS_NAIVE_RE,
 };
 
 /** What a value in each type must look like, for the error. */
@@ -251,6 +256,7 @@ const FORM: Record<Exclude<InferredType, "text">, string> = {
   boolean: "true or false, in lower case",
   date: "YYYY-MM-DD",
   timestamptz: "YYYY-MM-DD HH:MM:SS with an offset such as +00",
+  timestamp: "YYYY-MM-DD HH:MM:SS, no offset",
 };
 
 /** Refuse a row the chosen types cannot store as written (TN-036).

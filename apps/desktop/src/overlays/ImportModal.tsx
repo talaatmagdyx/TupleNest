@@ -79,7 +79,7 @@ type Props = {
   onClose: () => void;
 };
 
-const TYPES: InferredType[] = ["int8", "numeric", "boolean", "timestamptz", "date", "text"];
+const TYPES: InferredType[] = ["int8", "numeric", "boolean", "timestamptz", "timestamp", "date", "text"];
 /** How the summary line names the separator. */
 const DELIMITERS: Record<string, string> = { ",": "comma", "\t": "tab", ";": "semicolon", "|": "pipe" };
 const BATCH = 500;
