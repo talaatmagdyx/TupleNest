@@ -445,11 +445,11 @@ impl PostgresSession {
      * `RESET ALL`, `set_config(…)`, or `BEGIN READ WRITE`. Recognising those
      * in the SQL text would be a filter, and filters get talked around.
      *
-     * So before every statement the server is asked, in one round trip, to
-     * restore the read-only default and to say whether the transaction this
-     * statement will run in is read-only. Outside a transaction that is always
-     * yes. Inside one opened `READ WRITE`, it is no, and the statement is
-     * refused — whatever it is. An ordinary statement cannot both flip the
+     * So before every statement the server is asked to restore the read-only
+     * default and to say whether the transaction this statement will run in
+     * is read-only (see `ensure_read_only`). Outside a transaction that is
+     * always yes. Inside one opened `READ WRITE`, it is no, and the statement
+     * is refused — whatever it is. An ordinary statement cannot both flip the
      * mode and write: PostgreSQL fixes a transaction's mode before its first
      * query. `DO` and `CALL` can, by committing partway through, so `execute`
      * refuses those on a read-only profile before this check ever runs.
@@ -547,23 +547,77 @@ impl PostgresSession {
         Ok(())
     }
 
+    /*
+     * The check itself (see the comment above `server_in_transaction`).
+     *
+     * One message, so one round trip: read the current transaction's mode,
+     * the default, and whether a transaction block is open, then restore the
+     * default. The reads come first, so they describe the state the user's
+     * statements left behind; the restore is what the check always did, at
+     * the same point before the statement.
+     *
+     * What the statement will run in, and so the answer:
+     *
+     * - The current transaction is read-only. Inside a block the statement
+     *   runs in it; outside one, in a new transaction under the default just
+     *   restored. Allowed.
+     * - It is read-write and the default was on. Outside a block the check's
+     *   own transaction would have taken that default, so a block is open,
+     *   and it is read-write. Refused.
+     * - Read-write, the default off, a block open. Refused.
+     * - Read-write, the default off, no block: right after a flip. The
+     *   check's own transaction began under the old default (the reads and
+     *   the restore share one implicit transaction), so its mode says nothing
+     *   about the next one. The server is asked again in a message of its
+     *   own, which runs under the restored default, and that answer decides.
+     *   This second question is also why the block test is never what lets a
+     *   write through: were it ever wrong, the server's answer would refuse.
+     *
+     * The block test is the one `server_in_transaction` uses: outside a block
+     * the transaction began with this message, so `now()` equals
+     * `statement_timestamp()`.
+     *
+     * Only queries are sent, nothing is executed for the statement, so
+     * `execute` pipelines its prepare behind this message; it must not send
+     * the statement itself until this has returned Ok. The second question
+     * is asked only outside a block, where a prepare that failed in between
+     * leaves nothing behind (inside one it would abort the transaction, and
+     * the question would fail instead of being answered).
+     */
     async fn ensure_read_only(&self) -> Result<(), Box<DriverError>> {
-        // Two round trips, not one: sent together they run in one implicit
-        // transaction, which began under the old default, so the statement
-        // right after a mode flip was refused even with no transaction open.
-        self.client
-            .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-            .await
-            .map_err(normalize_error)?;
+        let row = |msgs: &[tokio_postgres::SimpleQueryMessage]| -> [bool; 3] {
+            msgs.iter()
+                .find_map(|m| match m {
+                    tokio_postgres::SimpleQueryMessage::Row(r) => {
+                        let yes = |i: usize| matches!(r.try_get(i), Ok(Some("on" | "t")));
+                        Some([yes(0), yes(1), yes(2)])
+                    }
+                    _ => None,
+                })
+                .unwrap_or([false; 3])
+        };
         let msgs = self
             .client
-            .simple_query("SELECT current_setting('transaction_read_only')")
+            .simple_query(
+                "SELECT current_setting('transaction_read_only'), \
+                        current_setting('default_transaction_read_only'), \
+                        now() <> statement_timestamp(); \
+                 SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+            )
             .await
             .map_err(normalize_error)?;
-        let read_only = msgs.iter().any(|m| match m {
-            tokio_postgres::SimpleQueryMessage::Row(r) => r.get(0) == Some("on"),
-            _ => false,
-        });
+        let read_only = match row(&msgs) {
+            [true, _, _] => true,
+            [false, true, _] | [false, false, true] => false,
+            [false, false, false] => {
+                let msgs = self
+                    .client
+                    .simple_query("SELECT current_setting('transaction_read_only')")
+                    .await
+                    .map_err(normalize_error)?;
+                row(&msgs)[0]
+            }
+        };
         if read_only {
             return Ok(());
         }
@@ -1073,6 +1127,7 @@ impl DatabaseSession for PostgresSession {
             return Err(commit_rolled_back().into());
         }
 
+        let mut check_read_only = false;
         if self.read_only {
             let words = leading_words(&request.sql, 2);
             let first = words.first().map(String::as_str).unwrap_or("");
@@ -1104,9 +1159,7 @@ impl DatabaseSession for PostgresSession {
             // break it. Both are safe unchecked: the statement after is checked.
             let set_transaction =
                 first == "set" && words.get(1).is_some_and(|w| w == "transaction");
-            if !ends_transaction(&request.sql) && !set_transaction {
-                self.ensure_read_only().await?;
-            }
+            check_read_only = !ends_transaction(&request.sql) && !set_transaction;
         }
 
         // Bind typed parameters ($1..$n). Passed as owned boxed ToSql so the
@@ -1120,11 +1173,25 @@ impl DatabaseSession for PostgresSession {
         // result's column types are known before any row arrives: a result
         // with a `money` column needs the server's fractional digits, and
         // they cannot be asked for once the rows are streaming.
-        let statement = self
-            .client
-            .prepare(request.sql.as_str())
-            .await
-            .map_err(normalize_error)?;
+        //
+        // On a read-only profile the prepare goes out right behind the check,
+        // on the same connection, so the two cost one round trip. The server
+        // answers them in order. A prepare parses and describes the statement
+        // and runs none of it; the statement itself is only sent below, after
+        // the check has answered Ok. When the check refuses, its refusal is
+        // what is returned, whatever the prepare said, and the prepared
+        // statement is dropped (closed) unused.
+        let prepare = self.client.prepare(request.sql.as_str());
+        let statement = if check_read_only {
+            // `join` polls the check first, so its query is sent first.
+            let (checked, prepared) =
+                futures_util::future::join(self.ensure_read_only(), prepare).await;
+            checked?;
+            prepared
+        } else {
+            prepare.await
+        }
+        .map_err(normalize_error)?;
         let money = if statement
             .columns()
             .iter()

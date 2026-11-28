@@ -15,6 +15,8 @@ use async_trait::async_trait;
 use tuplenest_driver_api::*;
 use tuplenest_driver_postgres::PostgresDriver;
 
+mod support;
+
 fn test_config() -> ConnectionConfig {
     ConnectionConfig {
         driver_id: "postgres".into(),
@@ -3514,6 +3516,151 @@ async fn read_only_refuses_writes_hidden_in_comments_ctes_and_mode_changes() {
         ("1".into(), "1".into())
     );
     rw.execute(req("DROP TABLE tn_p2_ro_hidden"), &NullSink)
+        .await
+        .unwrap();
+}
+
+/// How many round trips one statement costs, counted through a proxy that
+/// adds `RTT` to each: the best of a few runs, divided by `RTT`. Local work
+/// is a millisecond or two, so the whole part of the quotient is the count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires live PostgreSQL"]
+async fn round_trips_per_statement_on_a_read_only_session() {
+    const RTT: Duration = Duration::from_millis(100);
+    // `before` runs first, unmeasured, on every attempt.
+    async fn trips(
+        s: &mut tuplenest_driver_postgres::PostgresSession,
+        before: Option<&str>,
+        sql: &str,
+    ) -> u32 {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            if let Some(b) = before {
+                let _ = s.execute(req(b), &NullSink).await;
+            }
+            let started = Instant::now();
+            s.execute(req(sql), &NullSink).await.unwrap();
+            best = best.min(started.elapsed());
+        }
+        (best.as_secs_f64() / RTT.as_secs_f64()) as u32
+    }
+
+    let base = test_config();
+    let port = support::latency_proxy(base.host.clone(), base.port, RTT).await;
+    let through_proxy = |read_only: bool| {
+        let mut c = base.clone();
+        c.host = "127.0.0.1".into();
+        c.port = port;
+        c.read_only = read_only;
+        c
+    };
+    let mut ro = PostgresDriver
+        .connect_concrete_with_password(through_proxy(true), None)
+        .await
+        .expect("connect");
+    let mut rw = PostgresDriver
+        .connect_concrete_with_password(through_proxy(false), None)
+        .await
+        .expect("connect");
+
+    // A read-write session: prepare, execute.
+    assert_eq!(trips(&mut rw, None, "SELECT 1").await, 2);
+    // A read-only session with its default in place: the check is answered
+    // in the same round trip as the prepare, so it costs nothing extra.
+    assert_eq!(trips(&mut ro, None, "SELECT 1").await, 2);
+    // Inside a transaction (read-only, as the default makes it): the same.
+    ro.execute(req("BEGIN"), &NullSink).await.unwrap();
+    assert_eq!(trips(&mut ro, None, "SELECT 1").await, 2);
+    ro.execute(req("ROLLBACK"), &NullSink).await.unwrap();
+    // Right after the default was flipped, outside a transaction: the server
+    // is asked a second time, one round trip more.
+    assert_eq!(
+        trips(
+            &mut ro,
+            Some("SET default_transaction_read_only = off"),
+            "SELECT 1"
+        )
+        .await,
+        3
+    );
+    // Transaction ends are not checked: prepare, execute.
+    assert_eq!(trips(&mut ro, Some("BEGIN"), "ROLLBACK").await, 2);
+}
+
+/// The one-round-trip check trusts a default that reads `on`. A transaction-
+/// local `on` over a session `off` must not outlive the transaction, and a
+/// read-write transaction must be refused with the check's own refusal before
+/// the statement runs, even though its prepare was already sent.
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn read_only_check_is_not_fooled_by_a_local_default() {
+    let mut rw = PostgresDriver
+        .connect_concrete_with_password(test_config(), None)
+        .await
+        .expect("connect");
+    for sql in [
+        "DROP TABLE IF EXISTS tn_ro_local",
+        "CREATE TABLE tn_ro_local (x int)",
+        "INSERT INTO tn_ro_local VALUES (1)",
+    ] {
+        rw.execute(req(sql), &NullSink).await.unwrap();
+    }
+    let mut cfg = test_config();
+    cfg.read_only = true;
+    let mut ro = PostgresDriver
+        .connect_concrete_with_password(cfg, None)
+        .await
+        .expect("connect");
+    let write = "WITH w AS (INSERT INTO tn_ro_local VALUES (2) RETURNING x) SELECT * FROM w";
+    let split = "SELECT set_config('default_transaction_read_only', 'off', false), \
+                        set_config('default_transaction_read_only', 'on', true)";
+
+    // Session default off, this transaction's default on: the check reads
+    // `on`, and the transaction is read-only anyway.
+    ro.execute(req("BEGIN"), &NullSink).await.unwrap();
+    ro.execute(req(split), &NullSink).await.unwrap();
+    assert!(ro.execute(req(write), &NullSink).await.is_err());
+    ro.execute(req("ROLLBACK"), &NullSink).await.unwrap();
+
+    // The same, committed: the session's `off` is what is left afterwards.
+    ro.execute(req("BEGIN"), &NullSink).await.unwrap();
+    ro.execute(req(split), &NullSink).await.unwrap();
+    ro.execute(req("COMMIT"), &NullSink).await.unwrap();
+    assert!(
+        ro.execute(req(write), &NullSink).await.is_err(),
+        "a write ran after a transaction-local default ended"
+    );
+    let shown = CollectSink::default();
+    ro.execute(req("SHOW default_transaction_read_only"), &shown)
+        .await
+        .unwrap();
+    assert_eq!(text_of(&shown.rows.lock().unwrap()[0][0]), "on");
+
+    // A read-write transaction: refused by the check, for a statement that
+    // prepares cleanly and for one that does not.
+    ro.execute(req("BEGIN READ WRITE"), &NullSink)
+        .await
+        .unwrap();
+    for sql in [write, "SELECT 1", "SELECT FROM no_such_table_tn_ro_local"] {
+        let err = ro
+            .execute(req(sql), &NullSink)
+            .await
+            .expect_err("refused in a read-write transaction");
+        assert_eq!(err.category, ErrorCategory::Authorization, "{sql}: {err:?}");
+        assert!(
+            err.title.contains("the open transaction is read-write"),
+            "{sql}: {err:?}"
+        );
+    }
+    ro.execute(req("ROLLBACK"), &NullSink).await.unwrap();
+    ro.execute(req("SELECT 1"), &NullSink).await.unwrap();
+
+    let left = CollectSink::default();
+    rw.execute(req("SELECT count(*)::text FROM tn_ro_local"), &left)
+        .await
+        .unwrap();
+    assert_eq!(text_of(&left.rows.lock().unwrap()[0][0]), "1");
+    rw.execute(req("DROP TABLE tn_ro_local"), &NullSink)
         .await
         .unwrap();
 }
