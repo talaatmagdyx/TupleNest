@@ -432,7 +432,7 @@ pub const SETTINGS_JSON: &str = r#"{"disableAllHooks":true}"#;
 fn constant_systems() -> &'static [String] {
     static SYSTEMS: OnceLock<Vec<String>> = OnceLock::new();
     SYSTEMS.get_or_init(|| {
-        [Action::Chat, Action::Explain, Action::Fix, Action::Write]
+        Action::ALL
             .into_iter()
             .map(|action| {
                 let input = AskInput {
@@ -441,6 +441,7 @@ fn constant_systems() -> &'static [String] {
                     sql: None,
                     error: None,
                     turns: vec![],
+                    plan: None,
                 };
                 context::build_prompt(&input, "").system
             })

@@ -5,14 +5,17 @@ import { isSqlBlock, splitAnswer } from "./answer";
 import CodeCard from "./CodeCard";
 import { useAssistant, type Message } from "./useAssistant";
 
-/** An action asked for from outside the panel: Fix from the error view, or a
- *  question typed into the command palette. */
+/** An action asked for from outside the panel: Fix from the error view, Ask
+ *  about this plan from a plan on screen, or a question typed into the
+ *  command palette. */
 export type AssistantRequest = {
   /** Bumped per request, so the same Fix twice is two requests. */
   n: number;
   action: Action;
   sql: string;
   error?: string | null;
+  /** For `explainPlan`: the plan the user pressed Ask about this plan on. */
+  plan?: string | null;
   /** Put this in the message box instead of sending anything: what was typed
    *  in the palette is a draft, and the person sends it when it reads right. */
   draft?: string;
@@ -47,6 +50,7 @@ const ACTION_WORDS: Record<Action, string> = {
   explain: "Explain this query: what it does and why it might be slow.",
   fix: "Fix this error.",
   write: "",
+  explainPlan: "Review this query plan.",
 };
 
 export default function AssistantPanel(p: Props) {
@@ -108,7 +112,13 @@ export default function AssistantPanel(p: Props) {
     const r = p.request;
     if (!r || r.draft !== undefined || handled.current === r.n || !chosen || busy) return;
     handled.current = r.n;
-    void send(chosen, { action: r.action, message: ACTION_WORDS[r.action], sql: r.sql, error: r.error });
+    void send(chosen, {
+      action: r.action,
+      message: ACTION_WORDS[r.action],
+      sql: r.sql,
+      error: r.error,
+      plan: r.action === "explainPlan" ? r.plan : undefined,
+    });
   }, [p.request, chosen, busy, send]);
 
   useEffect(() => {

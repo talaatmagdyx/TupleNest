@@ -116,7 +116,7 @@ TupleNest makes exactly these connections:
 
 The assistant does nothing until you add a provider in Settings › Assistant,
 and sends nothing until you send a message, press Explain, press Fix with the
-assistant, or press Test. Every request is made by the app's Rust core; the
+assistant, press Ask the assistant about this plan, or press Test. Every request is made by the app's Rust core; the
 window never makes one itself and never holds your key.
 
 **What a request contains — and nothing else:**
@@ -134,18 +134,31 @@ window never makes one itself and never holds your key.
   cache. Capped at 12,000 characters; tables your query names go first.
   Comments, index definitions, sizes and row estimates are not included.
   On a SQLite session the digest also says it is SQLite. Nothing is sent
-  about a database you are not connected to.
+  about a database you are not connected to;
+- for **Ask the assistant about this plan** only, and only when you press
+  that button: the text of one query plan, capped at 32,000 characters. The
+  button is shown only where a plan is on screen — the Explain view, a plan
+  pasted into the analyser, or a result that is itself `EXPLAIN` output (one
+  column named `QUERY PLAN` from a statement that starts with `EXPLAIN`, or
+  SQLite's `EXPLAIN QUERY PLAN`). A plan holds node types, costs, timings,
+  row counts and buffer counts, and **any constants in its conditions**:
+  usually the ones in your SQL, but also constants from a view definition or
+  a row-level-security policy the query touches. It is never result rows; no
+  other action can carry a plan, and the Rust core refuses one that tries.
 
-**Never sent:** row data or any result cell, query history, the audit log,
+**Never sent:** row data or any result cell (other than a plan you press Ask
+the assistant about this plan on), query history, the audit log,
 the connection's host, port, user name or password, SSH settings, other
 connections' schemas, or anything from another tab.
 
 **"No rows" is not the same as "nothing sensitive".** Values can still reach
-the provider in three ways:
+the provider in four ways:
 
 - a value written into the SQL, such as a literal in `WHERE email = '…'`
 - a value you type into your message
 - a value quoted in an error's main message line, which is sent for Fix
+- a constant in a plan's conditions, which is sent for Ask the assistant
+  about this plan
 
 Use a local model for work where that matters.
 

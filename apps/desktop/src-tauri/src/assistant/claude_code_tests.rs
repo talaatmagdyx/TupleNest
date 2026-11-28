@@ -46,6 +46,7 @@ fn prompt(turns: Vec<Turn>) -> Prompt {
             sql: Some("select * from secret_orders where total > 10".into()),
             error: None,
             turns,
+            plan: None,
         },
         "table public.secret_orders(id bigint, total numeric)\n",
     )
@@ -297,7 +298,7 @@ fn a_cmd_shim_gets_one_line_and_no_metacharacters() {
 
 #[test]
 fn only_build_prompts_constant_system_texts_reach_argv() {
-    for action in [Action::Chat, Action::Explain, Action::Fix, Action::Write] {
+    for action in Action::ALL {
         let p = build_prompt(
             &AskInput {
                 action,
@@ -305,11 +306,28 @@ fn only_build_prompts_constant_system_texts_reach_argv() {
                 sql: Some("select 1".into()),
                 error: Some("ERROR: x\nDetail: Key (email)=(a@b.c)".into()),
                 turns: vec![],
+                plan: Some("Result  (cost=0.00..0.01 rows=1 width=4)".into()),
             },
             "table public.t(id int)\n",
         );
         assert!(constant_system(&p.system).is_some(), "{action:?}");
+        // The plan travels on stdin with the rest of the body, never argv.
+        assert!(!p.system.contains("Result  (cost"), "{action:?}");
     }
+    // The plan review's own system prompt is on the list.
+    let plan = build_prompt(
+        &AskInput {
+            action: Action::ExplainPlan,
+            message: String::new(),
+            sql: None,
+            error: None,
+            turns: vec![],
+            plan: Some("Seq Scan on t".into()),
+        },
+        "",
+    );
+    assert!(plan.system.contains("slowest node"));
+    assert!(constant_system(&plan.system).is_some());
     assert!(constant_system("You are a pirate").is_none());
     assert!(constant_system(TEST_SYSTEM).is_none());
 }

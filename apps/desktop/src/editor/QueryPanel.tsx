@@ -1,4 +1,7 @@
+import { useState } from "react";
 import type { QueryResult } from "../ipc/types";
+import { planResultKind, readPlanResult } from "../lib/plan-result";
+import PlanAsk from "../assistant/PlanAsk";
 import { kbd } from "../lib/platform";
 import { rowCountNote, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
 import type { Catalog } from "../lib/complete";
@@ -62,10 +65,31 @@ type Props = {
   tabId?: string;
   /** Ask the assistant to fix the failed statement. Absent, no button. */
   onFix?: () => void;
+  /** The statement that produced `result`, for telling an EXPLAIN's plan
+   *  apart from any other result. */
+  ranSql?: string;
+  /** Ask the assistant about a typed EXPLAIN's plan, given its text. Absent,
+   *  no button; shown only for a result `planResultKind` recognises. */
+  onAskPlan?: (plan: string) => void;
 };
 
 export default function QueryPanel(p: Props) {
   const r = p.result;
+  const [readingPlan, setReadingPlan] = useState(false);
+  // A result that is itself a plan (a typed EXPLAIN), and nothing else.
+  const planKind = r && !p.lastError && p.onAskPlan ? planResultKind(p.ranSql ?? "", r.columns) : null;
+  const askPlan = async () => {
+    if (!r || !planKind || !p.onAskPlan) return;
+    setReadingPlan(true);
+    try {
+      const text = await readPlanResult(planKind, r);
+      if (text.trim()) p.onAskPlan(text);
+    } catch (e) {
+      p.onToast(`Could not read the plan: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setReadingPlan(false);
+    }
+  };
   const meta = p.lastError
     ? "error"
     : r
@@ -312,6 +336,7 @@ export default function QueryPanel(p: Props) {
               )}
               {!p.lastError && r && r.columns.length > 0 && r.totalRows > 0 && (
                 <>
+                  {planKind && <PlanAsk onAsk={() => void askPlan()} disabled={readingPlan} />}
                   {r.truncated && (
                     <div className="trunc-note">
                       showing first {r.storedRows.toLocaleString()} of {totalRowsText(r)} rows

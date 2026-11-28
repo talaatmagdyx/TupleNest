@@ -5,6 +5,7 @@ import { PastePlanRailIcon } from "../lib/icons";
 import { kbd } from "../lib/platform";
 import { parsePlan, type ParsedPlan } from "../lib/explain";
 import { detectPlanFormat, parseTextPlan, planCaveats, type PlanCaveat } from "../lib/explain-text";
+import PlanAsk from "../assistant/PlanAsk";
 
 /**
  * Analyse a plan someone pasted — from psql, a ticket, a colleague's message.
@@ -70,7 +71,11 @@ const EXAMPLE = [
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-type Props = { onClose: () => void };
+type Props = {
+  onClose: () => void;
+  /** Ask the assistant about the pasted plan. Absent, no button. */
+  onAskAssistant?: (plan: string) => void;
+};
 
 export default function PastePlanModal(p: Props) {
   const [text, setText] = useState("");
@@ -151,7 +156,7 @@ export default function PastePlanModal(p: Props) {
                   <span>
                     Output of <code className="mono">EXPLAIN (ANALYZE, BUFFERS)</code> — psql text or FORMAT JSON
                   </span>
-                  <span className="ph-priv">Read on this machine. Nothing is sent anywhere.</span>
+                  <span className="ph-priv">Read on this machine. Nothing is sent anywhere unless you ask the assistant about it.</span>
                 </div>
               )}
             </div>
@@ -190,6 +195,9 @@ export default function PastePlanModal(p: Props) {
             </div>
           )
         )}
+
+        {/* What was analysed, not what is being typed: the plan on screen. */}
+        {result.kind === "ok" && p.onAskAssistant && <PlanAsk onAsk={() => p.onAskAssistant!(submitted)} />}
 
         {result.kind === "ok" &&
           result.caveats.map((c) => (

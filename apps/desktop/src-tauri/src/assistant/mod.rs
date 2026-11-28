@@ -341,6 +341,7 @@ pub async fn assistant_ask(
     input: AskInput,
 ) -> Result<AskOutcome, String> {
     valid_id(&id)?;
+    context::validate(&input)?;
     let c = {
         let app_state = app.state::<crate::AppState>();
         config::load(&app_state.store)?

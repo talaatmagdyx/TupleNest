@@ -10,7 +10,16 @@
 //!   `Detail:` and `Context:` lines removed, because those carry row values
 //!   (`Key (email)=(alice@example.com) already exists`);
 //! - schema names: schema, table and column names and column types of the
-//!   connected database, read from the metadata cache and capped.
+//!   connected database, read from the metadata cache and capped;
+//! - for Ask about this plan (`explainPlan`) only, and only when the user
+//!   presses that button: the text of one query plan (`EXPLAIN` output, text
+//!   or JSON), capped. A plan holds node types, costs, timings, row counts and
+//!   buffers, and any constants in its conditions — which can include
+//!   constants from a view definition or a row-level-security policy the
+//!   query touches. It is never result rows: the WebView sends it only from
+//!   the Plan tab, the Explain view, or a result that is itself `EXPLAIN`
+//!   output. A `plan` on any other action is refused by [`validate`] and
+//!   ignored by [`build_prompt`].
 //!
 //! There is no parameter through which a result cell, a history entry, a
 //! connection's host, user or password, or another connection's schema could
@@ -29,6 +38,8 @@ pub const SQL_CAP: usize = 20_000;
 pub const ERROR_CAP: usize = 2_000;
 /// Most characters of the schema digest.
 pub const SCHEMA_CAP: usize = 12_000;
+/// Most characters of a query plan (Ask about this plan only).
+pub const PLAN_CAP: usize = 32_000;
 /// Earlier turns kept, and the most characters of each.
 pub const TURNS_KEPT: usize = 6;
 pub const TURN_CAP: usize = 4_000;
@@ -44,6 +55,22 @@ pub enum Action {
     Fix,
     /// SQL from a plain-English request.
     Write,
+    /// Review a query plan the user chose to send. The only action that
+    /// carries `plan`.
+    #[serde(rename = "explainPlan")]
+    ExplainPlan,
+}
+
+impl Action {
+    /// Every action, for anything that must cover them all (the Claude Code
+    /// provider's list of system prompts).
+    pub const ALL: [Action; 5] = [
+        Action::Chat,
+        Action::Explain,
+        Action::Fix,
+        Action::Write,
+        Action::ExplainPlan,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -60,7 +87,8 @@ pub struct Turn {
 }
 
 /// What the WebView asks for. Every field is text the user can see on screen
-/// in the panel or the editor; nothing here is read from a result.
+/// in the panel or the editor; nothing here is read from a result, except
+/// `plan`, which is a query plan the user explicitly chose to send.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AskInput {
@@ -73,6 +101,24 @@ pub struct AskInput {
     pub error: Option<String>,
     #[serde(default)]
     pub turns: Vec<Turn>,
+    /// The query plan, for [`Action::ExplainPlan`] only.
+    #[serde(default)]
+    pub plan: Option<String>,
+}
+
+/// Refuse an input whose fields do not belong to its action: a plan is
+/// accepted for Ask about this plan only, and that action needs one.
+pub fn validate(input: &AskInput) -> Result<(), String> {
+    match input.action {
+        Action::ExplainPlan if input.plan.as_deref().is_none_or(|p| p.trim().is_empty()) => {
+            Err("There is no query plan to send.".into())
+        }
+        Action::ExplainPlan => Ok(()),
+        _ if input.plan.is_some() => {
+            Err("A query plan is sent only with Ask about this plan.".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A provider-neutral prompt: a system text and alternating messages that
@@ -244,6 +290,16 @@ fn action_instructions(action: Action) -> &'static str {
              block, then one sentence on how it works. Prefer a read-only query unless the user \
              clearly asks to change data."
         }
+        Action::ExplainPlan => {
+            "The user chose to send the query plan of their query, between <plan> tags; it is \
+             the only output of a query you see, and it holds no result rows. Review the plan: \
+             name the slowest node (by actual time when the plan has timings, otherwise by \
+             cost), any node whose estimated rows are far from the actual rows and what that \
+             suggests (stale statistics, correlated columns), buffers and bloat signals (many \
+             shared reads, heap fetches, rows removed by filter, sorts or hashes spilling to \
+             disk), and missing indexes. Then say what to change, most useful first, with any \
+             index or rewrite in a ```sql block."
+        }
     }
 }
 
@@ -258,12 +314,24 @@ pub fn build_prompt(input: &AskInput, schema: &str) -> Prompt {
         body.push_str(schema.trim_end());
         body.push_str("\n</schema>\n\n");
     }
-    let uses_sql = matches!(input.action, Action::Chat | Action::Explain | Action::Fix);
+    let uses_sql = matches!(
+        input.action,
+        Action::Chat | Action::Explain | Action::Fix | Action::ExplainPlan
+    );
     if uses_sql {
         if let Some(sql) = input.sql.as_deref().filter(|s| !s.trim().is_empty()) {
             body.push_str("<query>\n");
             body.push_str(&cap_text(sql.trim(), SQL_CAP));
             body.push_str("\n</query>\n\n");
+        }
+    }
+    // The plan, for this one action only: any other action's `plan` is
+    // ignored here even if `validate` was skipped.
+    if input.action == Action::ExplainPlan {
+        if let Some(plan) = input.plan.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.push_str("<plan>\n");
+            body.push_str(&cap_text(plan.trim_end(), PLAN_CAP));
+            body.push_str("\n</plan>\n\n");
         }
     }
     if input.action == Action::Fix {
@@ -278,6 +346,7 @@ pub fn build_prompt(input: &AskInput, schema: &str) -> Prompt {
         match input.action {
             Action::Explain => "Explain this query.",
             Action::Fix => "Fix this error.",
+            Action::ExplainPlan => "Review this query plan.",
             _ => "",
         }
     } else {
@@ -325,7 +394,84 @@ mod tests {
             sql: Some("select * from orders where total > 10".into()),
             error: None,
             turns: vec![],
+            plan: None,
         }
+    }
+
+    const PLAN: &str = "Seq Scan on orders  (cost=0.00..1834.00 rows=33333 width=48) \
+                        (actual time=0.012..9.871 rows=31012 loops=1)\n  \
+                        Filter: (total > '10'::numeric)\n  Rows Removed by Filter: 68988";
+
+    fn plan_input(action: Action) -> AskInput {
+        AskInput {
+            plan: Some(PLAN.into()),
+            ..input(action)
+        }
+    }
+
+    #[test]
+    fn only_explain_plan_puts_the_plan_in_the_prompt() {
+        let p = build_prompt(&plan_input(Action::ExplainPlan), "");
+        let text = &p.messages[0].1;
+        assert!(text.contains("<plan>\nSeq Scan on orders"));
+        assert!(text.contains("Rows Removed by Filter: 68988\n</plan>"));
+        // The SQL comes first, then the plan, then the message.
+        let q = text.find("<query>").unwrap();
+        let pl = text.find("<plan>").unwrap();
+        let m = text.find("why is this slow?").unwrap();
+        assert!(q < pl && pl < m, "{text}");
+        assert!(p.system.contains("slowest node"));
+
+        for action in [Action::Chat, Action::Explain, Action::Fix, Action::Write] {
+            let p = build_prompt(&plan_input(action), "");
+            let all = format!("{}{:?}", p.system, p.messages);
+            assert!(!all.contains("Seq Scan"), "{action:?} sent the plan");
+            assert!(!all.contains("<plan>"), "{action:?} sent the plan");
+        }
+    }
+
+    #[test]
+    fn a_plan_is_accepted_for_explain_plan_only() {
+        assert!(validate(&plan_input(Action::ExplainPlan)).is_ok());
+        for action in [Action::Chat, Action::Explain, Action::Fix, Action::Write] {
+            assert!(validate(&plan_input(action)).is_err(), "{action:?}");
+            assert!(validate(&input(action)).is_ok(), "{action:?}");
+            let mut blank = input(action);
+            blank.plan = Some("  ".into());
+            assert!(validate(&blank).is_err(), "{action:?}");
+        }
+        assert!(validate(&input(Action::ExplainPlan)).is_err());
+        let mut blank = input(Action::ExplainPlan);
+        blank.plan = Some("\n".into());
+        assert!(validate(&blank).is_err());
+    }
+
+    #[test]
+    fn the_plan_is_capped() {
+        let mut big = input(Action::ExplainPlan);
+        big.plan = Some("p".repeat(PLAN_CAP * 3));
+        let text = &build_prompt(&big, "").messages[0].1;
+        assert!(text.contains(&format!("cut to {PLAN_CAP} characters")));
+        assert!(text.matches('p').count() <= PLAN_CAP + 10);
+        assert!(text.chars().count() < PLAN_CAP + SQL_CAP + 300);
+    }
+
+    #[test]
+    fn explain_plan_deserialises_from_the_webview_name() {
+        let v: AskInput = serde_json::from_str(
+            r#"{"action":"explainPlan","sql":"select 1","plan":"Result  (cost=0.00..0.01 rows=1 width=4)"}"#,
+        )
+        .unwrap();
+        assert_eq!(v.action, Action::ExplainPlan);
+        assert!(v.plan.unwrap().starts_with("Result"));
+        let v: AskInput = serde_json::from_str(r#"{"action":"chat"}"#).unwrap();
+        assert!(v.plan.is_none());
+        let mut e = input(Action::ExplainPlan);
+        e.message = String::new();
+        e.plan = Some(PLAN.into());
+        assert!(build_prompt(&e, "").messages[0]
+            .1
+            .ends_with("Review this query plan."));
     }
 
     fn cache_with_schema() -> MetadataCache {

@@ -28,6 +28,8 @@ export type SendInput = {
   message: string;
   sql?: string | null;
   error?: string | null;
+  /** The query plan, for `explainPlan` only. */
+  plan?: string | null;
 };
 
 let seq = 0;
@@ -79,6 +81,8 @@ export function useAssistant() {
         sql: input.sql ?? null,
         error: input.error ?? null,
         turns,
+        // Only ever with its own action: the Rust side refuses it on any other.
+        ...(input.action === "explainPlan" ? { plan: input.plan ?? null } : {}),
       });
       setMessages((ms) => ms.map((m) => (m.id === id ? { ...m, status: out.cancelled ? "cancelled" : "done" } : m)));
     } catch (e) {

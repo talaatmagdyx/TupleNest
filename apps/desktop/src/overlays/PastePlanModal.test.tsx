@@ -188,3 +188,30 @@ describe("PastePlanModal", () => {
     expect(screen.getByLabelText(/paste a query plan/i)).toBeInTheDocument();
   });
 });
+
+describe("PastePlanModal — Ask the assistant about this plan", () => {
+  const ask = /Ask the assistant about this plan/;
+
+  it("is offered once a plan is analysed, and sends that plan when pressed", async () => {
+    const onAsk = vi.fn();
+    const user = userEvent.setup();
+    render(<PastePlanModal onClose={vi.fn()} onAskAssistant={onAsk} />);
+    await user.click(screen.getByLabelText(/paste a query plan/i));
+    await user.paste(TEXT_PLAN);
+    // Pasted but not analysed: nothing offered, nothing sent.
+    expect(screen.queryByRole("button", { name: ask })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Analyze" }));
+    expect(onAsk).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: ask }));
+    expect(onAsk).toHaveBeenCalledWith(TEXT_PLAN);
+  });
+
+  it("is not offered for a paste it could not read", async () => {
+    const user = userEvent.setup();
+    render(<PastePlanModal onClose={vi.fn()} onAskAssistant={vi.fn()} />);
+    await user.click(screen.getByLabelText(/paste a query plan/i));
+    await user.paste("select 1");
+    await user.click(screen.getByRole("button", { name: "Analyze" }));
+    expect(screen.queryByRole("button", { name: ask })).not.toBeInTheDocument();
+  });
+});

@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Ask the assistant about this plan.** A button in the Explain view, under
+  a pasted plan, and above a result that is a typed `EXPLAIN` or SQLite
+  `EXPLAIN QUERY PLAN`, sends that plan and the query for a review: the
+  slowest node, row-estimate errors, buffers and bloat signals, missing
+  indexes, and what to change. The plan is sent only when you press it,
+  capped at 32,000 characters; it can contain constants from its conditions,
+  and the line beside the button says so. Result rows are still never sent,
+  and the Rust core refuses a plan on any other action.
+
 ## [0.2.0] — 2026-11-28
 
 The first stable release, and the first one the in-app updater will offer:

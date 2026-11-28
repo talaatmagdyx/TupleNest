@@ -8,7 +8,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** `claudecode`: the user's own installed and signed-in Claude Code CLI. */
 export type Provider = "anthropic" | "ollama" | "claudecode";
-export type Action = "chat" | "explain" | "fix" | "write";
+/** `explainPlan`: Ask about this plan, the only action that sends a plan. */
+export type Action = "chat" | "explain" | "fix" | "write" | "explainPlan";
 export type Role = "user" | "assistant";
 
 /** Event each piece of an answer arrives on (`CHUNK_EVENT` in Rust). */
@@ -17,6 +18,10 @@ export type ChunkPayload = { id: string; text: string };
 
 /** Shown in the panel footer. Says what the Rust side enforces. */
 export const PRIVACY_NOTE = "Sends the query and table names. Row data is never sent.";
+
+/** Shown next to every Ask about this plan button. */
+export const PLAN_NOTE =
+  "Sends the query plan: operations, costs, timings, row counts and any constants in its conditions. Never result rows.";
 
 export type AssistantSettings = {
   anthropicConfigured: boolean;
@@ -73,6 +78,9 @@ export type AskInput = {
   sql?: string | null;
   error?: string | null;
   turns?: { role: Role; text: string }[];
+  /** The query plan, for `explainPlan` only; refused by the Rust side on any
+   *  other action. */
+  plan?: string | null;
 };
 
 export const ANTHROPIC_MODELS: { model: string; label: string }[] = [

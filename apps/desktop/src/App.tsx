@@ -937,6 +937,15 @@ export default function App() {
     setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "fix", sql, error: lastError }));
   }, [ranSql, currentSql, lastError]);
 
+  /** Ask about this plan: the plan the user pressed the button on, and the
+   *  query it belongs to (null for a pasted plan). Sent only from that
+   *  press; the answer lands in the panel, so a plan window closes for it. */
+  const askAboutPlan = useCallback((plan: string, sql: string | null) => {
+    setOverlay(null);
+    setAssistantOpen(true);
+    setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "explainPlan", sql: sql ?? "", plan }));
+  }, []);
+
   /** The backend says the session is gone ("Connection lost: …"). Run was
    *  the only path that noticed; Begin, Commit, Apply and Import failures left
    *  the app showing a live session and an open transaction. */
@@ -1911,6 +1920,8 @@ export default function App() {
               result={result}
               lastError={lastError}
               onFix={fixWithAssistant}
+              ranSql={ranSql}
+              onAskPlan={(plan) => askAboutPlan(plan, ranSql)}
               queryEpoch={queryEpoch}
               resultTab={resultTab}
               onResultTab={pickResultTab}
@@ -2397,7 +2408,9 @@ export default function App() {
           onDismiss={() => setUpdateInfo(null)}
         />
       )}
-      {overlay === "pastePlan" && <PastePlanModal onClose={() => setOverlay(null)} />}
+      {overlay === "pastePlan" && (
+        <PastePlanModal onClose={() => setOverlay(null)} onAskAssistant={(plan) => askAboutPlan(plan, null)} />
+      )}
 
       {overlay === "explain" && explain && (
         <ExplainModal
@@ -2419,6 +2432,7 @@ export default function App() {
           onRerun={() => runExplain(explainOpts)}
           onExport={exportPlan}
           onCopy={copyPlan}
+          onAskAssistant={() => askAboutPlan(explain.raw, explain.sql)}
           onClose={() => setOverlay(null)}
         />
       )}
