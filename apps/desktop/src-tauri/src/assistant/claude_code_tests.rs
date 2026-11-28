@@ -47,6 +47,7 @@ fn prompt(turns: Vec<Turn>) -> Prompt {
             error: None,
             turns,
             plan: None,
+            result: None,
         },
         "table public.secret_orders(id bigint, total numeric)\n",
     )
@@ -307,6 +308,7 @@ fn only_build_prompts_constant_system_texts_reach_argv() {
                 error: Some("ERROR: x\nDetail: Key (email)=(a@b.c)".into()),
                 turns: vec![],
                 plan: Some("Result  (cost=0.00..0.01 rows=1 width=4)".into()),
+                result: None,
             },
             "table public.t(id int)\n",
         );
@@ -323,6 +325,7 @@ fn only_build_prompts_constant_system_texts_reach_argv() {
             error: None,
             turns: vec![],
             plan: Some("Seq Scan on t".into()),
+            result: None,
         },
         "",
     );

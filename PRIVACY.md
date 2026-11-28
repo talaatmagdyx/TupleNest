@@ -116,7 +116,8 @@ TupleNest makes exactly these connections:
 
 The assistant does nothing until you add a provider in Settings › Assistant,
 and sends nothing until you send a message, press Explain, press Fix with the
-assistant, press Ask the assistant about this plan, or press Test. Every request is made by the app's Rust core; the
+assistant, press Ask the assistant about this plan or about this result, or
+press Test. Every request is made by the app's Rust core; the
 window never makes one itself and never holds your key.
 
 **What a request contains — and nothing else:**
@@ -154,7 +155,15 @@ window never makes one itself and never holds your key.
   row counts and buffer counts, and **any constants in its conditions**:
   usually the ones in your SQL, but also constants from a view definition or
   a row-level-security policy the query touches. It is never result rows; no
-  other action can carry a plan, and the Rust core refuses one that tries.
+  other action can carry a plan, and the Rust core refuses one that tries;
+- for **Ask the assistant about this result** only, and only when you press
+  that button on a finished run: the SQL, the result's column names and
+  types, its row count and whether reading stopped at the row limit, the
+  duration and rows affected — and for a failed statement, its error with
+  `DETAIL` and `CONTEXT` removed, as for Fix. **Never a single cell value.**
+  The shape travels as separate fields that the Rust core turns into text;
+  it refuses a shape with any other field in it, and refuses a shape on any
+  other action.
 
 **See it before it goes.** *What will be sent*, under the panel's message
 box, shows the exact system text and messages your next Send would

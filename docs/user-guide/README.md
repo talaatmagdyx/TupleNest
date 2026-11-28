@@ -94,7 +94,11 @@ PostgreSQL.
 tables, have it **explain** a query, **write SQL** from a plain request, or
 **fix** a failed statement (shown as a diff). Wherever a plan is on screen,
 *Ask the assistant about this plan* sends that plan for a review
-([Explain](#explain)); nothing else the grid shows is ever sent. Open
+([Explain](#explain)). On any finished run — rows, no rows, a write or an
+error — *Ask the assistant about this result* sends the SQL and the
+result's shape: column names and types, the row count, whether it stopped
+at the row limit, the timing and rows affected. Never a value from the
+grid. Open
 *What will be sent* under the message box to read the exact request your
 next Send would make, as the chosen provider would get it. It is built on
 this computer and sends nothing. Set it up in

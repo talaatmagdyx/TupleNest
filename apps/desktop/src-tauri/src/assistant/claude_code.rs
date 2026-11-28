@@ -442,6 +442,7 @@ fn constant_systems() -> &'static [String] {
                     error: None,
                     turns: vec![],
                     plan: None,
+                    result: None,
                 };
                 context::build_prompt(&input, "").system
             })

@@ -336,6 +336,7 @@ mod tests {
                 error: None,
                 turns: vec![],
                 plan: None,
+                result: None,
             },
             "table public.orders(id bigint)\n",
         )

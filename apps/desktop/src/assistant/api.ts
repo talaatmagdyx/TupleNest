@@ -8,8 +8,22 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** `claudecode`: the user's own installed and signed-in Claude Code CLI. */
 export type Provider = "anthropic" | "ollama" | "claudecode";
-/** `explainPlan`: Ask about this plan, the only action that sends a plan. */
-export type Action = "chat" | "explain" | "fix" | "write" | "explainPlan";
+/** `explainPlan`: Ask about this plan, the only action that sends a plan.
+ *  `askResult`: Ask about this result, the only one that sends a result's shape. */
+export type Action = "chat" | "explain" | "fix" | "write" | "explainPlan" | "askResult";
+
+/** A result's shape for Ask about this result: names, types and counts,
+ *  never a value. The Rust side refuses any other field. */
+export type ResultShape = {
+  columns: { name: string; dbType: string }[];
+  rowCount: number;
+  /** Reading stopped at the app's row limit; the query returns more. */
+  stoppedAtLimit: boolean;
+  elapsedMs: number | null;
+  rowsAffected: number | null;
+  /** The statement failed; the error goes in `AskInput.error`. */
+  failed: boolean;
+};
 export type Role = "user" | "assistant";
 
 /** Event each piece of an answer arrives on (`CHUNK_EVENT` in Rust). */
@@ -22,6 +36,9 @@ export const PRIVACY_NOTE = "Sends the query and table names. Row data is never 
 /** Shown next to every Ask about this plan button. */
 export const PLAN_NOTE =
   "Sends the query plan: operations, costs, timings, row counts and any constants in its conditions. Never result rows.";
+
+/** Shown next to every Ask about this result button. */
+export const RESULT_NOTE = "Sends column names and types, the row count and timing. Never any values.";
 
 export type AssistantSettings = {
   anthropicConfigured: boolean;
@@ -84,6 +101,8 @@ export type AskInput = {
   /** The query plan, for `explainPlan` only; refused by the Rust side on any
    *  other action. */
   plan?: string | null;
+  /** The result's shape, for `askResult` only; refused on any other action. */
+  result?: ResultShape | null;
 };
 
 export const ANTHROPIC_MODELS: { model: string; label: string }[] = [

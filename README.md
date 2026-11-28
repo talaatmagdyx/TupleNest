@@ -73,8 +73,8 @@ getting in the way when you're working on dev.
 ### AI on your terms
 
 - **The assistant isn't sent result rows.** It gets the question, the SQL,
-  error text and schema names, and a query plan only when you press *Ask the
-  assistant about this plan*. It uses your own Anthropic key or a local
+  error text and schema names; a query plan, or a result's column names and
+  row count, only when you press the button that sends it. It uses your own Anthropic key or a local
   Ollama model.
 - **It never runs anything by itself.** Suggestions go into the editor, and
   you press Run.

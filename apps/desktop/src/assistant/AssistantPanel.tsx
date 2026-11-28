@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { errorText, listModels, PRIVACY_NOTE, type Action, type ModelOption } from "./api";
+import { errorText, listModels, PRIVACY_NOTE, type Action, type ModelOption, type ResultShape } from "./api";
 import { renderMarkdown } from "../lib/markdown";
 import { isSqlBlock, splitAnswer } from "./answer";
 import CodeCard from "./CodeCard";
@@ -17,6 +17,8 @@ export type AssistantRequest = {
   error?: string | null;
   /** For `explainPlan`: the plan the user pressed Ask about this plan on. */
   plan?: string | null;
+  /** For `askResult`: the shape of the result the button was pressed on. */
+  result?: ResultShape | null;
   /** Put this in the message box instead of sending anything: what was typed
    *  in the palette is a draft, and the person sends it when it reads right. */
   draft?: string;
@@ -52,6 +54,7 @@ const ACTION_WORDS: Record<Action, string> = {
   fix: "Fix this error.",
   write: "",
   explainPlan: "Review this query plan.",
+  askResult: "What does this result tell me?",
 };
 
 export default function AssistantPanel(p: Props) {
@@ -119,6 +122,7 @@ export default function AssistantPanel(p: Props) {
       sql: r.sql,
       error: r.error,
       plan: r.action === "explainPlan" ? r.plan : undefined,
+      result: r.action === "askResult" ? r.result : undefined,
     });
   }, [p.request, chosen, busy, send]);
 

@@ -6,7 +6,8 @@
 //! - the message the user typed, and earlier turns of the same panel
 //!   conversation;
 //! - the editor's SQL, for the actions that use it;
-//! - for Fix, the error's title, SQLSTATE and the server's message — with the
+//! - for Fix (and Ask about this result on a failed statement), the error's
+//!   title, SQLSTATE and the server's message — with the
 //!   `Detail:` and `Context:` lines removed, because those carry row values
 //!   (`Key (email)=(alice@example.com) already exists`);
 //! - schema names: schema, table and column names and column types of the
@@ -26,7 +27,15 @@
 //!   query touches. It is never result rows: the WebView sends it only from
 //!   the Plan tab, the Explain view, or a result that is itself `EXPLAIN`
 //!   output. A `plan` on any other action is refused by [`validate`] and
-//!   ignored by [`build_prompt`].
+//!   ignored by [`build_prompt`];
+//! - for Ask about this result (`askResult`) only, and only when the user
+//!   presses that button: the result's shape as structured fields
+//!   ([`ResultShape`]) — column names and types, the row count, whether
+//!   reading stopped at the row limit, the duration and rows affected — and,
+//!   for a failed statement, the error sanitized as for Fix. The text is
+//!   written here from those fields; the shape type refuses unknown fields,
+//!   so a cell value has no way in. Refused on any other action, and
+//!   ignored by [`build_prompt`] outside this one.
 //!
 //! There is no parameter through which a result cell, a history entry, a
 //! connection's host, user or password, or another connection's schema could
@@ -68,18 +77,108 @@ pub enum Action {
     /// carries `plan`.
     #[serde(rename = "explainPlan")]
     ExplainPlan,
+    /// Ask about a result from its shape alone. The only action that carries
+    /// `result`.
+    #[serde(rename = "askResult")]
+    AskResult,
 }
 
 impl Action {
     /// Every action, for anything that must cover them all (the Claude Code
     /// provider's list of system prompts).
-    pub const ALL: [Action; 5] = [
+    pub const ALL: [Action; 6] = [
         Action::Chat,
         Action::Explain,
         Action::Fix,
         Action::Write,
         Action::ExplainPlan,
+        Action::AskResult,
     ];
+}
+
+/// Most columns of a result shape listed, and the most characters of a
+/// column's name or type.
+pub const SHAPE_COLUMNS: usize = 200;
+pub const SHAPE_NAME_CAP: usize = 128;
+
+/// One column of a result: its name and type, never a value.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShapeColumn {
+    pub name: String,
+    #[serde(default)]
+    pub db_type: String,
+}
+
+/// The shape of a finished result, for Ask about this result. Structured,
+/// so the prompt text is written here and not by the WebView; unknown
+/// fields (a `rows` array, a sample) are refused when the request is read.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResultShape {
+    #[serde(default)]
+    pub columns: Vec<ShapeColumn>,
+    /// Rows the query returned (as far as they were read).
+    #[serde(default)]
+    pub row_count: u64,
+    /// True when reading stopped at the app's row limit and the server had
+    /// more.
+    #[serde(default)]
+    pub stopped_at_limit: bool,
+    #[serde(default)]
+    pub elapsed_ms: Option<u64>,
+    #[serde(default)]
+    pub rows_affected: Option<u64>,
+    /// The statement failed; its error is in `AskInput::error`.
+    #[serde(default)]
+    pub failed: bool,
+}
+
+impl ResultShape {
+    /// The `<result>` text, built here from the fields above only.
+    fn text(&self) -> String {
+        let mut out = String::new();
+        if self.failed {
+            out.push_str("the statement failed; there is no result\n");
+        } else if self.columns.is_empty() {
+            out.push_str("no columns (a statement that returns no rows)\n");
+        } else {
+            let cols = self
+                .columns
+                .iter()
+                .take(SHAPE_COLUMNS)
+                .map(|c| {
+                    let name = cap_text(c.name.trim(), SHAPE_NAME_CAP);
+                    let ty = cap_text(c.db_type.trim(), SHAPE_NAME_CAP);
+                    if ty.is_empty() {
+                        name
+                    } else {
+                        format!("{name} {ty}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = self.columns.len().saturating_sub(SHAPE_COLUMNS);
+            let more = if more > 0 {
+                format!(", …and {more} more")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("columns ({}): {cols}{more}\n", self.columns.len()));
+            out.push_str(&format!("rows: {}", self.row_count));
+            if self.stopped_at_limit {
+                out.push_str(", reading stopped at the app's row limit: the query returns more");
+            }
+            out.push('\n');
+        }
+        if let Some(n) = self.rows_affected {
+            out.push_str(&format!("rows affected: {n}\n"));
+        }
+        if let Some(ms) = self.elapsed_ms {
+            out.push_str(&format!("duration: {ms} ms\n"));
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -113,18 +212,27 @@ pub struct AskInput {
     /// The query plan, for [`Action::ExplainPlan`] only.
     #[serde(default)]
     pub plan: Option<String>,
+    /// A result's shape, for [`Action::AskResult`] only.
+    #[serde(default)]
+    pub result: Option<ResultShape>,
 }
 
 /// Refuse an input whose fields do not belong to its action: a plan is
-/// accepted for Ask about this plan only, and that action needs one.
+/// accepted for Ask about this plan only, a result shape for Ask about this
+/// result only, and each of those actions needs its own.
 pub fn validate(input: &AskInput) -> Result<(), String> {
+    if input.action != Action::ExplainPlan && input.plan.is_some() {
+        return Err("A query plan is sent only with Ask about this plan.".into());
+    }
+    if input.action != Action::AskResult && input.result.is_some() {
+        return Err("A result's shape is sent only with Ask about this result.".into());
+    }
     match input.action {
         Action::ExplainPlan if input.plan.as_deref().is_none_or(|p| p.trim().is_empty()) => {
             Err("There is no query plan to send.".into())
         }
-        Action::ExplainPlan => Ok(()),
-        _ if input.plan.is_some() => {
-            Err("A query plan is sent only with Ask about this plan.".into())
+        Action::AskResult if input.result.is_none() => {
+            Err("There is no result to ask about.".into())
         }
         _ => Ok(()),
     }
@@ -448,6 +556,15 @@ fn action_instructions(action: Action) -> &'static str {
              disk), and missing indexes. Then say what to change, most useful first, with any \
              index or rewrite in a ```sql block."
         }
+        Action::AskResult => {
+            "The user ran the query and sends the shape of its result, between <result> tags: \
+             the column names and types, the row count, whether reading stopped at the app's \
+             row limit, the duration and rows affected. You never see a value. Say whether \
+             the shape is what the query should produce, explain a surprising row count (no \
+             rows, far too many, a likely missing join condition or filter) or a slow \
+             duration, and what to check or change. If the statement failed, explain the \
+             error. Put any corrected or follow-up query in a ```sql block."
+        }
     }
 }
 
@@ -464,7 +581,7 @@ pub fn build_prompt(input: &AskInput, schema: &str) -> Prompt {
     }
     let uses_sql = matches!(
         input.action,
-        Action::Chat | Action::Explain | Action::Fix | Action::ExplainPlan
+        Action::Chat | Action::Explain | Action::Fix | Action::ExplainPlan | Action::AskResult
     );
     if uses_sql {
         if let Some(sql) = input.sql.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -482,7 +599,15 @@ pub fn build_prompt(input: &AskInput, schema: &str) -> Prompt {
             body.push_str("\n</plan>\n\n");
         }
     }
-    if input.action == Action::Fix {
+    // The result's shape, for this one action only, written from its fields.
+    if input.action == Action::AskResult {
+        if let Some(shape) = &input.result {
+            body.push_str("<result>\n");
+            body.push_str(&shape.text());
+            body.push_str("</result>\n\n");
+        }
+    }
+    if matches!(input.action, Action::Fix | Action::AskResult) {
         if let Some(err) = input.error.as_deref().filter(|s| !s.trim().is_empty()) {
             body.push_str("<error>\n");
             body.push_str(&sanitize_error(err));
@@ -495,6 +620,7 @@ pub fn build_prompt(input: &AskInput, schema: &str) -> Prompt {
             Action::Explain => "Explain this query.",
             Action::Fix => "Fix this error.",
             Action::ExplainPlan => "Review this query plan.",
+            Action::AskResult => "What does this result tell me?",
             _ => "",
         }
     } else {
@@ -543,7 +669,136 @@ mod tests {
             error: None,
             turns: vec![],
             plan: None,
+            result: None,
         }
+    }
+
+    fn shape() -> ResultShape {
+        ResultShape {
+            columns: vec![
+                ShapeColumn {
+                    name: "id".into(),
+                    db_type: "int8".into(),
+                },
+                ShapeColumn {
+                    name: "email".into(),
+                    db_type: "text".into(),
+                },
+            ],
+            row_count: 20_000,
+            stopped_at_limit: true,
+            elapsed_ms: Some(412),
+            rows_affected: None,
+            failed: false,
+        }
+    }
+
+    fn result_input(action: Action) -> AskInput {
+        AskInput {
+            result: Some(shape()),
+            ..input(action)
+        }
+    }
+
+    #[test]
+    fn only_ask_result_puts_the_shape_in_the_prompt() {
+        let p = build_prompt(&result_input(Action::AskResult), "");
+        let text = &p.messages[0].1;
+        assert!(text.contains(
+            "<result>\ncolumns (2): id int8, email text\nrows: 20000, reading stopped at the app's \
+             row limit: the query returns more\nduration: 412 ms\n</result>"
+        ));
+        assert!(text.contains("<query>\nselect * from orders"));
+        assert!(p.system.contains("You never see a value"));
+        for action in [
+            Action::Chat,
+            Action::Explain,
+            Action::Fix,
+            Action::Write,
+            Action::ExplainPlan,
+        ] {
+            let all = format!("{:?}", build_prompt(&result_input(action), "").messages);
+            assert!(!all.contains("<result>"), "{action:?} sent the shape");
+            assert!(!all.contains("email text"), "{action:?} sent the shape");
+        }
+    }
+
+    #[test]
+    fn a_shape_is_accepted_for_ask_result_only() {
+        assert!(validate(&result_input(Action::AskResult)).is_ok());
+        assert!(validate(&input(Action::AskResult)).is_err());
+        for action in [Action::Chat, Action::Explain, Action::Fix, Action::Write] {
+            assert!(validate(&result_input(action)).is_err(), "{action:?}");
+        }
+        let mut both = result_input(Action::ExplainPlan);
+        both.plan = Some(PLAN.into());
+        assert!(validate(&both).is_err());
+        let mut both = result_input(Action::AskResult);
+        both.plan = Some(PLAN.into());
+        assert!(validate(&both).is_err());
+    }
+
+    #[test]
+    fn no_cell_value_can_ride_in_with_the_shape() {
+        // Extra fields inside the shape are refused outright.
+        for extra in [
+            r#""rows":[["alice@example.com"]]"#,
+            r#""sample":"alice@example.com""#,
+            r#""values":["alice@example.com"]"#,
+        ] {
+            let json = format!(
+                r#"{{"action":"askResult","sql":"select 1","result":{{"columns":[],"rowCount":1,{extra}}}}}"#
+            );
+            assert!(serde_json::from_str::<AskInput>(&json).is_err(), "{extra}");
+        }
+        let col = r#"{"action":"askResult","result":{"columns":[{"name":"email","dbType":"text","value":"alice@example.com"}]}}"#;
+        assert!(serde_json::from_str::<AskInput>(col).is_err());
+        // Extra fields beside it are never read: nothing in the prompt.
+        let v: AskInput = serde_json::from_str(
+            r#"{"action":"askResult","sql":"select email from users","rows":[["alice@example.com"]],
+                "cells":"alice@example.com","result":{"columns":[{"name":"email","dbType":"text"}],"rowCount":1,"elapsedMs":3}}"#,
+        )
+        .unwrap();
+        assert!(validate(&v).is_ok());
+        let p = build_prompt(&v, "");
+        let all = format!("{}{:?}", p.system, p.messages);
+        assert!(!all.contains("alice@example.com"), "{all}");
+        assert!(all.contains("columns (1): email text\\nrows: 1\\nduration: 3 ms"));
+    }
+
+    #[test]
+    fn a_failed_statement_sends_its_sanitized_error_and_no_columns() {
+        let mut f = input(Action::AskResult);
+        f.result = Some(ResultShape {
+            columns: vec![],
+            row_count: 0,
+            stopped_at_limit: false,
+            elapsed_ms: None,
+            rows_affected: None,
+            failed: true,
+        });
+        f.error = Some(
+            "Unique constraint violated [SQLSTATE 23505]\nduplicate key\nDetail: Key (email)=(bob@corp.test) already exists."
+                .into(),
+        );
+        let text = build_prompt(&f, "").messages[0].1.clone();
+        assert!(text.contains("the statement failed; there is no result"));
+        assert!(text.contains("SQLSTATE 23505"));
+        assert!(!text.contains("bob@corp.test"));
+    }
+
+    #[test]
+    fn a_wide_shape_is_capped() {
+        let mut s = shape();
+        s.columns = (0..SHAPE_COLUMNS + 50)
+            .map(|i| ShapeColumn {
+                name: format!("c{i}_{}", "n".repeat(SHAPE_NAME_CAP * 2)),
+                db_type: "text".into(),
+            })
+            .collect();
+        let text = s.text();
+        assert!(text.contains("…and 50 more"));
+        assert!(text.chars().count() < (SHAPE_COLUMNS + 1) * (SHAPE_NAME_CAP + 60));
     }
 
     const PLAN: &str = "Seq Scan on orders  (cost=0.00..1834.00 rows=33333 width=48) \

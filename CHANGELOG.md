@@ -19,6 +19,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   as the chosen provider gets them. The Rust core builds it with the same
   code as the real request; it is computed locally, only while open, and
   sends nothing.
+- **Ask the assistant about this result.** On any finished run (rows, none,
+  a write, a failure, a result cut at the row limit) a button sends the SQL
+  and the result's shape: column names and types, the row count, whether
+  reading stopped at the limit, the duration and rows affected. Never a
+  cell value: the shape is sent as fields the Rust core words itself, and a
+  shape with any other field is refused.
 - **Keys, indexes and table sizes**, a setting under Settings › Assistant ›
   What the assistant may receive, off by default. When on, the table listing
   the assistant gets also has primary keys, foreign keys, unique

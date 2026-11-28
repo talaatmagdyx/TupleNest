@@ -9,6 +9,7 @@ import {
   type AskInput,
   type ChunkPayload,
   type ModelOption,
+  type ResultShape,
   type Role,
 } from "./api";
 
@@ -31,6 +32,8 @@ export type SendInput = {
   error?: string | null;
   /** The query plan, for `explainPlan` only. */
   plan?: string | null;
+  /** The result's shape, for `askResult` only. */
+  result?: ResultShape | null;
 };
 
 /** The request `send` makes for `input`, given the conversation so far. The
@@ -46,6 +49,7 @@ export function askInputFor(input: SendInput, messages: Message[]): AskInput {
     turns,
     // Only ever with its own action: the Rust side refuses it on any other.
     ...(input.action === "explainPlan" ? { plan: input.plan ?? null } : {}),
+    ...(input.action === "askResult" ? { result: input.result ?? null } : {}),
   };
 }
 

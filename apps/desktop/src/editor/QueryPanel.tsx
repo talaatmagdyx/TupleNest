@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { QueryResult } from "../ipc/types";
 import { planResultKind, readPlanResult } from "../lib/plan-result";
-import PlanAsk from "../assistant/PlanAsk";
+import PlanAsk, { ResultAsk } from "../assistant/PlanAsk";
+import { resultShape } from "../assistant/shape";
+import type { ResultShape } from "../assistant/api";
 import { kbd } from "../lib/platform";
 import { rowCountNote, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
 import type { Catalog } from "../lib/complete";
@@ -71,6 +73,9 @@ type Props = {
   /** Ask the assistant about a typed EXPLAIN's plan, given its text. Absent,
    *  no button; shown only for a result `planResultKind` recognises. */
   onAskPlan?: (plan: string) => void;
+  /** Ask the assistant about the finished result, from its shape alone.
+   *  Absent, no button. */
+  onAskResult?: (shape: ResultShape) => void;
 };
 
 export default function QueryPanel(p: Props) {
@@ -304,6 +309,15 @@ export default function QueryPanel(p: Props) {
         <div className="results-zone" {...tabPanelProps("results", p.resultTab)}>
           {p.resultTab === "results" && (
             <>
+              {/* Any finished run — rows, none, a write, a failure. */}
+              {p.onAskResult && !p.running && (r || p.lastError) && (
+                <ResultAsk
+                  onAsk={() => {
+                    const shape = resultShape(r, p.lastError);
+                    if (shape) p.onAskResult!(shape);
+                  }}
+                />
+              )}
               {p.lastError && <div className="error-box">{p.lastError}</div>}
               {p.lastError && p.onFix && isFixableError(p.lastError) && (
                 <div className="error-acts">

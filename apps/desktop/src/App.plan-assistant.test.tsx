@@ -156,7 +156,7 @@ describe("App — Ask the assistant about this plan", () => {
     expect(await screen.findByRole("complementary", { name: "Assistant" })).toBeInTheDocument();
   });
 
-  it("other actions never carry a plan", async () => {
+  it("other actions never carry a plan or a result shape", async () => {
     be.on("pg_query", (a) => (a.detached ? PLAN_RESULT : textPlan(LINES)));
     be.on("pg_rows", pageOf(LINES));
     const user = await connected();
@@ -168,5 +168,73 @@ describe("App — Ask the assistant about this plan", () => {
     const input = be.sent("assistant_ask")[0].input as Record<string, unknown>;
     expect(input.action).toBe("chat");
     expect("plan" in input).toBe(false);
+    expect("result" in input).toBe(false);
+  });
+});
+
+describe("App — Ask the assistant about this result", () => {
+  const RESULT_BUTTON = "Ask the assistant about this result";
+
+  it("sends the SQL and the shape only, never a cell, and only when pressed", async () => {
+    const user = await connected();
+    await run(user, "select kind, n from t");
+    expect(await screen.findByText("13109")).toBeInTheDocument();
+    expect(screen.getByText("Sends column names and types, the row count and timing. Never any values.")).toBeInTheDocument();
+    expect(be.sent("assistant_ask")).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: RESULT_BUTTON }));
+    await waitFor(() => expect(be.sent("assistant_ask")).toHaveLength(1));
+    const input = be.sent("assistant_ask")[0].input as Record<string, unknown>;
+    expect(input).toMatchObject({ action: "askResult", sql: "select kind, n from t", error: null });
+    expect(input.result).toEqual({
+      columns: [
+        { name: "kind", dbType: "text" },
+        { name: "n", dbType: "int4" },
+      ],
+      rowCount: 2,
+      stoppedAtLimit: false,
+      elapsedMs: null,
+      rowsAffected: null,
+      failed: false,
+    });
+    // The grid's values are nowhere in the request.
+    const json = JSON.stringify(input);
+    for (const cell of ["13109", "4132", '"r"', '"i"']) expect(json).not.toContain(cell);
+    expect(await screen.findByRole("complementary", { name: "Assistant" })).toBeInTheDocument();
+  });
+
+  it("says when reading stopped at the row limit", async () => {
+    be.on("pg_query", () => ({ ...textPlan(["x"]), columns: [{ name: "id", dbType: "int8" }], totalRows: 20_000, storedRows: 20_000, totalKnown: false }));
+    be.on("pg_rows", pageOf(["1"]));
+    const user = await connected();
+    await run(user, "select id from big");
+    await user.click(await screen.findByRole("button", { name: RESULT_BUTTON }));
+    await waitFor(() => expect(be.sent("assistant_ask")).toHaveLength(1));
+    expect((be.sent("assistant_ask")[0].input as { result: unknown }).result).toMatchObject({
+      rowCount: 20_000,
+      stoppedAtLimit: true,
+      elapsedMs: 3,
+    });
+  });
+
+  it("is offered for a failed statement, with its error and no columns", async () => {
+    be.on("pg_query", () => {
+      throw new Error("Undefined column [SQLSTATE 42703]\ncolumn \"totl\" does not exist");
+    });
+    const user = await connected();
+    await run(user, "select totl from orders");
+    await user.click(await screen.findByRole("button", { name: RESULT_BUTTON }));
+    await waitFor(() => expect(be.sent("assistant_ask")).toHaveLength(1));
+    const input = be.sent("assistant_ask")[0].input as Record<string, unknown>;
+    expect(input).toMatchObject({
+      action: "askResult",
+      error: expect.stringContaining("SQLSTATE 42703"),
+      result: { columns: [], failed: true },
+    });
+  });
+
+  it("is not offered before anything has run", async () => {
+    await connected();
+    expect(screen.queryByRole("button", { name: RESULT_BUTTON })).not.toBeInTheDocument();
   });
 });

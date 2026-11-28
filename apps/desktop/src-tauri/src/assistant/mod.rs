@@ -549,6 +549,7 @@ mod tests {
                     },
                 ],
                 plan: Some("Seq Scan on orders  (cost=0.00..1.00 rows=1 width=4)".into()),
+                result: None,
             },
             "table public.orders(id bigint)\n",
         )

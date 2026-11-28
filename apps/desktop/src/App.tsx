@@ -48,6 +48,7 @@ import { useHealth } from "./hooks/useHealth";
 import { useConnectionForm, timeoutMs, parseSsh } from "./hooks/useConnectionForm";
 import { matchShortcut } from "./lib/shortcuts";
 import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPanel";
+import type { ResultShape } from "./assistant/api";
 import AssistantSettings from "./settings/AssistantSettings";
 import { isConnectionLost, useQuery } from "./hooks/useQuery";
 import { defaultSearchPath } from "./lib/nodes";
@@ -945,6 +946,22 @@ export default function App() {
     setAssistantOpen(true);
     setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "explainPlan", sql: sql ?? "", plan }));
   }, []);
+
+  /** Ask about this result: the statement that ran, its error if it failed,
+   *  and the result's shape — never a value. Sent only from that press. */
+  const askAboutResult = useCallback(
+    (result: ResultShape) => {
+      setAssistantOpen(true);
+      setAssistantReq((r) => ({
+        n: (r?.n ?? 0) + 1,
+        action: "askResult",
+        sql: ranSql.trim() ? ranSql : currentSql,
+        error: lastError,
+        result,
+      }));
+    },
+    [ranSql, currentSql, lastError],
+  );
 
   /** The backend says the session is gone ("Connection lost: …"). Run was
    *  the only path that noticed; Begin, Commit, Apply and Import failures left
@@ -1922,6 +1939,7 @@ export default function App() {
               onFix={fixWithAssistant}
               ranSql={ranSql}
               onAskPlan={(plan) => askAboutPlan(plan, ranSql)}
+              onAskResult={askAboutResult}
               queryEpoch={queryEpoch}
               resultTab={resultTab}
               onResultTab={pickResultTab}
