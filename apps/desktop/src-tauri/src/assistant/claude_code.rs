@@ -174,6 +174,8 @@ pub fn candidates(
 /// What is wrong with a file or folder's owner and mode, if anything.
 /// Group- or world-writable, or owned by someone other than this user or
 /// root, means another account could swap in its own program.
+// Pure, so its tests run everywhere; only Unix discovery calls it.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn mode_owner_problem(mode: u32, uid: u32, me: u32) -> Option<&'static str> {
     if mode & 0o022 != 0 {
         Some("other users can change it (it is group- or world-writable; `chmod go-w` fixes that)")

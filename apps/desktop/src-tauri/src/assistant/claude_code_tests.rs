@@ -219,8 +219,8 @@ fn argv_is_constant_isolating_and_never_carries_the_prompt() {
     let sys = a.iter().position(|x| x == "--system-prompt").unwrap();
     assert_eq!(a[sys + 1], p.system);
     // Nothing the user typed or the schema: those go on stdin.
-    for secret in ["why is it slow", "secret_orders", "total > 10"] {
-        assert!(!joined.contains(secret), "{secret} in argv");
+    for typed in ["why is it slow", "secret_orders", "total > 10"] {
+        assert!(!joined.contains(typed), "{typed} in argv");
     }
     let stdin = stdin_text(&p);
     assert!(stdin.contains("secret_orders") && stdin.contains("why is it slow"));
