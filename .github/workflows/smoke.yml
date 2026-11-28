@@ -282,9 +282,9 @@ jobs:
             # the daemon owns the bus name but has no collection to store into.
             eval "$(echo -n smoke | gnome-keyring-daemon --unlock --daemonize --components=secrets)"
             # A laptop-sized screen. xvfb-run defaults to 640x480, smaller than
-            # the window the app asks for (1200x800, at least 800 wide), and
-            # at that size the titlebar drops the connection name: the specs
-            # would be testing the fake display rather than the app.
+            # the 1200x800 window the app asks for, so the window hung off the
+            # edge of the display. The layout specs should run on a screen a
+            # user could have.
             xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" npm test
           '
 

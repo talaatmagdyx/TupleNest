@@ -57,6 +57,30 @@ export async function appReady() {
   }
 }
 
+/**
+ * The text of an element that is laid out on screen, or "" if it is not.
+ *
+ * For the titlebar's ellipsis spans (`overflow: hidden; text-overflow:
+ * ellipsis`) WebKitWebDriver's getText returns "" even while the words are
+ * plainly on screen; the failure screenshots of the 0.2.0 run show "Not
+ * connected" and "smoke" drawn in full where getText read nothing. So this
+ * reads the text itself, and stands in for "visible" by requiring a real box
+ * inside the viewport, with the text not cut short by the ellipsis.
+ */
+export async function shownText(selector) {
+  return browser.execute((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return "";
+    const r = el.getBoundingClientRect();
+    const onScreen =
+      r.width > 0 && r.height > 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight;
+    const style = getComputedStyle(el);
+    const visible = style.visibility !== "hidden" && style.display !== "none";
+    const whole = el.scrollWidth <= el.clientWidth + 1;
+    return onScreen && visible && whole ? el.textContent : "";
+  }, selector);
+}
+
 /** The Welcome screen's heading; present only while Welcome holds the main area. */
 export const welcomeScreen = () => $("#welcome-title");
 

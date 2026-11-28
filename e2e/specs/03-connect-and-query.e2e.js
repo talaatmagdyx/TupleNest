@@ -11,7 +11,7 @@
  * particular host.
  */
 
-import { appReady } from "../support/app.js";
+import { appReady, shownText } from "../support/app.js";
 
 const PG = {
   host: process.env.PGHOST || "localhost",
@@ -90,8 +90,11 @@ describe("connecting to a real server", () => {
     // Connected state is what the titlebar and the ambient window frame both
     // key off; `.env-frame` only appears once a session is live.
     await expect($(".shell")).toHaveElementClass("env-frame", { timeout: 60000 });
-    // The switcher names the live connection.
-    await expect($(".titlebar .conn-switch .name")).toHaveText("smoke");
+    // The switcher names the live connection, in full. `shownText` explains
+    // why this is not getText.
+    await browser.waitUntil(async () => (await shownText(".titlebar .conn-switch .name")) === "smoke", {
+      timeoutMsg: 'expected the titlebar to show the connection name "smoke"',
+    });
   });
 
   it("names the server and the platform once a session is live", async () => {

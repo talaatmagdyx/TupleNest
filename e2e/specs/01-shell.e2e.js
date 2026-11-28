@@ -7,7 +7,7 @@
  * too, but this says why.
  */
 
-import { appReady, openEditor, welcomeScreen } from "../support/app.js";
+import { appReady, openEditor, shownText, welcomeScreen } from "../support/app.js";
 
 describe("the app comes up", () => {
   it("renders the shell rather than a blank window", async () => {
@@ -33,8 +33,10 @@ describe("the app comes up", () => {
   it("starts disconnected, and says so", async () => {
     // The connection switcher's own label rather than the whole titlebar. The
     // name is what gives way first in a narrow window, so this also fails if
-    // the window came up too small to show it.
-    await expect($(".titlebar .conn-switch .name")).toHaveText("Not connected");
+    // it is squeezed out or cut short. `shownText` explains why not getText.
+    await browser.waitUntil(async () => (await shownText(".titlebar .conn-switch .name")) === "Not connected", {
+      timeoutMsg: 'expected the titlebar to show "Not connected" in full',
+    });
   });
 });
 
