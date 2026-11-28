@@ -186,15 +186,27 @@ export function parseCsv(text: string, delimiter = ","): CsvTable {
 
 export type InferredType = "int8" | "numeric" | "boolean" | "timestamptz" | "date" | "text";
 
-// No leading zeros: `007` and `02134` are codes, not numbers, and a numeric
-// column would store 7 and 2134. A column holding one stays text.
-const INT_RE = /^-?(0|[1-9]\d{0,17})$/;
-const NUM_RE = /^-?((0|[1-9]\d*)(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
-const BOOL_RE = /^(true|false|t|f|yes|no|y|n|0|1)$/i;
+// Each type takes only the text PostgreSQL gives back for it (its canonical
+// output form), so a value round-trips exactly. Anything else the server
+// would accept is changed on the way in, and so is text or refused:
+//  - no leading zeros, `+`, `-0`, exponent or bare `.`: `007` is 7, `1e3` is
+//    1000, `.5` is 0.5. (`1.50` is fine: numeric keeps the scale.)
+//  - booleans are `true` / `false` only: `yes`, `Y`, `on`, `1`, `TRUE` all
+//    come back as `true`.
+//  - a timestamp is ISO output form with seconds and an explicit offset:
+//    without one the session's zone is assumed. Fractions stop at 6 digits
+//    (microseconds) with no trailing zero, and `+05:00` is printed `+05`. It
+//    is then the same instant, but shown in the reading session's zone.
+//  - no surrounding whitespace: the parser keeps it, a text column keeps it,
+//    so a typed column refuses it rather than trimming it away.
+const INT_RE = /^(0|-?[1-9]\d{0,17})$/;
+const NUM_RE = /^(?!-0(\.0+)?$)-?(0|[1-9]\d*)(\.\d+)?$/;
+const BOOL_RE = /^(true|false)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const TS_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[-+]\d{2}:?\d{2})?$/;
+const TS_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{0,5}[1-9])?[-+]\d{2}(:(?!00)\d{2})?$/;
 
-const isBlank = (v: string) => v === QUOTED_EMPTY || v.trim() === "";
+/** An empty field: NULL in a typed column. A field of spaces is not empty. */
+const isBlank = (v: string) => v === QUOTED_EMPTY || v === "";
 
 /** Best Postgres type for a column of raw CSV strings.
  *  Conservative: anything that doesn't fit cleanly becomes `text`, because a
@@ -203,11 +215,10 @@ export function inferType(values: string[]): InferredType {
   const vals = values.filter((v) => !isBlank(v));
   if (vals.length === 0) return "text";
 
-  const all = (re: RegExp) => vals.every((v) => re.test(v.trim()));
+  const all = (re: RegExp) => vals.every((v) => re.test(v));
 
-  // Bools before ints: a column of only 0/1 is ambiguous, and an integer
-  // reading is far more often what people mean.
-  if (all(BOOL_RE) && !all(INT_RE)) return "boolean";
+  // A 0/1 column is int8: only `true` / `false` read as boolean.
+  if (all(BOOL_RE)) return "boolean";
   if (all(INT_RE)) return "int8";
   if (all(NUM_RE)) return "numeric";
   if (all(DATE_RE)) return "date";
@@ -233,17 +244,28 @@ const FITS: Record<Exclude<InferredType, "text">, RegExp> = {
   timestamptz: TS_RE,
 };
 
+/** What a value in each type must look like, for the error. */
+const FORM: Record<Exclude<InferredType, "text">, string> = {
+  int8: "digits, no leading zeros, no + sign, no spaces",
+  numeric: "digits with an optional decimal part, no exponent, + sign or spaces",
+  boolean: "true or false, in lower case",
+  date: "YYYY-MM-DD",
+  timestamptz: "YYYY-MM-DD HH:MM:SS with an offset such as +00",
+};
+
 /** Refuse a row the chosen types cannot store as written (TN-036).
  *  Types are inferred from a sample, and the user can override them, so the
  *  rows the import streams past the sample are checked one by one against the
- *  same rules inference used. `rowNumber` counts data rows from 1. */
+ *  same rules inference used: the type's canonical text form, nothing that
+ *  PostgreSQL would accept and then store differently. `rowNumber` counts
+ *  data rows from 1. */
 export function checkRow(row: string[], columns: { name: string; type: InferredType }[], rowNumber: number): void {
   columns.forEach((c, ci) => {
     if (c.type === "text") return;
     const v = coerceCell(row[ci] ?? "", c.type);
     if (v === null || FITS[c.type].test(v)) return;
     throw new Error(
-      `Data row ${rowNumber} (not counting the header), column "${c.name}": ${JSON.stringify(v)} is not a plain ${c.type} value, and importing it as ${c.type} would store something different. Nothing was imported. Set that column to text, or fix the value, and try again.`,
+      `Data row ${rowNumber} (not counting the header), column "${c.name}": ${JSON.stringify(v)} is not a plain ${c.type} value (${FORM[c.type]}), and importing it as ${c.type} would store something different. Nothing was imported. Set that column to text, or fix the value, and try again.`,
     );
   });
 }
@@ -343,15 +365,12 @@ export function buildInsert(
  *
  *  As COPY … CSV reads it: an unquoted empty field is NULL, a quoted `""` is
  *  an empty string. Both used to become NULL, and so did a text cell of only
- *  spaces — data quietly replaced. Non-text columns still read blank as NULL,
- *  since `''` is not a number or a date. */
+ *  spaces — data quietly replaced. Non-text columns read either empty field
+ *  as NULL, since `''` is not a number or a date. Nothing is trimmed: spaces
+ *  are data, and `checkRow` refuses them in a typed column. */
 export function coerceCell(raw: string, type: InferredType): string | null {
   if (raw === QUOTED_EMPTY) return type === "text" ? "" : null;
-  if (type === "text") return raw === "" ? null : raw;
-  // Everything else is a literal Postgres parses, where surrounding
-  // whitespace is noise.
-  const v = raw.trim();
-  return v === "" ? null : v;
+  return raw === "" ? null : raw;
 }
 
 /** A cell as the preview shows it: the marker reads as the empty string it is. */
