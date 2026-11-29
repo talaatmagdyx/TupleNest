@@ -3197,9 +3197,45 @@ pub fn assistant_schema(state: &PgState, sql_hint: &str, cap: usize, details: bo
     digest
 }
 
+/// The live session's environment tag, for the assistant's rules by
+/// environment: `None` when no session is live, `Some(None)` for a live
+/// session with no tag. Read from `connected_env`, the value the audit uses,
+/// which `pg_connect` set from the saved profile (`with_profile_policy`); never
+/// from anything the WebView sends with a question. `connected_env` outlives
+/// a disconnect, so `live_key` decides whether there is a session at all.
+pub fn assistant_environment(state: &PgState) -> Option<Option<String>> {
+    state.live_key.lock().ok()?.as_ref()?;
+    Some(state.connected_env.lock().ok().and_then(|e| e.clone()))
+}
+
+impl PgState {
+    /// Tests elsewhere in the crate: a live session with this tag, without
+    /// connecting anything.
+    #[cfg(test)]
+    pub(crate) fn pretend_live(&self, key: Option<&str>, env: Option<&str>) {
+        *self.live_key.lock().unwrap() = key.map(String::from);
+        *self.connected_env.lock().unwrap() = env.map(String::from);
+    }
+}
+
 #[cfg(test)]
 mod assistant_schema_tests {
     use super::*;
+
+    #[test]
+    fn the_assistant_environment_is_the_live_sessions_own() {
+        let state =
+            PgState::new(tuplenest_metadata_cache::MetadataCache::open_in_memory().unwrap());
+        assert_eq!(assistant_environment(&state), None);
+        state.pretend_live(Some("k"), Some("prod"));
+        assert_eq!(assistant_environment(&state), Some(Some("prod".into())));
+        state.pretend_live(Some("k"), None);
+        assert_eq!(assistant_environment(&state), Some(None));
+        // After a disconnect the tag is still there, for the audit; the
+        // assistant is not connected to anything any more.
+        state.pretend_live(None, Some("prod"));
+        assert_eq!(assistant_environment(&state), None);
+    }
 
     #[test]
     fn nothing_is_read_without_a_live_session() {

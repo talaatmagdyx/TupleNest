@@ -18,6 +18,28 @@ versions follow [Semantic Versioning](https://semver.org/).
   self), rows, loops and buffers, and the biggest improvement and regression
   are named. Plans for different SQL are compared with a note. Nothing is
   run or sent. SQLite's `EXPLAIN QUERY PLAN` is not compared.
+- **Rules by environment for the assistant**, at the top of Settings ›
+  Assistant. For each of prod, staging, test, dev and untagged connections:
+  Any provider, Local models only (Ollama on this computer: no Ollama cloud
+  model, no Ollama on another computer, no Anthropic key, no Claude Code), or
+  Off. Every environment defaults to Any provider, so nothing changes until
+  you choose, and settings saved by 0.2.0 load unchanged. The Rust core
+  reads the environment of the live session itself (the value the audit log
+  uses, never one from the window) and refuses a request, or a *What will be
+  sent* preview, that the rule does not allow, naming the rule. The panel
+  says when the current environment is restricted, and the Model menu marks
+  the models it rules out as unavailable.
+- **Highest MCP access by environment**, in Settings › MCP server. prod and
+  staging stay at most Read only by default and can now be set to Off, so no
+  AI tool can see them; test and dev can be capped at Read only. A
+  connection capped at Off behaves exactly like one set to Off: not listed,
+  and indistinguishable from a name that does not exist. Enforced by the MCP
+  server where it resolves each connection's access; an unreadable setting
+  means the lowest ceiling, not the default.
+- **A note for very small models.** With an Ollama model under 3B parameters
+  selected (from the size Ollama lists, or a tag such as `:0.5b`), *Ask about
+  this plan* or a long *Explain* shows a one-line note that a larger model,
+  or Claude, reads plans much better. Advice only; nothing is blocked.
 - **Ask the assistant about this plan.** A button in the Explain view, under
   a pasted plan, and above a result that is a typed `EXPLAIN` or SQLite
   `EXPLAIN QUERY PLAN`, sends that plan and the query for a review: the

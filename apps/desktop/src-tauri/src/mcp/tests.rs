@@ -1,6 +1,7 @@
 //! The MCP server end to end, over in-memory pipes, against a fake database
 //! and an in-memory keychain. Nothing here touches the OS keychain.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
@@ -506,6 +507,143 @@ async fn a_prod_profile_is_read_only_at_most() {
     )
     .await;
     assert_eq!(f.log.lock().unwrap().opened_read_only, [true]);
+}
+
+fn set_caps(f: &Fixture, caps: super::env_caps::EnvCaps) {
+    super::env_caps::save(&f.store.lock().unwrap(), &caps).unwrap();
+}
+
+#[tokio::test]
+async fn an_environment_capped_at_off_is_exactly_like_an_off_connection() {
+    let f = Fixture::new();
+    f.profile("p", "prod", McpAccess::ReadOnly);
+    f.profile("s", "staging", McpAccess::ReadOnly);
+    f.profile("d", "dev", McpAccess::ReadOnly);
+    f.profile("hidden", "dev", McpAccess::Off);
+    let mut s = f.server();
+    // By default (today's rule) prod is there, read only.
+    let (_, err) = call(
+        &mut s,
+        "run_query",
+        json!({"connection": "p", "sql": "select 1"}),
+    )
+    .await;
+    assert!(!err);
+    set_caps(
+        &f,
+        super::env_caps::EnvCaps {
+            prod: McpAccess::Off,
+            ..Default::default()
+        },
+    );
+    let (list, _) = call(&mut s, "list_connections", json!({})).await;
+    let ids: Vec<&str> = list["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"p"));
+    assert!(ids.contains(&"s") && ids.contains(&"d"));
+    // Every way of naming it, on every tool, answers as a missing name does,
+    // and as a connection switched off does — the session already open
+    // included.
+    let mut answers: HashMap<&str, Vec<Value>> = HashMap::new();
+    for name in ["p", "p db", "never-saved", "hidden"] {
+        for (tool, args) in [
+            ("run_query", json!({"connection": name, "sql": "select 2"})),
+            ("explain", json!({"connection": name, "sql": "select 2"})),
+            ("list_schemas", json!({"connection": name})),
+            (
+                "list_tables",
+                json!({"connection": name, "schema": "public"}),
+            ),
+        ] {
+            let (out, err) = call(&mut s, tool, args).await;
+            assert!(err, "{tool} {name}");
+            answers.entry(tool).or_default().push(out);
+        }
+    }
+    for (tool, outs) in &answers {
+        assert!(outs.iter().all(|a| *a == outs[0]), "{tool}: {outs:?}");
+    }
+    assert_eq!(f.executed(), ["select 1"]);
+    // Back to the default: visible again, with nothing else changed.
+    set_caps(&f, super::env_caps::EnvCaps::default());
+    let (_, err) = call(
+        &mut s,
+        "run_query",
+        json!({"connection": "p", "sql": "select 3"}),
+    )
+    .await;
+    assert!(!err);
+}
+
+#[tokio::test]
+async fn test_and_dev_can_be_capped_at_read_only() {
+    let f = Fixture::new();
+    f.profile("d", "dev", McpAccess::ReadWrite);
+    f.profile("t", "test", McpAccess::ReadWrite);
+    let mut s = f.server();
+    call(
+        &mut s,
+        "run_query",
+        json!({"connection": "d", "sql": "select 1"}),
+    )
+    .await;
+    assert_eq!(f.log.lock().unwrap().opened_read_only, [false]);
+    set_caps(
+        &f,
+        super::env_caps::EnvCaps {
+            dev: McpAccess::ReadOnly,
+            test: McpAccess::ReadOnly,
+            ..Default::default()
+        },
+    );
+    let (list, _) = call(&mut s, "list_connections", json!({})).await;
+    for c in list["connections"].as_array().unwrap() {
+        assert_eq!(c["access"], "read_only", "{c}");
+    }
+    // The open read-write session is closed and opened again read only.
+    call(
+        &mut s,
+        "run_query",
+        json!({"connection": "d", "sql": "select 2"}),
+    )
+    .await;
+    call(
+        &mut s,
+        "run_query",
+        json!({"connection": "t", "sql": "select 3"}),
+    )
+    .await;
+    assert_eq!(f.log.lock().unwrap().opened_read_only, [false, true, true]);
+    // The settings rows say what the cap is, and keep the profile's own.
+    let rows = super::commands::access_rows(&f.store.lock().unwrap()).unwrap();
+    assert!(rows
+        .iter()
+        .all(|r| r.cap == McpAccess::ReadOnly && r.access == McpAccess::ReadWrite));
+}
+
+#[tokio::test]
+async fn an_unreadable_cap_row_hides_prod_rather_than_widening_anything() {
+    let f = Fixture::new();
+    f.profile("p", "prod", McpAccess::ReadOnly);
+    f.profile("d", "dev", McpAccess::ReadWrite);
+    f.store
+        .lock()
+        .unwrap()
+        .setting_set(
+            super::env_caps::SETTINGS_KEY,
+            &json!({"prod": "read_write"}),
+        )
+        .unwrap();
+    let mut s = f.server();
+    let (list, _) = call(&mut s, "list_connections", json!({})).await;
+    let conns = list["connections"].as_array().unwrap();
+    assert_eq!(conns.len(), 1);
+    assert_eq!(conns[0]["id"], "d");
+    assert_eq!(conns[0]["access"], "read_only");
 }
 
 #[tokio::test]

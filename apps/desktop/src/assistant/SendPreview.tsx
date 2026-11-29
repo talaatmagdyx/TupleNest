@@ -17,13 +17,14 @@ export default function SendPreview(p: { chosen: ModelOption | null; input: Send
   const [shown, setShown] = useState<PromptPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const provider = p.chosen?.provider ?? null;
+  const model = p.chosen?.model;
   const request = JSON.stringify(askInputFor(p.input, p.messages));
 
   useEffect(() => {
     if (!open || !provider) return;
     let live = true;
     const t = setTimeout(() => {
-      preview(provider, JSON.parse(request) as AskInput)
+      preview(provider, JSON.parse(request) as AskInput, model)
         .then((v) => {
           if (!live) return;
           setShown(v);
@@ -39,7 +40,7 @@ export default function SendPreview(p: { chosen: ModelOption | null; input: Send
       live = false;
       clearTimeout(t);
     };
-  }, [open, provider, request]);
+  }, [open, provider, model, request]);
 
   return (
     <details className="ap-preview" onToggle={(e) => setOpen(e.currentTarget.open)}>

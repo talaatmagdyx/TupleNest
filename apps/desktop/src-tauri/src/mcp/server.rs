@@ -435,13 +435,20 @@ impl McpServer {
     }
 
     /// Profiles an MCP client may see, with their access. `Off` ones are not
-    /// in this list at all.
+    /// in this list at all: switched off, or held to off by the cap for
+    /// their environment (Settings › MCP server › Highest MCP access by
+    /// environment), which is applied here, over the profile's own access.
     fn visible(&self) -> Result<Vec<(ConnectionRecord, McpAccess)>, String> {
-        Ok(self
-            .store()?
+        let store = self.store()?;
+        let caps = super::env_caps::load_or_strictest(&store);
+        Ok(store
             .mcp_access_list()
             .map_err(|e| e.to_string())?
             .into_iter()
+            .map(|(p, a)| {
+                let a = caps.apply(a, p.environment.as_deref());
+                (p, a)
+            })
             .filter(|(_, a)| *a != McpAccess::Off)
             .collect())
     }

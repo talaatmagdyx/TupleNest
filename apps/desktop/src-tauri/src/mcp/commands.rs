@@ -25,6 +25,9 @@ pub struct McpAccessRow {
     pub access: McpAccess,
     /// False for prod, staging and read-only profiles.
     pub read_write_allowed: bool,
+    /// The highest access the cap for this profile's environment allows
+    /// (`env_caps`). `access` is the profile's own; what applies is the lower.
+    pub cap: McpAccess,
 }
 
 pub fn info_for(command: &str) -> McpInfo {
@@ -38,12 +41,14 @@ pub fn info_for(command: &str) -> McpInfo {
 }
 
 pub fn access_rows(store: &Store) -> Result<Vec<McpAccessRow>, String> {
+    let caps = super::env_caps::load_or_strictest(store);
     Ok(store
         .mcp_access_list()
         .map_err(|e| e.to_string())?
         .into_iter()
         .map(|(p, access)| McpAccessRow {
             read_write_allowed: !McpAccess::read_write_refused(&p),
+            cap: caps.cap(p.environment.as_deref()),
             id: p.id,
             name: p.name,
             environment: p.environment,

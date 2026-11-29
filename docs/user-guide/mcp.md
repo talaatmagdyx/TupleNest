@@ -21,6 +21,31 @@ connection:
 | **Read only** | Queries in a server-enforced read-only session (SQLite's own read-only mode for a file), limited to statements that only read |
 | **Read and write** | Writes run, but anything the guard would ask about is **refused with the reason**, because no one is there to confirm. Not available on `prod`, `staging` or read-only connections: those are *Read only* at most |
 
+## Highest MCP access by environment
+
+Above the connections, **Highest MCP access by environment** sets a ceiling
+for every connection with that tag. What applies is the lower of the
+connection's own access and its environment's ceiling.
+
+| Environment | Ceiling (default first) |
+|---|---|
+| `prod` | **Read only**, or **Off** |
+| `staging` | **Read only**, or **Off** |
+| `test` | **Read and write**, or **Read only** |
+| `dev` | **Read and write**, or **Read only** |
+
+The defaults are the rule above, so nothing changes until you choose. At
+**Off**, an AI tool cannot see that environment at all: its connections are
+not listed, and naming one gets the same answer as a name that doesn't
+exist, exactly as for a connection set to Off. A connection held down by its
+ceiling says so in its row; its own setting is kept, and applies again if you
+raise the ceiling. Connections with no tag have no ceiling here.
+
+The server reads the ceiling on every call, so a change takes effect on the
+next one: a session already open is never used again under the old access
+(lowered to Read only, it is opened again read only). If the setting cannot be read, the server uses the lowest
+ceiling for every environment.
+
 ## Limits and records
 
 - **One statement per call.**

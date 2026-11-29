@@ -3,6 +3,7 @@ import { errorText, listModels, PRIVACY_NOTE, type Action, type ModelOption, typ
 import { renderMarkdown } from "../lib/markdown";
 import { isSqlBlock, splitAnswer } from "./answer";
 import CodeCard from "./CodeCard";
+import { isSmallModel, SMALL_MODEL_NOTE, wantsLargeModel } from "./modelSize";
 import SendPreview from "./SendPreview";
 import { useAssistant, type Message } from "./useAssistant";
 
@@ -62,6 +63,9 @@ export default function AssistantPanel(p: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [ollamaError, setOllamaError] = useState<string | null>(null);
   const [claudeCodeError, setClaudeCodeError] = useState<string | null>(null);
+  const [envNotice, setEnvNotice] = useState<string | null>(null);
+  /** The last action asked for, for the small-model note. */
+  const [lastAsk, setLastAsk] = useState<{ action: Action; sql: string | null } | null>(null);
   const [pick, setPick] = useState<string>("");
   const [mode, setMode] = useState<"chat" | "write">("chat");
   const [draft, setDraft] = useState("");
@@ -77,9 +81,11 @@ export default function AssistantPanel(p: Props) {
         setOptions(m.options);
         setOllamaError(m.ollamaError);
         setClaudeCodeError(m.claudeCodeError ?? null);
+        setEnvNotice(m.envNotice ?? null);
         setLoadError(null);
-        // A cloud model is never picked for the user: only by hand.
-        const local = m.options.filter((o) => !o.cloud);
+        // A cloud model is never picked for the user: only by hand. Nor is
+        // one the rule for the connected environment does not allow.
+        const local = m.options.filter((o) => !o.cloud && o.available !== false);
         const preferred = local.find((o) => o.provider === m.defaultProvider && o.model === m.defaultModel);
         const first = preferred ?? local.find((o) => o.provider === m.defaultProvider) ?? local[0];
         const usable = (cur: string) => m.options.some((o) => keyOf(o) === cur && o.available !== false);
@@ -93,7 +99,9 @@ export default function AssistantPanel(p: Props) {
     return () => {
       live = false;
     };
-  }, [p.reloadKey]);
+    // Re-read on connecting elsewhere: the rule by environment, which the
+    // Rust side works out from the live session, may differ there.
+  }, [p.reloadKey, p.env]);
 
   const chosen = options?.find((o) => keyOf(o) === pick && o.available !== false) ?? null;
 
@@ -108,14 +116,20 @@ export default function AssistantPanel(p: Props) {
 
   const run = (action: Action, message: string, sql: string | null, error?: string | null) => {
     if (!chosen || busy) return;
+    setLastAsk({ action, sql });
     void send(chosen, { action, message: message || ACTION_WORDS[action], sql, error });
   };
+
+  // Advice only: a very small model asked to read a plan or a long query.
+  const smallNote =
+    chosen !== null && isSmallModel(chosen) && lastAsk !== null && wantsLargeModel(lastAsk.action, lastAsk.sql);
 
   // A Fix asked for from the error view, once the model list is in.
   useEffect(() => {
     const r = p.request;
     if (!r || r.draft !== undefined || handled.current === r.n || !chosen || busy) return;
     handled.current = r.n;
+    setLastAsk({ action: r.action, sql: r.sql });
     void send(chosen, {
       action: r.action,
       message: ACTION_WORDS[r.action],
@@ -164,7 +178,9 @@ export default function AssistantPanel(p: Props) {
                   <optgroup key={g.label} label={g.label}>
                     {group.map((o) => (
                       <option key={keyOf(o)} value={keyOf(o)} disabled={o.available === false}>
-                        {o.available === false ? `${o.label} (allow cloud models in Settings)` : o.label}
+                        {o.available === false
+                          ? `${o.label} (${o.unavailableReason ?? "allow cloud models in Settings"})`
+                          : o.label}
                       </option>
                     ))}
                   </optgroup>
@@ -202,6 +218,16 @@ export default function AssistantPanel(p: Props) {
         )}
         {!empty && options !== null && ollamaError && <div className="ap-warn">{ollamaError}</div>}
         {!empty && options !== null && claudeCodeError && <div className="ap-warn">{claudeCodeError}</div>}
+        {!empty && options !== null && envNotice && (
+          <div className="ap-warn" role="note" aria-label="Rule for this environment">
+            {envNotice}
+          </div>
+        )}
+        {smallNote && (
+          <div className="ap-muted" role="note" aria-label="Small model">
+            {SMALL_MODEL_NOTE}
+          </div>
+        )}
         {chosen?.cloud && (
           <div className="ap-warn" role="note">
             {chosen.model} runs on ollama.com, not this computer: your question, the query and table names are sent

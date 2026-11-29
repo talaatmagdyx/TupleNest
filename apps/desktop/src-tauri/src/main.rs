@@ -61,6 +61,7 @@ fn reserved_setting(key: &str) -> Result<(), String> {
         || key == backup::TOOLS_SETTING
         || key == share::folder::SETTING
         || key == share::folder::MANIFEST_SETTING
+        || key == mcp::env_caps::SETTINGS_KEY
     {
         return Err(format!(
             "the `{key}` setting is managed by its own commands"
@@ -735,6 +736,8 @@ fn main() {
             mcp::commands::mcp_info,
             mcp::commands::mcp_access_list,
             mcp::commands::mcp_access_set,
+            mcp::env_caps::mcp_env_caps_get,
+            mcp::env_caps::mcp_env_caps_set,
             connections::connection_save,
             connections::connection_list,
             connections::connection_delete,
@@ -841,6 +844,9 @@ mod reserved_setting_tests {
         // The workspace folder is a path the app writes into.
         assert!(super::reserved_setting(crate::share::folder::SETTING).is_err());
         assert!(super::reserved_setting(crate::share::folder::MANIFEST_SETTING).is_err());
+        // The MCP caps by environment: only `mcp_env_caps_set`, which checks
+        // them, writes the row.
+        assert!(super::reserved_setting(crate::mcp::env_caps::SETTINGS_KEY).is_err());
         assert!(super::reserved_setting("theme").is_ok());
     }
 }
