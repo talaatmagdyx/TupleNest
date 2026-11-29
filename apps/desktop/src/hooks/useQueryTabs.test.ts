@@ -167,3 +167,74 @@ describe("useQueryTabs — selection is always valid", () => {
     expect(result.current.activeTab).toBe(0);
   });
 });
+
+describe("useQueryTabs — files", () => {
+  const file = { handle: "h1", name: "report.sql", text: "select 42" };
+
+  it("opens a file into a new, clean, linked tab and focuses it", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    let already = true;
+    act(() => {
+      already = result.current.openFile(file);
+    });
+    expect(already).toBe(false);
+    const t = result.current.tabs[3];
+    expect(t).toMatchObject({ name: "report.sql", sql: "select 42", file: "h1", savedSql: "select 42", dirty: false });
+    expect(result.current.activeTab).toBe(3);
+  });
+
+  it("focuses the tab already linked to the file instead of opening another", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => void result.current.openFile(file));
+    act(() => result.current.setActiveTab(0));
+    let already = false;
+    act(() => {
+      already = result.current.openFile(file);
+    });
+    expect(already).toBe(true);
+    expect(result.current.tabs).toHaveLength(4);
+    expect(result.current.activeTab).toBe(3);
+  });
+
+  it("is dirty exactly when the text differs from the file", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => void result.current.openFile(file));
+    act(() => result.current.setActiveSql("select 43"));
+    expect(result.current.tabs[3].dirty).toBe(true);
+    act(() => result.current.setActiveSql("select 42"));
+    expect(result.current.tabs[3].dirty).toBe(false);
+    // Loaded text counts too: it is not what the file holds.
+    act(() => result.current.setActiveSql("select 1", { markClean: true }));
+    expect(result.current.tabs[3].dirty).toBe(true);
+  });
+
+  it("links a saved tab, names it after the file and clears dirty", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => result.current.setActiveSql("select 9"));
+    expect(result.current.tabs[0].dirty).toBe(true);
+    act(() => result.current.markSaved("t-a", { handle: "h7", name: "nine.sql" }, "select 9"));
+    expect(result.current.tabs[0]).toMatchObject({ name: "nine.sql", file: "h7", savedSql: "select 9", dirty: false });
+  });
+
+  it("stays dirty when the text changed while the save was in flight", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => result.current.markSaved("t-a", { handle: "h7", name: "a.sql" }, "older text"));
+    expect(result.current.tabs[0].dirty).toBe(true);
+  });
+
+  it("renames a tab", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => result.current.renameTab(1, "renamed.sql"));
+    expect(result.current.tabs.map((t) => t.name)).toEqual(["a.sql", "renamed.sql", "c.sql"]);
+  });
+
+  it("closes by id, wherever the tab has moved to", () => {
+    const { result } = renderHook(() => useQueryTabs(three));
+    act(() => result.current.setActiveTab(2));
+    act(() => result.current.closeTabById("t-b"));
+    expect(result.current.tabs.map((t) => t.id)).toEqual(["t-a", "t-c"]);
+    expect(result.current.activeTab).toBe(1);
+    act(() => result.current.closeTabById("missing"));
+    expect(result.current.tabs).toHaveLength(2);
+  });
+});

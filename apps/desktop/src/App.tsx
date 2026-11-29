@@ -36,6 +36,7 @@ import type { PlanSummary } from "./lib/intel";
 import type { ExportablePlan } from "./lib/explain";
 import { loadedExplain } from "./lib/explain-load";
 import { FILTERS, abortSave, baseName, beginSave, finishSave, saveText } from "./lib/save";
+import { DROPPED_EVENT, DROP_ERROR_EVENT, openSqlFile, saveTab, type OpenedFile } from "./lib/sqlfile";
 import { MAX_BARS, chartSubtitle, chartTitle, pickChartColumns } from "./lib/chart";
 import type { Pane as IntelPane } from "./overlays/IntelModal";
 import type { ObjectDetails } from "./overlays/DetailsModal";
@@ -203,7 +204,10 @@ export default function App() {
   // Workspace / UI
   // Tabs live in a hook so their invariants (valid active index, dirty means
   // "user edited", never zero tabs) are stated and tested in one place.
-  const { tabs, activeTab, setActiveTab, setActiveSql, newTab, newTabs, closeTab, setTabs } = useQueryTabs();
+  const { tabs, activeTab, setActiveTab, setActiveSql, newTab, newTabs, closeTabById, renameTab, markSaved, openFile, setTabs } =
+    useQueryTabs();
+  /** The id of the tab whose name is being edited in place. */
+  const [renaming, setRenaming] = useState<string | null>(null);
   /* The welcome screen holds the main area until there is something to work
      on: a first connection, or a tab the user opened, picked or edited. Once
      gone it stays gone for the session — a dropped connection must not hide
@@ -1102,9 +1106,11 @@ export default function App() {
       if (out.kind === "ok") {
         setResultTab("results");
         // The tab matches what the server just ran, so it is no longer dirty.
+        // Not for a tab with a file: there dirty means "differs from the
+        // file", and running it saved nothing.
         if (sql === editorSql && !dryRun) setTabs((ts) => {
           const o = [...ts];
-          if (o[activeTab]) o[activeTab] = { ...o[activeTab], dirty: false };
+          if (o[activeTab] && !o[activeTab].file) o[activeTab] = { ...o[activeTab], dirty: false };
           return o;
         });
       } else if (out.connectionLost) {
@@ -1210,6 +1216,91 @@ export default function App() {
     showToast(r.ok ? "ROLLBACK" : `Rollback error: ${String(r.message).slice(0, 70)}`);
   }, [tx, showToast, notOwner, noticeLost]);
 
+  /* ---------------- .sql files ----------------
+     The panels, the paths and the writes are all Rust-side (TAURI-01, see
+     lib/sqlfile): a tab holds an opaque handle and the file's name. */
+
+  /** Save the active tab: to its file, or through the panel the first time
+   *  (and always for Save As). The tab is then named after the file. */
+  const doSave = useCallback(
+    async (saveAs = false) => {
+      const tab = tabs[activeTab];
+      if (!tab) return;
+      try {
+        const saved = await saveTab(tab, { saveAs });
+        if (!saved) return; // cancelled
+        markSaved(tab.id, saved, tab.sql);
+        showToast(`Saved ${saved.name}`);
+      } catch (e) {
+        showToast(`Save failed: ${errText(e)}`.slice(0, 120));
+      }
+    },
+    [tabs, activeTab, markSaved, showToast],
+  );
+
+  const openedFile = useCallback(
+    (file: OpenedFile) => {
+      setWelcome(false);
+      setPage("explorer");
+      const already = openFile(file);
+      showToast(already ? `${file.name} is already open` : `Opened ${file.name}`);
+    },
+    [openFile, showToast],
+  );
+
+  const doOpenFile = useCallback(async () => {
+    try {
+      const file = await openSqlFile();
+      if (file) openedFile(file);
+    } catch (e) {
+      showToast(`Open failed: ${errText(e)}`.slice(0, 120));
+    }
+  }, [openedFile, showToast]);
+
+  // A `.sql` file dropped on the window. Rust reads it from the path the OS
+  // gave it and sends the text and a handle; the page names no file.
+  const openedFileRef = useRef(openedFile);
+  useEffect(() => {
+    openedFileRef.current = openedFile;
+  }, [openedFile]);
+  useEffect(() => {
+    const dropped = listen<OpenedFile>(DROPPED_EVENT, (e) => openedFileRef.current(e.payload));
+    const failed = listen<string>(DROP_ERROR_EVENT, (e) => showToast(`Open failed: ${e.payload}`.slice(0, 120)));
+    return () => {
+      void dropped.then((off) => off());
+      void failed.then((off) => off());
+    };
+  }, [showToast]);
+
+  /** Close tab `i`, asking first if that would lose work: a tab whose file
+   *  has unsaved changes, or typed text that was never saved anywhere. */
+  const requestCloseTab = useCallback(
+    async (i: number) => {
+      const t = tabs[i];
+      if (!t) return;
+      const losing = t.dirty && (t.file !== undefined || t.sql.trim() !== "");
+      if (losing) {
+        // `ask`, not `window.confirm`, for the reason deleteProfile gives.
+        const ok = await ask(
+          t.file
+            ? `${t.name} has unsaved changes. Close it and lose them?`
+            : `${t.name} has never been saved. Close it and lose its text?`,
+          { title: "Close tab", kind: "warning", okLabel: "Close without saving", cancelLabel: "Keep open" },
+        );
+        if (!ok) return;
+      }
+      // By id, not index: the tabs may have moved while the dialog was up.
+      closeTabById(t.id);
+    },
+    [tabs, closeTabById],
+  );
+
+  /** Names of tabs whose file has unsaved changes, for the quit prompt. */
+  const dirtyFilesRef = useRef<string[]>([]);
+  useEffect(() => {
+    dirtyFilesRef.current = tabs.filter((t) => t.file && t.dirty).map((t) => t.name);
+  }, [tabs]);
+
   /**
    * Closing the window with a transaction open.
    *
@@ -1238,6 +1329,23 @@ export default function App() {
   useEffect(() => {
     const win = getCurrentWindow();
     const stop = win.onCloseRequested(async (e) => {
+      // Unsaved .sql files first, in the same prompt-before-quitting path
+      // rather than a second one: losing a file's edits is decided before
+      // the transaction is.
+      const unsaved = dirtyFilesRef.current;
+      if (unsaved.length > 0) {
+        const list = unsaved.length === 1 ? unsaved[0] : `${unsaved.length} files (${unsaved.slice(0, 3).join(", ")}${unsaved.length > 3 ? ", …" : ""})`;
+        const ok = await ask(`${list} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. Quit and lose them?`, {
+          title: "Unsaved changes",
+          kind: "warning",
+          okLabel: "Quit without saving",
+          cancelLabel: "Keep open",
+        });
+        if (!ok) {
+          e.preventDefault();
+          return;
+        }
+      }
       // The UI flag follows only the Begin button; a transaction opened by
       // typing BEGIN (or joined by an import) closed silently, rolled back.
       const open =
@@ -1614,6 +1722,32 @@ export default function App() {
           e.preventDefault();
           newTab();
           break;
+        case "save":
+          e.preventDefault();
+          void doSave(false);
+          break;
+        case "saveAs":
+          e.preventDefault();
+          void doSave(true);
+          break;
+        case "openFile":
+          e.preventDefault();
+          void doOpenFile();
+          break;
+        case "renameTab": {
+          // Only where a tab is what F2 would mean: the tab bar or the
+          // editor. The result grid has its own F2 (edit a cell).
+          const el = e.target as HTMLElement | null;
+          // Not from the rename field itself: that tab is already being renamed.
+          const here =
+            (!!el?.closest?.(".qtabs") && tag !== "INPUT") || el?.getAttribute?.("aria-label") === "SQL editor";
+          const cur = tabs[activeTab];
+          if (here && cur && !overlay) {
+            e.preventDefault();
+            setRenaming(cur.id);
+          }
+          break;
+        }
         case "copyCell": {
           // Deliberately no preventDefault: with a real selection this must
           // stay the browser's own copy.
@@ -1654,7 +1788,7 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [doRun, newTab, overlay, page, running, doCancel, showToast, doFormat, applyTheme, theme, connected, search]);
+  }, [doRun, newTab, overlay, page, running, doCancel, showToast, doFormat, applyTheme, theme, connected, search, doSave, doOpenFile, tabs, activeTab]);
 
   /**
    * Everything the palette can do.
@@ -1675,6 +1809,12 @@ export default function App() {
       { icon: "⧉", label: "Format SQL", type: "Action", kbd: kbd("mod", "shift", "F"), exec: doFormat },
       { icon: "✎", label: "Save current query as snippet", type: "Action", exec: saveSnippet },
       { icon: "＋", label: "New query tab", type: "Action", kbd: kbd("mod", "T"), exec: newTab },
+      { icon: "⇩", label: "Save", type: "Action", kbd: kbd("mod", "S"), exec: () => doSave(false) },
+      { icon: "⇩", label: "Save As…", type: "Action", kbd: kbd("mod", "shift", "S"), exec: () => doSave(true) },
+      { icon: "⇧", label: "Open SQL file…", type: "Action", kbd: kbd("mod", "shift", "O"), exec: doOpenFile },
+      ...(tabs[activeTab]
+        ? [{ icon: "✎", label: "Rename tab", type: "Action", kbd: "F2", exec: () => setRenaming(tabs[activeTab].id) } as PaletteItem]
+        : []),
       { icon: "◐", label: "Toggle theme", type: "Action", kbd: kbd("mod", "shift", "L"), exec: () => applyTheme(theme === "dark" ? "light" : "dark") },
       { icon: "⛁", label: "Open connection…", type: "Action", kbd: kbd("mod", "O"), exec: () => setOverlay("connEditor") },
       // Works with no connection at all: the plan came from somewhere else.
@@ -1760,7 +1900,7 @@ export default function App() {
       }));
 
     return [...items, ...pageCommands(setPage, lacks), ...live, ...connections, ...catalogItems, ...snippetItems, ...recent];
-  }, [doRun, doFormat, saveSnippet, newTab, applyTheme, theme, newProfile, runExplain, openIntel, connected, connectedEnv, liveEngine, inTx, doDisconnect, doBegin, doCommit, doRollback, saved, selectProfile, objects, insertSelect, describeObject, snippets, historyItems, setActiveSql, showToast, loadHealth]);
+  }, [doRun, doFormat, saveSnippet, newTab, doSave, doOpenFile, tabs, activeTab, applyTheme, theme, newProfile, runExplain, openIntel, connected, connectedEnv, liveEngine, inTx, doDisconnect, doBegin, doCommit, doRollback, saved, selectProfile, objects, insertSelect, describeObject, snippets, historyItems, setActiveSql, showToast, loadHealth]);
 
   /* ---------------- render ---------------- */
 
@@ -1969,8 +2109,15 @@ export default function App() {
               setWelcome(false);
               setActiveTab(i);
             }}
-            onClose={closeTab}
+            onClose={(i) => void requestCloseTab(i)}
             onNew={() => newTab()}
+            renaming={renaming}
+            onRenameStart={(i) => {
+              const t = tabs[i];
+              if (t) setRenaming(t.id);
+            }}
+            onRename={renameTab}
+            onRenameEnd={() => setRenaming(null)}
           />
           {showWelcome ? (
             <Welcome saved={saved} onNew={newProfile} onOpen={editProfile} />

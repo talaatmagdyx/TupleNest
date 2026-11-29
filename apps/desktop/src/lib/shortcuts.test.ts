@@ -23,6 +23,10 @@ describe("matchShortcut", () => {
     ["cheatsheet", "?", {}, "cheatsheet"],
     ["find", "f", { metaKey: true }, "find"],
     ["toggle comment", "/", { metaKey: true }, "toggleComment"],
+    ["save", "s", { metaKey: true }, "save"],
+    ["save as", "s", { metaKey: true, shiftKey: true }, "saveAs"],
+    ["open file", "o", { metaKey: true, shiftKey: true }, "openFile"],
+    ["rename tab", "F2", {}, "renameTab"],
   ];
   for (const [name, key, mods, id] of cases) {
     it(`matches ${name}`, () => expect(hit(key, mods)).toBe(id));
@@ -46,6 +50,23 @@ describe("matchShortcut", () => {
     // ⌘L is still unbound; ⌘⇧L switches the theme.
     expect(hit("l", { metaKey: true })).toBeNull();
     expect(hit("l", { metaKey: true, shiftKey: true })).toBe("theme");
+  });
+
+  it("keeps Open connection and Open file apart, and Save and Save As", () => {
+    expect(hit("o", { metaKey: true })).toBe("openConnection");
+    expect(hit("O", { metaKey: true, shiftKey: true })).toBe("openFile");
+    expect(hit("s", { ctrlKey: true })).toBe("save");
+    expect(hit("S", { ctrlKey: true, shiftKey: true })).toBe("saveAs");
+  });
+
+  it("saves from inside a text field: the editor is where people press it", () => {
+    expect(hit("s", { metaKey: true }, true)).toBe("save");
+    expect(hit("o", { metaKey: true, shiftKey: true }, true)).toBe("openFile");
+  });
+
+  it("takes F2 bare only", () => {
+    expect(hit("F2", { metaKey: true })).toBeNull();
+    expect(hit("F2", { shiftKey: true })).toBeNull();
   });
 
   it("ignores a bare letter with no modifier", () => {
@@ -86,6 +107,11 @@ describe("the shortcut table itself", () => {
       ["f", { metaKey: true, shiftKey: true }],
       ["Escape", {}],
       ["?", {}],
+      ["s", { metaKey: true }],
+      ["s", { metaKey: true, shiftKey: true }],
+      ["o", { metaKey: true }],
+      ["o", { metaKey: true, shiftKey: true }],
+      ["F2", {}],
     ] as [string, Partial<KeyboardEvent>][]) {
       const e = ev(key, mods);
       const mod = Boolean(mods.metaKey ?? mods.ctrlKey);

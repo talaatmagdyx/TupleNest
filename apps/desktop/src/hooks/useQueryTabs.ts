@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { QueryTab } from "../editor/TabsBar";
 
 /**
@@ -21,11 +21,27 @@ export type QueryTabs = {
   /** Open several tabs at the end, in order, and focus the first of them. */
   newTabs: (inits: { name: string; sql: string; dirty?: boolean }[]) => void;
   closeTab: (i: number) => void;
+  closeTabById: (id: string) => void;
+  /** Rename tab `i`. The name is taken as given; validate it first
+   *  (lib/tabname). */
+  renameTab: (i: number, name: string) => void;
+  /** The tab with this id was written to a file: link it, name it after the
+   *  file, and take `sql` as the saved text, so dirty clears. */
+  markSaved: (id: string, file: { handle: string; name: string }, sql: string) => void;
+  /** A file read from disk: focus the tab already linked to it, or open a new
+   *  one. Returns true when it was already open. */
+  openFile: (file: { handle: string; name: string; text: string }) => boolean;
   setTabs: React.Dispatch<React.SetStateAction<QueryTab[]>>;
 };
 
+/** Dirty for a tab linked to a file: the text differs from what was last
+ *  saved or opened. A tab with no file keeps the older meaning, "edited since
+ *  it was loaded or run". */
+export const fileDirty = (t: QueryTab, sql: string): boolean => t.savedSql !== undefined && sql !== t.savedSql;
+
 let seq = 0;
-/** Monotonic, process-local. Not persisted: tabs do not outlive the window. */
+/** Monotonic, process-local. Not persisted: tabs do not outlive the window,
+ *  so neither do their names or their file handles. */
 export const tabId = (): string => `tab-${++seq}`;
 
 export const FIRST_TAB: QueryTab = {
@@ -54,7 +70,11 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
       setTabs((ts) => {
         if (ts.length === 0) return [{ ...FIRST_TAB, sql }];
         const out = [...ts];
-        out[activeTab] = { ...out[activeTab], sql, dirty: !opts?.markClean };
+        const cur = out[activeTab];
+        // A file tab is dirty exactly when it differs from the file, however
+        // the text got there; typing it back to the saved text clears it.
+        const dirty = cur.savedSql !== undefined ? fileDirty(cur, sql) : !opts?.markClean;
+        out[activeTab] = { ...cur, sql, dirty };
         return out;
       });
     },
@@ -103,6 +123,56 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
     });
   }, []);
 
+  /** Close the tab with this id, wherever it is now. For a close that waited
+   *  on a dialog, during which the tabs may have moved. */
+  const closeTabById = useCallback((id: string) => {
+    setTabs((ts) => {
+      const i = ts.findIndex((t) => t.id === id);
+      if (i === -1) return ts;
+      const next = ts.filter((_, x) => x !== i);
+      setActiveTabRaw((a) => Math.max(0, Math.min(a >= i ? a - 1 : a, next.length - 1)));
+      return next;
+    });
+  }, []);
+
+  const renameTab = useCallback((i: number, name: string) => {
+    setTabs((ts) => (ts[i] ? ts.map((t, x) => (x === i ? { ...t, name } : t)) : ts));
+  }, []);
+
+  const markSaved = useCallback((id: string, file: { handle: string; name: string }, sql: string) => {
+    setTabs((ts) =>
+      ts.map((t) =>
+        t.id === id ? { ...t, file: file.handle, name: file.name, savedSql: sql, dirty: t.sql !== sql } : t,
+      ),
+    );
+  }, []);
+
+  // Read through a ref so `openFile` can answer "was it open?" synchronously
+  // without depending on `tabs` (and changing identity on every keystroke).
+  // Synced in an effect: writing a ref during render is what the compiler
+  // lint refuses, for good reason.
+  const tabsRef = useRef(tabs);
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+
+  const openFile = useCallback((file: { handle: string; name: string; text: string }) => {
+    const at = tabsRef.current.findIndex((t) => t.file === file.handle);
+    if (at !== -1) {
+      setActiveTabRaw(at);
+      return true;
+    }
+    setTabs((ts) => {
+      const next = [
+        ...ts,
+        { id: tabId(), name: file.name, sql: file.text, dirty: false, file: file.handle, savedSql: file.text },
+      ];
+      setActiveTabRaw(next.length - 1);
+      return next;
+    });
+    return false;
+  }, []);
+
   return {
     tabs,
     activeTab,
@@ -112,6 +182,10 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
     newTab,
     newTabs,
     closeTab,
+    closeTabById,
+    renameTab,
+    markSaved,
+    openFile,
     setTabs,
   };
 }
