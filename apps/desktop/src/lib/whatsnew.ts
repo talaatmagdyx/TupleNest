@@ -9,6 +9,26 @@
 export type NewsItem = { icon: string; title: string; text: string; tone: "accent" | "info" | "success" | "warn" };
 
 export const RELEASE_NOTES: Record<string, NewsItem[]> = {
+  "0.2.1": [
+    {
+      icon: "◇",
+      title: "Dry run, and safer schema changes",
+      text: "See what an UPDATE or DELETE would change before it does, rolled back. On prod and staging, schema changes say which lock they take and offer a safer form.",
+      tone: "success",
+    },
+    {
+      icon: "✦",
+      title: "The assistant reads plans, not rows",
+      text: "Ask about a plan or a result's shape, see exactly what will be sent, and choose what it may receive per environment. Claude can run through your own Claude Code.",
+      tone: "accent",
+    },
+    {
+      icon: "⇄",
+      title: "Compare plans, share a workspace",
+      text: "Put two plans side by side, and share connection profiles (never passwords) or keep queries and notebooks as files.",
+      tone: "info",
+    },
+  ],
   // 0.1.1 was never published; its notes are 0.2.0's, so beta.11 users see them.
   "0.2.0": [
     {
