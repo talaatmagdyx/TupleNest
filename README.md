@@ -32,10 +32,11 @@ after PostgreSQL servers and SQLite files. It is built with Tauri 2, Rust and
 React, and runs entirely on your computer: there is no account and no hosted
 service.
 
-> **Beta.** Every release so far is a pre-release, and the installers are not
-> yet signed by Apple or Microsoft, so your OS warns on first launch. The
-> [install guide](docs/getting-started/README.md#first-launch) shows the
-> extra click and how to verify a download.
+> **First launch.** The installers are not yet signed by Apple or Microsoft,
+> so your OS warns the first time you open the app. The
+> [install guide](docs/getting-started/README.md#install-and-run) shows the
+> steps for macOS, Windows and Linux, the one extra click, and how to verify
+> a download.
 
 ## Why TupleNest?
 
@@ -249,10 +250,14 @@ and how to delete it.
 ## Quick start
 
 1. **Download** the installer for your OS from the
-   [releases page](https://github.com/talaatmagdyx/TupleNest/releases).
-   There are builds for macOS 10.15+, Windows 10+ and Linux with glibc 2.35+.
-2. **Launch** TupleNest. On first launch, follow the
-   [one-time OS prompt](docs/getting-started/README.md#first-launch).
+   [latest release](https://github.com/talaatmagdyx/TupleNest/releases/latest):
+   - macOS, Apple Silicon: `…_aarch64.dmg` · macOS, Intel: `…_x64.dmg`
+   - Windows 10+: `…_x64-setup.exe` or `….msi`
+   - Linux (glibc 2.35+): `.deb`, `.rpm` or `.AppImage`
+2. **Install and launch** it. The
+   [install guide](docs/getting-started/README.md#install-and-run) has the
+   steps for each OS, including the one-time OS prompt (on macOS:
+   **System Settings → Privacy & Security → Open Anyway**).
 3. **Create a connection:** a PostgreSQL server, or a SQLite file path.
 4. **Set its environment and access.** Tag it `prod`, `staging` or `dev`, and
    choose read-only if you only need to read.

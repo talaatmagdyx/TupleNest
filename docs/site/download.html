@@ -65,13 +65,13 @@
     <p class="lede">Downloads open the latest GitHub release, which lists the exact assets built for each platform in this release.</p>
     <div class="oscards">
       <div class="oscard hl"><div class="osico">🍎</div><h3>macOS</h3><div class="meta">Apple Silicon &amp; Intel · macOS 10.15+</div>
-        <ul><li>.dmg disk image</li><li>Not signed or notarized</li><li>macOS will call it “damaged” — see below</li></ul>
+        <ul><li>aarch64.dmg (Apple Silicon) or x64.dmg (Intel)</li><li>Not notarized yet</li><li>One extra click on first launch — see below</li></ul>
         <a class="btn primary" data-download data-download-label="Download for %OS%" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for macOS</a></div>
       <div class="oscard"><div class="osico">🪟</div><h3>Windows</h3><div class="meta">64-bit · Windows 10/11 · WebView2</div>
         <ul><li>.msi and .exe (NSIS)</li><li>Unsigned — SmartScreen warns once</li><li>“More info” → “Run anyway”</li></ul>
         <a class="btn ghost" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for Windows</a></div>
       <div class="oscard"><div class="osico">🐧</div><h3>Linux</h3><div class="meta">x86_64 · webkit2gtk · Ubuntu 22.04+</div>
-        <ul><li>AppImage &amp; .deb</li><li><code class="inline">chmod +x</code> the AppImage to run</li><li>Or <code class="inline">sudo dpkg -i</code> the .deb</li></ul>
+        <ul><li>.deb, .rpm &amp; AppImage</li><li><code class="inline">sudo apt install ./</code> the .deb</li><li>Or <code class="inline">chmod +x</code> the AppImage to run</li></ul>
         <a class="btn ghost" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for Linux</a></div>
     </div>
     <div class="callout warn" style="margin-top:26px"><b>Why the warnings?</b> macOS notarization and a Windows code-signing certificate are a funding matter, not a trust matter. Until then, first launch needs one extra click on macOS and Windows — and every file is checksummed, and every one except the macOS <code class="inline">.dmg</code> is signed with minisign, so you can verify it yourself.</div>
@@ -131,17 +131,18 @@ minisign -Vm &lt;artifact&gt; -P &lt;public-key&gt;</pre></div>
     <div class="grid3" style="margin-top:22px">
       <div class="card"><h3>🍎 macOS</h3>
         <ul>
-          <li>Open the .dmg, drag TupleNest to Applications</li>
-          <li>macOS says <b>“TupleNest is damaged and can’t be opened”</b> and offers the Trash. It is not damaged — the app is unsigned, so Gatekeeper refuses it. <b>Do not click Move to Trash.</b></li>
-          <li>Then run this once, which removes the download quarantine flag:<br><code class="inline">xattr -dr com.apple.quarantine /Applications/TupleNest.app</code></li>
-          <li>Right-click → Open <b>does not work</b> on macOS 15 and later; Apple removed that bypass. System Settings → Privacy &amp; Security → <b>Open Anyway</b> may work instead, but the command above is reliable.</li>
-          <li>Already moved it to the Trash? Right-click it there → <b>Put Back</b>, then run the command.</li>
+          <li>Pick the right file: <code class="inline">aarch64.dmg</code> for Apple Silicon (M1 and later), <code class="inline">x64.dmg</code> for Intel. Apple menu → About This Mac shows which you have.</li>
+          <li>Double-click the .dmg (or <code class="inline">open</code> it in Terminal), then drag TupleNest to Applications</li>
+          <li>Open it. macOS says it <b>“could not verify TupleNest is free of malware”</b>, because the app is not notarized. Click <b>Done</b>, not Move to Trash.</li>
+          <li>System Settings → Privacy &amp; Security → scroll down → <b>Open Anyway</b>, and confirm. From then on it opens normally.</li>
+          <li>Or, in one step (also fixes a “damaged” message):<br><code class="inline">xattr -dr com.apple.quarantine /Applications/TupleNest.app</code></li>
+          <li>Already moved it to the Trash? Right-click it there → <b>Put Back</b>.</li>
           <li>Uninstall: move the app to Trash</li>
         </ul></div>
       <div class="card"><h3>🪟 Windows</h3>
         <ul><li>Run the .msi or .exe installer</li><li>SmartScreen: <b>More info</b> → <b>Run anyway</b></li><li>Requires WebView2 — bundled on Win 11; on Win 10 the installer downloads it, so that machine needs internet during install</li><li>Uninstall: Apps &amp; features</li></ul></div>
       <div class="card"><h3>🐧 Linux</h3>
-        <ul><li>AppImage: <code class="inline">chmod +x</code> then run</li><li>.deb: <code class="inline">sudo dpkg -i tuplenest_*.deb</code></li><li>Needs webkit2gtk installed</li><li>Uninstall: <code class="inline">sudo apt remove tuplenest</code></li></ul></div>
+        <ul><li>.deb: <code class="inline">sudo apt install ./TupleNest_*_amd64.deb</code></li><li>.rpm: <code class="inline">sudo dnf install ./TupleNest-*.x86_64.rpm</code></li><li>AppImage: <code class="inline">chmod +x</code> then run it; needs <code class="inline">libfuse2</code></li><li>Start it from the app menu, or run <code class="inline">tuplenest-desktop</code></li><li>Uninstall: <code class="inline">sudo apt remove tuple-nest</code> (or <code class="inline">dnf remove</code>)</li></ul></div>
     </div>
   </div>
 </section>
@@ -214,14 +215,14 @@ npm run build:app -- --bundles app</pre></div>
     <div class="kicker center">Download FAQ</div>
     <h2 class="center">Common install questions</h2>
     <div class="faq" style="margin-top:40px">
-      <div class="qa"><button>Why does macOS show an unidentified developer message?<span class="plus">+</span></button><div class="a"><p>Stronger than that: the app bundle is not signed at all — only the executable carries the ad-hoc signature Apple Silicon linkers add automatically, and the bundle has no <code class="inline">_CodeSignature</code>. Gatekeeper therefore reports “no usable signature” and macOS presents it as <b>damaged</b> rather than as an unidentified developer. Right-click → Open no longer bypasses this on macOS 15+. Remove the quarantine flag instead: <code class="inline">xattr -dr com.apple.quarantine /Applications/TupleNest.app</code>. A Developer ID certificate and notarization would remove the warning entirely; that needs a paid Apple Developer account and is on the roadmap, not done.</p></div></div>
+      <div class="qa"><button>Why does macOS warn the first time I open it?<span class="plus">+</span></button><div class="a"><p>The app is signed with TupleNest's own self-signed certificate, so every version has the same identity and the keychain doesn't ask again after each update. But Apple doesn't know that certificate, and the app is not notarized, so macOS says it “could not verify TupleNest is free of malware”. Click <b>Done</b>, then System Settings → Privacy &amp; Security → <b>Open Anyway</b>. Right-click → Open no longer bypasses this on macOS 15+. If macOS says the app is “damaged” instead, or you prefer one step, remove the quarantine flag: <code class="inline">xattr -dr com.apple.quarantine /Applications/TupleNest.app</code>. A Developer ID certificate and notarization would remove the warning entirely; that needs a paid Apple Developer account and is on the roadmap, not done.</p></div></div>
       <div class="qa"><button>Is the application notarized?<span class="plus">+</span></button><div class="a"><p>Not yet. Notarization requires a paid Apple Developer account. The pipeline is ready to notarize the moment a certificate is configured.</p></div></div>
       <div class="qa"><button>Does Windows SmartScreen show a warning?<span class="plus">+</span></button><div class="a"><p>Yes, because the installer is unsigned. Click “More info” then “Run anyway”. A standard (OV) certificate wouldn't remove this — SmartScreen reputation is per-file and resets each release; only an EV certificate skips the wait.</p></div></div>
       <div class="qa"><button>Is the Linux build sandboxed?<span class="plus">+</span></button><div class="a"><p>The AppImage runs as a normal user process. It is not additionally sandboxed beyond what your desktop provides.</p></div></div>
       <div class="qa"><button>How do automatic updates work?<span class="plus">+</span></button><div class="a"><p>Stable releases are checked over HTTPS against signed artifacts with an embedded public key, and the app refuses a downgrade below its floor. Betas are installed manually.</p></div></div>
       <div class="qa"><button>How can I verify the file?<span class="plus">+</span></button><div class="a"><p>Use the SHA-256 and minisign commands above, or verify build provenance with <code class="inline">gh attestation verify</code>.</p></div></div>
       <div class="qa"><button>Can I install without admin permissions?<span class="plus">+</span></button><div class="a"><p>On macOS and Linux, yes — the .dmg/AppImage don't require admin. The Windows .msi may prompt for elevation depending on install scope.</p></div></div>
-      <div class="qa"><button>How do I uninstall it?<span class="plus">+</span></button><div class="a"><p>macOS: drag to Trash. Windows: Apps &amp; features. Linux: delete the AppImage or <code class="inline">apt remove tuplenest</code>.</p></div></div>
+      <div class="qa"><button>How do I uninstall it?<span class="plus">+</span></button><div class="a"><p>macOS: drag to Trash. Windows: Apps &amp; features. Linux: delete the AppImage, or <code class="inline">sudo apt remove tuple-nest</code> (<code class="inline">sudo dnf remove tuple-nest</code> on Fedora). Your connections and settings stay; the privacy policy lists where they live.</p></div></div>
     </div>
   </div>
 </section>
