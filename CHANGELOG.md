@@ -5,7 +5,26 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-11-29
+
+The first release offered as an in-app update. It makes writes and schema
+changes safer to try, lets the assistant read a plan or a result's shape
+without ever seeing a row, and adds Claude through your own Claude Code.
+
 ### Added
+- **Claude via your Claude Code**, an assistant provider, off by
+  default. People without an Anthropic API key can use the assistant through
+  their own installed and signed-in Claude Code CLI: TupleNest runs it as a
+  local program and reads its streamed answer. TupleNest does no sign-in and
+  never reads or passes Claude Code's credentials; if Claude Code is not
+  signed in, it says to run `claude` in a terminal and use `/login`. Each
+  question is a fresh, unsaved session with no tools, MCP servers, slash
+  commands, hooks or settings files, in an empty private folder, with the
+  prompt on stdin. Settings › Assistant shows the `claude` it found and its
+  version, takes an explicit path, and has a Test. It is sent what the other
+  providers are sent, never rows. Discovery refuses a binary or folder that
+  others can write. Cancel and the 180 s / 60 s-idle limits kill the process
+  tree. What is and is not isolated is in docs/security.
 - **Compare two plans.** *Compare with…* in the Explain view sets the plan on
   screen beside an earlier one (the last 10 plans run or analysed this
   session, kept in memory only) or a pasted one, text or JSON. It shows
@@ -217,19 +236,6 @@ engines today are PostgreSQL and SQLite.
   wider than the window. It now scrolls inside its own box.
 
 ### Added
-- **Claude via your Claude Code** (0.2.1), an assistant provider, off by
-  default. People without an Anthropic API key can use the assistant through
-  their own installed and signed-in Claude Code CLI: TupleNest runs it as a
-  local program and reads its streamed answer. TupleNest does no sign-in and
-  never reads or passes Claude Code's credentials; if Claude Code is not
-  signed in, it says to run `claude` in a terminal and use `/login`. Each
-  question is a fresh, unsaved session with no tools, MCP servers, slash
-  commands, hooks or settings files, in an empty private folder, with the
-  prompt on stdin. Settings › Assistant shows the `claude` it found and its
-  version, takes an explicit path, and has a Test. It is sent what the other
-  providers are sent, never rows. Discovery refuses a binary or folder that
-  others can write. Cancel and the 180 s / 60 s-idle limits kill the process
-  tree. What is and is not isolated is in docs/security.
 - **Pages.** History and Saved queries take the editor's place, reached from
   the left rail; the editor stays mounted behind them. History has search,
   filters (all, this connection, writes, failed, today), the sender of each
