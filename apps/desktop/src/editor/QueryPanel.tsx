@@ -426,6 +426,9 @@ export default function QueryPanel(p: Props) {
                     target={p.editTarget}
                     edits={p.edits}
                     onStage={p.onStageEdit}
+                    truncated={r.truncated}
+                    engine={p.catalog?.engine ?? p.editTarget?.engine}
+                    csvSafe={p.csvSafe}
                   />
                 </>
               )}

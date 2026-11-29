@@ -123,6 +123,143 @@ pub fn suffix(kind: Kind, wrote_any: bool) -> &'static str {
     }
 }
 
+/// What a "Copy as…" on selected grid rows produces.
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum CopyKind {
+    Csv,
+    Md,
+    Insert,
+}
+
+/// Whose literal syntax an INSERT is written in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Dialect {
+    Postgres,
+    Sqlite,
+}
+
+/// The table an INSERT names when the result is not one table's rows: a
+/// name for the user to replace, quoted so the statement still parses.
+pub const INSERT_PLACEHOLDER: &str = "\"table_name\"";
+
+/// A double-quoted identifier, `"` doubled. Both PostgreSQL and SQLite read
+/// it as a name, case kept.
+pub fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// A string literal, `'` doubled. With `standard_conforming_strings` on (the
+/// default since PostgreSQL 9.1) and always in SQLite, a backslash in it is
+/// an ordinary character, so nothing else needs escaping.
+fn quote_literal(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// A column type's base name, lower-cased: `numeric(10,2)` is `numeric`.
+fn base_type(db_type: &str) -> String {
+    let t = db_type.trim().to_ascii_lowercase();
+    t.split('(').next().unwrap_or("").trim_end().to_string()
+}
+
+fn is_binary_type(db_type: &str) -> bool {
+    let t = base_type(db_type);
+    t == "bytea" || t.contains("blob")
+}
+
+/// Plain decimal text, safe to write unquoted: `-12`, `3.50`, `1e+21`.
+fn is_decimal_literal(s: &str) -> bool {
+    let b = s.strip_prefix('-').unwrap_or(s);
+    let (mant, exp) = match b.find(['e', 'E']) {
+        Some(i) => (&b[..i], Some(&b[i + 1..])),
+        None => (b, None),
+    };
+    let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    let digits = |x: &str| x.bytes().all(|c| c.is_ascii_digit());
+    let mant_ok = !int.is_empty() && digits(int) && digits(frac);
+    let exp_ok = match exp {
+        None => true,
+        Some(e) => {
+            let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+            !e.is_empty() && digits(e)
+        }
+    };
+    mant_ok && exp_ok
+}
+
+/// One cell as an SQL literal for a column of `db_type`.
+///
+/// NULL is `NULL`; booleans are `TRUE`/`FALSE` (`1`/`0` in SQLite, which has
+/// no boolean type); numbers, and numeric columns' exact text, are written
+/// unquoted; bytea and BLOB cells — held as `\x…` hex — become hex literals
+/// (`'\x…'::bytea`, `X'…'`); everything else is a quoted string, which the
+/// INSERT casts to the column's type.
+pub fn sql_literal(v: &Value, db_type: &str, dialect: Dialect) -> String {
+    match v {
+        Value::Null => "NULL".into(),
+        Value::Bool(b) => match (dialect, b) {
+            (Dialect::Postgres, true) => "TRUE".into(),
+            (Dialect::Postgres, false) => "FALSE".into(),
+            (Dialect::Sqlite, true) => "1".into(),
+            (Dialect::Sqlite, false) => "0".into(),
+        },
+        Value::Number(n) => js_number(n),
+        Value::String(s) => {
+            if is_binary_type(db_type) {
+                if let Some(hex) = s.strip_prefix("\\x") {
+                    if hex.len() % 2 == 0 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        return match dialect {
+                            Dialect::Postgres => format!("'\\x{hex}'::bytea"),
+                            Dialect::Sqlite => format!("X'{hex}'"),
+                        };
+                    }
+                }
+            }
+            // `numeric` and an int8 past 2^53 arrive as exact text; NaN and
+            // Infinity are not literals and stay quoted.
+            if crate::sort::is_numeric_type(db_type) && is_decimal_literal(s) {
+                return s.clone();
+            }
+            quote_literal(s)
+        }
+        other => {
+            let mut text = String::new();
+            js_json(&mut text, other, None);
+            quote_literal(&text)
+        }
+    }
+}
+
+/// One `INSERT INTO table (cols) VALUES (…);` line per row. `table` is
+/// written as given: the caller quotes it.
+pub fn insert_rows<'a>(
+    out: &mut String,
+    table: &str,
+    names: &[String],
+    types: &[String],
+    rows: impl IntoIterator<Item = &'a [Value]>,
+    dialect: Dialect,
+) {
+    let cols = names
+        .iter()
+        .map(|n| quote_ident(n))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let vals = (0..names.len())
+            .map(|j| {
+                let ty = types.get(j).map(String::as_str).unwrap_or("");
+                sql_literal(row.get(j).unwrap_or(&Value::Null), ty, dialect)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("INSERT INTO {table} ({cols}) VALUES ({vals});"));
+    }
+}
+
 /// Column names made unique as object keys: `id`, `id_2`, …
 pub fn unique_keys(names: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
@@ -537,6 +674,80 @@ mod tests {
             }
         }
         assert_eq!(document(Csv, &ns, &[], SpreadsheetSafe), "id,name");
+    }
+}
+
+#[cfg(test)]
+mod insert_tests {
+    use super::*;
+    use serde_json::json;
+    use Dialect::*;
+
+    #[test]
+    fn literals_per_type_and_engine() {
+        let pg = |v: Value, t: &str| sql_literal(&v, t, Postgres);
+        let lite = |v: Value, t: &str| sql_literal(&v, t, Sqlite);
+        assert_eq!(pg(json!(null), "text"), "NULL");
+        assert_eq!(lite(json!(null), "TEXT"), "NULL");
+        assert_eq!(pg(json!(true), "bool"), "TRUE");
+        assert_eq!(pg(json!(false), "bool"), "FALSE");
+        assert_eq!(lite(json!(true), "BOOLEAN"), "1");
+        assert_eq!(lite(json!(false), ""), "0");
+        assert_eq!(pg(json!(42), "int4"), "42");
+        assert_eq!(pg(json!(1.5), "float8"), "1.5");
+        assert_eq!(pg(json!("9007199254740993"), "int8"), "9007199254740993");
+        assert_eq!(pg(json!("-12.50"), "numeric(10,2)"), "-12.50");
+        assert_eq!(pg(json!("NaN"), "numeric"), "'NaN'", "not a literal");
+        assert_eq!(
+            pg(json!("42"), "text"),
+            "'42'",
+            "a text column keeps its quotes"
+        );
+        assert_eq!(pg(json!("O'Brien"), "text"), "'O''Brien'");
+        assert_eq!(
+            pg(json!(r"C:\temp"), "text"),
+            r"'C:\temp'",
+            "no E'' escapes"
+        );
+        assert_eq!(lite(json!("it's"), "TEXT"), "'it''s'");
+        assert_eq!(pg(json!("\\x00abff"), "bytea"), r"'\x00abff'::bytea");
+        assert_eq!(lite(json!("\\x00abff"), "BLOB"), "X'00abff'");
+        assert_eq!(lite(json!("\\x"), "blob"), "X''");
+        assert_eq!(pg(json!("\\xzz"), "bytea"), r"'\xzz'", "not hex: as text");
+        assert_eq!(pg(json!("\\x00"), "text"), r"'\x00'", "only binary columns");
+        assert_eq!(pg(json!("{\"a\": 1}"), "jsonb"), r#"'{"a": 1}'"#);
+        assert_eq!(pg(json!([1, "a"]), "text"), r#"'[1,"a"]'"#);
+    }
+
+    #[test]
+    fn identifiers_are_quoted_and_one_insert_per_row() {
+        assert_eq!(quote_ident(r#"we"ird"#), r#""we""ird""#);
+        let mut out = String::new();
+        let rows = [vec![json!(1), json!("a")], vec![json!(2), json!(null)]];
+        insert_rows(
+            &mut out,
+            r#""s"."t""#,
+            &["id".into(), "Name".into()],
+            &["int4".into(), "text".into()],
+            rows.iter().map(Vec::as_slice),
+            Postgres,
+        );
+        assert_eq!(
+            out,
+            "INSERT INTO \"s\".\"t\" (\"id\", \"Name\") VALUES (1, 'a');\nINSERT INTO \"s\".\"t\" (\"id\", \"Name\") VALUES (2, NULL);"
+        );
+    }
+
+    #[test]
+    fn decimal_literals_are_plain_numbers_only() {
+        for ok in ["0", "-1", "3.50", "1e+21", "2E-7", "10."] {
+            assert!(is_decimal_literal(ok), "{ok}");
+        }
+        for bad in [
+            "", "-", ".5", "1e", "1e+", "Infinity", "1 OR 1=1", "0x1f", "1,000",
+        ] {
+            assert!(!is_decimal_literal(bad), "{bad}");
+        }
     }
 }
 

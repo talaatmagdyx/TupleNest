@@ -1413,6 +1413,10 @@ pub struct StoredResult {
     /// The last sort asked for — (column, descending) — and its row order.
     /// Kept so paging a sorted grid sorts once, not once per page.
     order: Option<(usize, bool, Vec<u32>)>,
+    /// The last quick filter (lower-cased) and the rows it matches, in server
+    /// order. Kept for the same reason as `order`: a filtered grid pages
+    /// through it, and scanning the store once per page would be wasted work.
+    filter: Option<(String, Vec<u32>)>,
 }
 
 /// How the grid wants its rows ordered.
@@ -1464,6 +1468,111 @@ impl StoredResult {
             .map(|(_, _, o)| o.as_slice())
             .unwrap_or(&[]))
     }
+
+    /// The rows the quick filter `needle` (already lower-cased, not empty)
+    /// matches, in server order, computed on first use.
+    fn matches_for(&mut self, needle: &str) -> Result<&[u32], String> {
+        let fresh = matches!(&self.filter, Some((n, _)) if n == needle);
+        if !fresh {
+            self.filter = None;
+            let mut hits = Vec::new();
+            self.store
+                .for_each(|i, row| {
+                    if row_matches(row, needle) {
+                        hits.push(i as u32);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            hits.shrink_to_fit();
+            self.filter = Some((needle.to_owned(), hits));
+        }
+        Ok(self
+            .filter
+            .as_ref()
+            .map(|(_, m)| m.as_slice())
+            .unwrap_or(&[]))
+    }
+
+    /// Store indexes of view rows `[offset, offset + limit)`, where the view
+    /// is the result sorted by `sort` and narrowed by `filter`. `None` when
+    /// there is neither, and the view is the store itself.
+    fn view_ids(
+        &mut self,
+        offset: usize,
+        limit: usize,
+        sort: Option<&SortSpec>,
+        filter: Option<&str>,
+    ) -> Result<Option<Vec<usize>>, String> {
+        let slice = |ids: &[u32]| -> Vec<usize> {
+            let start = offset.min(ids.len());
+            let end = offset.saturating_add(limit).min(ids.len());
+            ids[start..end].iter().map(|&i| i as usize).collect()
+        };
+        match (sort, filter) {
+            (None, None) => Ok(None),
+            (Some(sort), None) => Ok(Some(slice(self.order_for(sort)?))),
+            (None, Some(needle)) => Ok(Some(slice(self.matches_for(needle)?))),
+            (Some(sort), Some(needle)) => {
+                // Membership as a bitmap, then the sorted order walked through
+                // it: both cached orders are reused, nothing is sorted again.
+                let mut keep = vec![false; self.store.stored()];
+                for &i in self.matches_for(needle)? {
+                    if let Some(k) = keep.get_mut(i as usize) {
+                        *k = true;
+                    }
+                }
+                Ok(Some(
+                    self.order_for(sort)?
+                        .iter()
+                        .filter(|&&i| keep.get(i as usize) == Some(&true))
+                        .skip(offset)
+                        .take(limit)
+                        .map(|&i| i as usize)
+                        .collect(),
+                ))
+            }
+        }
+    }
+}
+
+/// A quick filter as the store compares it: trimmed and lower-cased, or none.
+fn filter_needle(filter: Option<&str>) -> Option<String> {
+    filter
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// A cell as the grid shows it (`cellText`): NULL as `null`, text as it is,
+/// numbers as JavaScript writes them, JSON compact.
+fn display_text(v: &serde_json::Value) -> std::borrow::Cow<'_, str> {
+    match v {
+        serde_json::Value::Null => "null".into(),
+        serde_json::Value::String(s) => s.as_str().into(),
+        other => {
+            let mut out = String::new();
+            crate::export::js_json(&mut out, other, None);
+            out.into()
+        }
+    }
+}
+
+/// Does any cell of a stored row contain `needle` (lower-cased), ignoring
+/// case? Compared against the text the grid shows, so what matches is what
+/// the user can see in the row.
+pub(crate) fn row_matches(row: &str, needle: &str) -> bool {
+    let Ok(cells) = serde_json::from_str::<Vec<serde_json::Value>>(row) else {
+        return false;
+    };
+    cells.iter().any(|c| {
+        let text = display_text(c);
+        // Most cells are ASCII; lower-casing them needs no Unicode tables.
+        if text.is_ascii() {
+            text.to_ascii_lowercase().contains(needle)
+        } else {
+            text.to_lowercase().contains(needle)
+        }
+    })
 }
 
 /// Hard cap on rows kept for scrolling. A plain read stops at it on the
@@ -1503,6 +1612,7 @@ impl<'a> StoreSink<'a> {
                 columns: Vec::new(),
                 store: tuplenest_result_stream::RowStore::with_budget(cap, RESULT_STORE_BYTES),
                 order: None,
+                filter: None,
             }),
             previous,
         }
@@ -2852,10 +2962,139 @@ pub async fn pg_rows(
     offset: usize,
     limit: usize,
     sort: Option<SortSpec>,
+    filter: Option<String>,
 ) -> Result<Box<serde_json::value::RawValue>, String> {
     let mut guard = state.result.lock().map_err(|_| "result lock poisoned")?;
     let stored = guard.as_mut().ok_or("no result")?;
-    page(stored, offset, limit, sort.as_ref())
+    page_view(stored, offset, limit, sort.as_ref(), filter.as_deref())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterOut {
+    /// Stored rows with a cell containing the text.
+    matches: usize,
+    /// Stored rows looked at: every one.
+    total: usize,
+}
+
+/// The grid's quick filter: how many stored rows have a cell containing
+/// `filter`, ignoring case. The grid then pages the matches with `pg_rows`
+/// and the same `filter`.
+///
+/// Over the backend's store, not the rows in the WebView: those are a few
+/// blocks of a result of up to 20,000 rows, and a filter over them would
+/// miss everything scrolled past.
+#[tauri::command]
+pub async fn pg_rows_filter(
+    state: tauri::State<'_, PgState>,
+    filter: String,
+) -> Result<FilterOut, String> {
+    let mut guard = state.result.lock().map_err(|_| "result lock poisoned")?;
+    let stored = guard.as_mut().ok_or("no result")?;
+    filter_count(stored, &filter)
+}
+
+fn filter_count(stored: &mut StoredResult, filter: &str) -> Result<FilterOut, String> {
+    let total = stored.store.stored();
+    let matches = match filter_needle(Some(filter)) {
+        None => total,
+        Some(needle) => stored.matches_for(&needle)?.len(),
+    };
+    Ok(FilterOut { matches, total })
+}
+
+/// What a "Copy as…" on a selection of grid rows asks for.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyRowsSpec {
+    kind: crate::export::CopyKind,
+    mode: crate::export::Mode,
+    /// View rows `[start, end)`, in the grid's order: sorted and filtered.
+    start: usize,
+    end: usize,
+    sort: Option<SortSpec>,
+    filter: Option<String>,
+    /// The INSERT target as it is to be written, already quoted.
+    table: Option<String>,
+    /// "sqlite" for SQLite's literals; anything else is PostgreSQL.
+    engine: Option<String>,
+}
+
+/// The selected rows as one document for the clipboard, at most `cap` of
+/// them. Returns the text and how many rows it holds.
+pub fn copy_rows(
+    state: &PgState,
+    spec: &CopyRowsSpec,
+    cap: usize,
+) -> Result<(String, usize), String> {
+    let mut guard = state.result.lock().map_err(|_| "result lock poisoned")?;
+    let stored = guard.as_mut().ok_or("no result")?;
+    copy_rows_from(stored, spec, cap)
+}
+
+fn copy_rows_from(
+    stored: &mut StoredResult,
+    spec: &CopyRowsSpec,
+    cap: usize,
+) -> Result<(String, usize), String> {
+    use crate::export::{CopyKind, Dialect, Kind};
+    let limit = spec.end.saturating_sub(spec.start).min(cap);
+    let needle = filter_needle(spec.filter.as_deref());
+    let rows = match stored.view_ids(spec.start, limit, spec.sort.as_ref(), needle.as_deref())? {
+        None => stored.store.window(spec.start, limit),
+        Some(ids) => stored.store.gather(&ids),
+    }
+    .map_err(|e| e.to_string())?;
+    let parsed: Vec<Vec<serde_json::Value>> = rows
+        .iter()
+        .map(|r| serde_json::from_str(r).unwrap_or_default())
+        .collect();
+    drop(rows);
+    let names: Vec<String> = stored.columns.iter().map(|(n, _)| n.clone()).collect();
+    let mut out = String::new();
+    match spec.kind {
+        CopyKind::Csv | CopyKind::Md => {
+            let kind = if spec.kind == CopyKind::Csv {
+                Kind::Csv
+            } else {
+                Kind::Md
+            };
+            out.push_str(&crate::export::prefix(kind, &names, spec.mode));
+            crate::export::rows(
+                &mut out,
+                kind,
+                &names,
+                &[],
+                parsed.iter().map(Vec::as_slice),
+                true,
+                spec.mode,
+            );
+        }
+        CopyKind::Insert => {
+            let types: Vec<String> = stored.columns.iter().map(|(_, t)| t.clone()).collect();
+            let dialect = if spec.engine.as_deref() == Some("sqlite") {
+                Dialect::Sqlite
+            } else {
+                Dialect::Postgres
+            };
+            let table = spec
+                .table
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or(crate::export::INSERT_PLACEHOLDER);
+            crate::export::insert_rows(
+                &mut out,
+                table,
+                &names,
+                &types,
+                parsed.iter().map(Vec::as_slice),
+                dialect,
+            );
+        }
+    }
+    Ok((out, parsed.len()))
 }
 
 /// Rows `[offset, offset + limit)` of the stored result, in the server's
@@ -3001,16 +3240,23 @@ fn page(
     limit: usize,
     sort: Option<&SortSpec>,
 ) -> Result<Box<serde_json::value::RawValue>, String> {
+    page_view(stored, offset, limit, sort, None)
+}
+
+/// A page of the view: sorted by `sort`, narrowed to the rows matching the
+/// quick `filter`.
+fn page_view(
+    stored: &mut StoredResult,
+    offset: usize,
+    limit: usize,
+    sort: Option<&SortSpec>,
+    filter: Option<&str>,
+) -> Result<Box<serde_json::value::RawValue>, String> {
     let limit = limit.min(1_000);
-    let rows = match sort {
+    let needle = filter_needle(filter);
+    let rows = match stored.view_ids(offset, limit, sort, needle.as_deref())? {
         None => stored.store.window(offset, limit),
-        Some(sort) => {
-            let order = stored.order_for(sort)?;
-            let start = offset.min(order.len());
-            let end = offset.saturating_add(limit).min(order.len());
-            let ids: Vec<usize> = order[start..end].iter().map(|&i| i as usize).collect();
-            stored.store.gather(&ids)
-        }
+        Some(ids) => stored.store.gather(&ids),
     }
     .map_err(|e| e.to_string())?;
     // Joined straight from the store: the rows are already JSON. The same
@@ -4296,6 +4542,7 @@ mod tests {
                 columns: vec![("n".into(), "int4".into())],
                 store: tuplenest_result_stream::RowStore::new(10),
                 order: None,
+                filter: None,
             };
             stored.store.push(&serde_json::json!([1]).to_string());
             StdMutex::new(Some(stored))
@@ -4584,6 +4831,7 @@ mod tests {
             columns: vec![("n".into(), "int4".into()), ("s".into(), "text".into())],
             store: tuplenest_result_stream::RowStore::new(10_000).with_layout(128, 2_048),
             order: None,
+            filter: None,
         };
         let row = |i: usize| serde_json::json!([(i * 7_919) % 3_001, format!("r{i}")]);
         for i in 0..3_000 {
@@ -4628,6 +4876,7 @@ mod tests {
             columns: vec![("s".into(), "text".into()), ("n".into(), "numeric".into())],
             store: tuplenest_result_stream::RowStore::new(10),
             order: None,
+            filter: None,
         };
         for row in [
             serde_json::json!(["a", "1.5"]),
@@ -4660,6 +4909,7 @@ mod tests {
             columns: vec![("n".into(), "numeric".into()), ("s".into(), "text".into())],
             store: tuplenest_result_stream::RowStore::new(10),
             order: None,
+            filter: None,
         };
         for row in [
             serde_json::json!(["100.00", "b"]),
@@ -4690,6 +4940,121 @@ mod tests {
                 .unwrap()
                 .get()
                 == "[]"
+        );
+    }
+
+    fn filter_fixture() -> StoredResult {
+        let mut stored = StoredResult {
+            columns: vec![
+                ("id".into(), "int4".into()),
+                ("name".into(), "text".into()),
+                ("score".into(), "float8".into()),
+                ("doc".into(), "jsonb".into()),
+            ],
+            store: tuplenest_result_stream::RowStore::new(100),
+            order: None,
+            filter: None,
+        };
+        for row in [
+            serde_json::json!([3, "Émile Zola", 1.0, "{\"tag\":\"Novel\"}"]),
+            serde_json::json!([1, "ada lovelace", 2.5, null]),
+            serde_json::json!([2, "ALAN turing", null, "{\"tag\":\"math\"}"]),
+            serde_json::json!([4, "grace", 10, null]),
+        ] {
+            stored.store.push(&row.to_string());
+        }
+        stored
+    }
+
+    #[test]
+    fn the_quick_filter_matches_any_cell_ignoring_case() {
+        let mut stored = filter_fixture();
+        let count = |s: &mut StoredResult, f: &str| filter_count(s, f).unwrap().matches;
+        assert_eq!(count(&mut stored, "LA"), 3, "Zola, lovelace, ALAN");
+        assert_eq!(count(&mut stored, "Alan"), 1);
+        assert_eq!(count(&mut stored, "émile"), 1, "non-ASCII case folding");
+        assert_eq!(count(&mut stored, "novel"), 1, "inside a json document");
+        assert_eq!(
+            count(&mut stored, "2.5"),
+            1,
+            "a number as the grid shows it"
+        );
+        // 1.0 is shown as 1, as JavaScript writes it, so "1.0" is not there.
+        assert_eq!(count(&mut stored, "1.0"), 0);
+        assert_eq!(count(&mut stored, "null"), 3, "NULL is shown as null");
+        assert_eq!(count(&mut stored, "   "), 4, "blank is no filter");
+        assert_eq!(count(&mut stored, "zzz"), 0);
+        assert_eq!(filter_count(&mut stored, "x").unwrap().total, 4);
+    }
+
+    #[test]
+    fn filtered_pages_are_the_matches_sorted_or_in_server_order() {
+        let mut stored = filter_fixture();
+        let ids = |p: Box<serde_json::value::RawValue>| -> Vec<i64> {
+            serde_json::from_str::<Vec<Vec<serde_json::Value>>>(p.get())
+                .unwrap()
+                .iter()
+                .map(|r| r[0].as_i64().unwrap())
+                .collect()
+        };
+        let by = |column, desc| SortSpec { column, desc };
+        // "ce" is in lovelace (1) and grace (4).
+        let p = page_view(&mut stored, 0, 10, None, Some(" CE ")).unwrap();
+        assert_eq!(ids(p), vec![1, 4], "server order, trimmed");
+        let p = page_view(&mut stored, 0, 10, Some(&by(0, true)), Some("ce")).unwrap();
+        assert_eq!(ids(p), vec![4, 1], "sorted, then filtered");
+        let p = page_view(&mut stored, 1, 1, Some(&by(0, true)), Some("ce")).unwrap();
+        assert_eq!(ids(p), vec![1], "offset applies to the filtered view");
+        let p = page_view(&mut stored, 0, 10, None, Some("")).unwrap();
+        assert_eq!(ids(p), vec![3, 1, 2, 4], "empty filter is every row");
+    }
+
+    #[test]
+    fn copied_rows_follow_the_view_and_the_cap() {
+        let mut stored = filter_fixture();
+        let spec = |kind, start, end, filter: Option<&str>| CopyRowsSpec {
+            kind,
+            mode: crate::export::Mode::Raw,
+            start,
+            end,
+            sort: Some(SortSpec {
+                column: 0,
+                desc: false,
+            }),
+            filter: filter.map(String::from),
+            table: None,
+            engine: None,
+        };
+        use crate::export::CopyKind;
+        let (csv, n) = copy_rows_from(&mut stored, &spec(CopyKind::Csv, 0, 2, None), 10).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(
+            csv,
+            "id,name,score,doc\n1,ada lovelace,2.5,\n2,ALAN turing,,\"{\"\"tag\"\":\"\"math\"\"}\""
+        );
+        let (md, n) =
+            copy_rows_from(&mut stored, &spec(CopyKind::Md, 0, 9, Some("grace")), 10).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(
+            md,
+            "| id | name | score | doc |\n| --- | --- | --- | --- |\n| 4 | grace | 10 |  |"
+        );
+        let (_, n) = copy_rows_from(&mut stored, &spec(CopyKind::Csv, 0, 4, None), 3).unwrap();
+        assert_eq!(n, 3, "the clipboard cap holds");
+        let (sql, n) =
+            copy_rows_from(&mut stored, &spec(CopyKind::Insert, 2, 3, None), 10).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(
+            sql,
+            r#"INSERT INTO "table_name" ("id", "name", "score", "doc") VALUES (3, 'Émile Zola', 1, '{"tag":"Novel"}');"#
+        );
+        let mut s = spec(CopyKind::Insert, 0, 1, None);
+        s.table = Some(r#""public"."users""#.into());
+        s.engine = Some("sqlite".into());
+        let (sql, _) = copy_rows_from(&mut stored, &s, 10).unwrap();
+        assert!(
+            sql.starts_with(r#"INSERT INTO "public"."users" ("id""#),
+            "{sql}"
         );
     }
 

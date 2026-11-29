@@ -475,19 +475,38 @@ async fn copy_result_text(
     off_runtime(move || {
         let pg = app.state::<pg::PgState>();
         let (text, rows) = pg::export_document(&pg, kind, mode, limit.min(COPY_ROW_MAX))?;
-        // One clipboard for the life of the app: on X11 and Wayland the text
-        // is served by whoever set it, and is gone once that handle drops.
-        static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> =
-            std::sync::Mutex::new(None);
-        let mut slot = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_none() {
-            *slot = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
-        }
-        let clipboard = slot.as_mut().expect("set just above");
-        clipboard.set_text(text).map_err(|e| e.to_string())?;
+        set_clipboard(text)?;
         Ok(rows)
     })
     .await
+}
+
+/// Put selected grid rows on the clipboard as CSV, Markdown or INSERT
+/// statements, and return how many rows that was. The rows are read from the
+/// store in the grid's order (sorted, filtered), so a selection reaching past
+/// what the WebView holds is copied whole — up to the same 10,000-row cap.
+#[tauri::command]
+async fn copy_rows_text(app: tauri::AppHandle, spec: pg::CopyRowsSpec) -> Result<usize, String> {
+    off_runtime(move || {
+        let pg = app.state::<pg::PgState>();
+        let (text, rows) = pg::copy_rows(&pg, &spec, COPY_ROW_MAX)?;
+        set_clipboard(text)?;
+        Ok(rows)
+    })
+    .await
+}
+
+/// The system clipboard, set from this process.
+fn set_clipboard(text: String) -> Result<(), String> {
+    // One clipboard for the life of the app: on X11 and Wayland the text
+    // is served by whoever set it, and is gone once that handle drops.
+    static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+    let mut slot = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    let clipboard = slot.as_mut().expect("set just above");
+    clipboard.set_text(text).map_err(|e| e.to_string())
 }
 
 /// Abandon an export and remove what was written.
@@ -719,6 +738,7 @@ fn main() {
             export_begin,
             export_result_page,
             copy_result_text,
+            copy_rows_text,
             export_finish,
             export_abort,
             settings_get,
@@ -771,6 +791,7 @@ fn main() {
             pg::pg_dry_run,
             pg::pg_query_read,
             pg::pg_rows,
+            pg::pg_rows_filter,
             pg::pg_chart,
             pg::pg_metadata,
             pg::pg_metadata_cached,
