@@ -16,6 +16,33 @@ Screenshots are from the app, taken on the demo data described in
   timeout, enforced by the server.
 - **Transactions:** *Begin transaction* opens one owned by that tab. Another
   tab can't commit it, and closing a tab mid-transaction asks first.
+- **Dry run:** for one `INSERT`, `UPDATE`, `DELETE` or `MERGE`, *Dry run*
+  (next to Run) runs the statement and rolls it back. The result is labelled
+  "Dry run, rolled back: N rows would change", with the rows it touched:
+  new values for an `UPDATE`, the rows that would go for a `DELETE`, the new
+  rows for an `INSERT`. `RETURNING *` is added unless the statement has its
+  own `RETURNING`, which is left alone. At most the first 100 rows are kept;
+  the count is the server's, of every row. *Run for real* then runs the same
+  statement through the normal Run path, guard included.
+  - It begins a transaction and rolls it back. If one is already open, it
+    sets a savepoint in it and rolls back to that, so your earlier work in the
+    transaction stays; a transaction owned by another tab is refused. The
+    rollback happens on error and on cancel too, inside the app's core, so
+    reloading the window can't leave it open. If a rollback ever fails, the
+    app says so and shows the transaction as open.
+  - **It is a real execution.** It takes the same locks and fires triggers,
+    sequences advance, and anything done outside the transaction (`NOTIFY`,
+    `dblink`, writes by functions over other connections, external calls) is
+    not undone.
+  - On production and staging the guard asks first, as for Run, and the audit
+    log records the statement before it runs, marked `-- tuplenest:dry-run`.
+    History marks it too.
+  - Not offered on read-only connections. Several statements, `TRUNCATE` and
+    DDL are refused. `MERGE` returns rows from PostgreSQL 17; before that the
+    dry run shows the count only. SQLite needs 3.35 for `RETURNING` (the
+    bundled SQLite is newer). SQLite rolls back a whole open transaction when
+    a write in it is cancelled; if that happens during a dry run, the app
+    tells you.
 
 ## Results
 

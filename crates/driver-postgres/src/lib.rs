@@ -204,6 +204,7 @@ async fn cancel_with(token: CancelToken, setup: &TlsSetup) -> Result<(), tokio_p
         Some(mk) => token.cancel_query(mk).await,
     }
 }
+use tuplenest_driver_api::dry_run;
 use tuplenest_driver_api::*;
 
 /// Rows per streamed batch. Bounds memory: only one batch is materialized
@@ -418,6 +419,8 @@ pub struct PostgresSession {
     /// The profile is read-only: every statement is checked against the
     /// server's own transaction state first (see `ensure_read_only`).
     read_only: bool,
+    /// `server_version_num`, read at connect (0 when it could not be read).
+    server_version: i32,
 }
 
 /// A cloneable handle that can cancel the session's running query without
@@ -891,6 +894,131 @@ impl PostgresSession {
             }
         }
     }
+
+    /// Whether this session was opened for a read-only profile.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// `server_version_num` as read at connect, e.g. 170002.
+    pub fn server_version_num(&self) -> i32 {
+        self.server_version
+    }
+
+    /// Tests only: behave as if the server were this version, to exercise a
+    /// path (MERGE without RETURNING) the server running the tests does not
+    /// take by itself.
+    #[doc(hidden)]
+    pub fn pretend_server_version_num(&mut self, v: i32) {
+        self.server_version = v;
+    }
+
+    /*
+     * A dry run (see `tuplenest_driver_api::dry_run`), in one call:
+     *
+     *   BEGIN                      -- inside the user's transaction instead:
+     *                              --   SAVEPOINT tuplenest_dry_run_<id>
+     *   <the statement [RETURNING *]>
+     *   ROLLBACK                   -- or: ROLLBACK TO SAVEPOINT …;
+     *                              --     RELEASE SAVEPOINT …
+     *
+     * The rollback is sent whatever the statement did: it succeeded, failed
+     * (a constraint, a cancel through the session's cancel key, a statement
+     * timeout), or the sink refused its rows. A rollback that fails is tried
+     * once more (a cancel that arrived late could have hit it), and if it
+     * still fails that is the error returned, whatever the statement did:
+     * `DRY_RUN_NOT_ROLLED_BACK`, never an ordinary statement error.
+     *
+     * Rolling back to a savepoint also clears an error the statement raised
+     * inside the user's transaction, so their earlier work is intact and the
+     * transaction usable. A transaction that had already failed before the
+     * dry run is refused: a SAVEPOINT cannot be set in it.
+     *
+     * The app runs this to completion under the session lock; a cancel is
+     * the server-side cancel key, which ends the statement, not this call. If
+     * the process dies instead, the connection closes and the server rolls
+     * the transaction back.
+     */
+    pub async fn dry_run(
+        &mut self,
+        request: DryRunRequest,
+        sink: &dyn BatchSink,
+    ) -> Result<DryRunSummary, Box<DriverError>> {
+        if self.read_only {
+            return Err(dry_run::read_only_refusal().into());
+        }
+        let inside = self.server_in_transaction().await?;
+        if inside && self.transaction_failed().await {
+            return Err(DriverError::new(
+                ErrorCategory::Internal,
+                "The open transaction has already failed",
+            )
+            .with_explanation(
+                "A statement in it failed, so it accepts nothing until it is rolled back. \
+                 Roll it back, then dry-run again; nothing was run.",
+            )
+            .into());
+        }
+        let DryRunRequest {
+            query,
+            verb,
+            with_returning,
+        } = request;
+        let (sql, rows) = match with_returning {
+            None => (query.sql.clone(), DryRunRows::Own),
+            Some(_) if verb == DmlVerb::Merge && !merge_can_return(self.server_version) => {
+                (query.sql.clone(), DryRunRows::CountOnly)
+            }
+            Some(s) => (s, DryRunRows::Added),
+        };
+        let (scope, open, undo) = if inside {
+            let name = dry_run::savepoint_name(&query);
+            (
+                DryRunScope::Savepoint,
+                format!("SAVEPOINT {name}"),
+                format!("ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}"),
+            )
+        } else {
+            (
+                DryRunScope::Transaction,
+                "BEGIN".to_string(),
+                "ROLLBACK".to_string(),
+            )
+        };
+        self.client
+            .batch_execute(&open)
+            .await
+            .map_err(normalize_error)?;
+        let ran = self
+            .execute(
+                QueryRequest {
+                    sql,
+                    // Every row is counted; the sink keeps the ones it wants.
+                    row_limit: 0,
+                    ..query
+                },
+                sink,
+            )
+            .await;
+        let mut undone = self.client.batch_execute(&undo).await;
+        if undone.is_err() && !self.client.is_closed() {
+            undone = self.client.batch_execute(&undo).await;
+        }
+        if let Err(e) = undone {
+            return Err(dry_run::not_rolled_back(scope, &normalize_error(e)).into());
+        }
+        Ok(DryRunSummary {
+            execution: ran?,
+            scope,
+            rows,
+        })
+    }
+}
+
+/// `MERGE … RETURNING` arrived in PostgreSQL 17. Before it, a MERGE dry run
+/// shows the count only.
+pub fn merge_can_return(server_version_num: i32) -> bool {
+    server_version_num >= 170_000
 }
 
 /// What streaming a statement's rows found.
@@ -1100,6 +1228,7 @@ impl PostgresDriver {
             close_watch: Some(close_watch),
             in_transaction: None,
             read_only: config.read_only,
+            server_version: ver,
         })
     }
 }

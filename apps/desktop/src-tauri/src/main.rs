@@ -754,6 +754,7 @@ fn main() {
             pg::pg_connect,
             pg::pg_disconnect,
             pg::pg_query,
+            pg::pg_dry_run,
             pg::pg_query_read,
             pg::pg_rows,
             pg::pg_chart,

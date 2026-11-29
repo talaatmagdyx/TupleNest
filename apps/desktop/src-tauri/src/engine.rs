@@ -12,8 +12,9 @@
 
 use async_trait::async_trait;
 use tuplenest_driver_api::{
-    BatchSink, DatabaseSession, DriverError, ErrorCategory, ExecutionId, ExecutionSummary,
-    MetadataRequest, MetadataResponse, QueryRequest, TransactionId, TransactionOptions,
+    BatchSink, DatabaseSession, DriverError, DryRunRequest, DryRunSummary, ErrorCategory,
+    ExecutionId, ExecutionSummary, MetadataRequest, MetadataResponse, QueryRequest, TransactionId,
+    TransactionOptions,
 };
 use tuplenest_driver_postgres::{PgCancelHandle, PostgresSession};
 use tuplenest_driver_sqlite::{SqliteCancelHandle, SqliteSession};
@@ -123,6 +124,27 @@ impl Session {
         match self {
             Self::Postgres(s) => CancelHandle::Postgres(s.cancel_handle()),
             Self::Sqlite(s) => CancelHandle::Sqlite(s.cancel_handle()),
+        }
+    }
+
+    /// Was the session opened for a read-only profile?
+    pub fn is_read_only(&self) -> bool {
+        match self {
+            Self::Postgres(s) => s.is_read_only(),
+            Self::Sqlite(s) => s.is_read_only(),
+        }
+    }
+
+    /// Runs a write and rolls it back, in one driver call (see
+    /// `tuplenest_driver_api::dry_run`).
+    pub async fn dry_run(
+        &mut self,
+        request: DryRunRequest,
+        sink: &dyn BatchSink,
+    ) -> Result<DryRunSummary, Box<DriverError>> {
+        match self {
+            Self::Postgres(s) => s.dry_run(request, sink).await,
+            Self::Sqlite(s) => s.dry_run(request, sink).await,
         }
     }
 

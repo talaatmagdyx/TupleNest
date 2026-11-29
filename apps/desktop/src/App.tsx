@@ -50,7 +50,7 @@ import { matchShortcut } from "./lib/shortcuts";
 import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPanel";
 import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
 import AssistantSettings from "./settings/AssistantSettings";
-import { isConnectionLost, useQuery } from "./hooks/useQuery";
+import { isConnectionLost, isNotRolledBack, useQuery } from "./hooks/useQuery";
 import { defaultSearchPath } from "./lib/nodes";
 import { useTransaction } from "./hooks/useTransaction";
 import { serverInTransaction } from "./lib/tx";
@@ -96,6 +96,7 @@ import {
 } from "./pages/registry";
 import {
   coerceParam,
+  dryRunVerb,
   endsTransaction,
   EXPORT_CAPS,
   formatSQL,
@@ -275,6 +276,9 @@ export default function App() {
   const [paramValues, setParamValues] = useState<string[]>([]);
   /** The statement the parameter prompt is binding values for. */
   const [paramSql, setParamSql] = useState<string | null>(null);
+  /** The guard or the parameter prompt is open for a dry run, not a Run:
+   *  answering it carries on with the dry run. */
+  const [pendingDry, setPendingDry] = useState(false);
   const [connLostDetail, setConnLostDetail] = useState("");
   const [rowsInfo, setRowsInfo] = useState("");
   const [chart, setChart] = useState<{ title: string; sub: string; data: ChartDatum[] } | null>(null);
@@ -1032,7 +1036,7 @@ export default function App() {
   }, [tx.owner, tabs, activeTab]);
 
   const doRun = useCallback(
-    async (force = false, boundParams?: unknown[], sqlOverride?: string) => {
+    async (force = false, boundParams?: unknown[], sqlOverride?: string, dryRun = false) => {
       if (exportingRef.current) {
         showToast("Wait for the export to finish — it is still reading this result");
         return;
@@ -1046,18 +1050,31 @@ export default function App() {
       const editorSql = tabs[activeTab]?.sql ?? "";
       const sql = sqlOverride ?? editorSql;
       if (!connected) return;
+      if (dryRun) {
+        // The server would refuse the write; the button is not offered.
+        if (connectedTo?.readOnly) return showToast("Dry run is not offered on a read-only connection");
+        // It runs inside the open transaction (to a savepoint), so it is held
+        // to the owner rule like Commit and Rollback (TN-035).
+        const cur = tabs[activeTab];
+        if (tx.owner && cur && tx.owner.tabId !== cur.id) {
+          return showToast(`The open transaction belongs to ${tx.owner.tabName}. Dry-run from that tab.`.slice(0, 90));
+        }
+      }
       const wrong = endsTransaction(sql) ? notOwner() : null;
       if (wrong) return showToast(wrong.slice(0, 90));
       // The hook decides what is needed and reports back; App owns the
-      // overlays, so nothing here has to re-derive that from state.
-      const out = await query.run(sql, { env: connectedEnv, force, params: boundParams });
+      // overlays, so nothing here has to re-derive that from state. A dry run
+      // really executes, so it meets the same guard and prompt as Run.
+      const out = await query.run(sql, { env: connectedEnv, force, params: boundParams, dryRun });
       if (out.kind === "needs-guard") {
         setGuardSql(sql);
+        setPendingDry(dryRun);
         setOverlay("guard");
         return;
       }
       if (out.kind === "needs-params") {
         setParamSql(sql);
+        setPendingDry(dryRun);
         setParamValues(Array(out.count).fill(""));
         setOverlay("params");
         return;
@@ -1069,10 +1086,22 @@ export default function App() {
       if (endsTransaction(sql) && tx.inTx && !(await serverInTransaction())) tx.forget();
 
       setChart(null);
+      if (out.kind === "error" && dryRun && isNotRolledBack(out.message)) {
+        // Loud, and the transaction state shown as the server has it — as a
+        // failed Commit or Rollback does. Owned by this tab, which ran it.
+        const cur = tabs[activeTab];
+        const open = await serverInTransaction();
+        if (open && cur) tx.adopt({ tabId: cur.id, tabName: cur.name });
+        showToast(
+          open
+            ? "Dry run NOT rolled back: a transaction is still open. Roll it back."
+            : "Dry run NOT rolled back, but the server reports no open transaction",
+        );
+      }
       if (out.kind === "ok") {
         setResultTab("results");
         // The tab matches what the server just ran, so it is no longer dirty.
-        if (sql === editorSql) setTabs((ts) => {
+        if (sql === editorSql && !dryRun) setTabs((ts) => {
           const o = [...ts];
           if (o[activeTab]) o[activeTab] = { ...o[activeTab], dirty: false };
           return o;
@@ -1082,8 +1111,15 @@ export default function App() {
       }
       void refreshHistory();
     },
-    [tabs, activeTab, connected, connectedEnv, query, setTabs, refreshHistory, showToast, noticeLost, notOwner, tx]
+    [tabs, activeTab, connected, connectedEnv, connectedTo, query, setTabs, refreshHistory, showToast, noticeLost, notOwner, tx]
   );
+
+  /** Dry run: the statement runs and is rolled back, in one backend call. */
+  const doDryRun = useCallback(() => doRun(false, undefined, undefined, true), [doRun]);
+
+  /** Run for real what the dry run ran: the normal Run path, guard and all,
+   *  with the values it was run with. Never `force`. */
+  const runForReal = useCallback(() => doRun(false, ranParams, ranSql), [doRun, ranParams, ranSql]);
 
   /* ---------------- safe row editing ---------------- */
 
@@ -1100,7 +1136,11 @@ export default function App() {
 
   /** Whether the current result maps back to editable rows of exactly one table. */
   const editability = useMemo(
-    () => (result && result.columns.length > 0 ? analyzeEditability(ranSql, result.columns, catalog) : null),
+    // A dry run's rows were rolled back: nothing to edit.
+    () =>
+      result && result.columns.length > 0 && !result.dryRun
+        ? analyzeEditability(ranSql, result.columns, catalog)
+        : null,
     [result, ranSql, catalog]
   );
   const editTarget = editability?.editable ? editability.target : null;
@@ -1977,6 +2017,8 @@ export default function App() {
               resultTab={resultTab}
               onResultTab={pickResultTab}
               onRun={() => doRun()}
+              onDryRun={connected && !connectedTo?.readOnly && dryRunVerb(currentSql) ? doDryRun : undefined}
+              onRunForReal={runForReal}
               onCancel={doCancel}
               onBegin={doBegin}
               onCommit={doCommit}
@@ -2355,8 +2397,9 @@ export default function App() {
             const confirmed = guardSql;
             setGuardSql(null);
             setOverlay(null);
-            // Run exactly what the user confirmed, not the editor's text.
-            void doRun(true, undefined, confirmed);
+            // Run exactly what the user confirmed, not the editor's text, and
+            // as what was asked for: a dry run stays a dry run.
+            void doRun(true, undefined, confirmed, pendingDry);
           }}
         />
       )}
@@ -2399,7 +2442,7 @@ export default function App() {
             setOverlay(null);
             // Bind to the statement the prompt was opened for. The guard has
             // already been answered for it, which is why `force` is safe here.
-            void doRun(true, paramValues.map(coerceParam), paramSql ?? undefined);
+            void doRun(true, paramValues.map(coerceParam), paramSql ?? undefined, pendingDry);
           }}
           onCancel={() => setOverlay(null)}
         />

@@ -40,6 +40,21 @@ versions follow [Semantic Versioning](https://semver.org/).
   selected (from the size Ollama lists, or a tag such as `:0.5b`), *Ask about
   this plan* or a long *Explain* shows a one-line note that a larger model,
   or Claude, reads plans much better. Advice only; nothing is blocked.
+- **Dry run for writes.** A *Dry run* button next to Run, for one `INSERT`,
+  `UPDATE`, `DELETE` or `MERGE`, runs the statement and always rolls it back:
+  a transaction it began, or a savepoint in the one already open (owned by
+  this tab), on success, error and cancel alike, inside one backend command.
+  The result reads "Dry run, rolled back: N rows would change" and shows the
+  rows `RETURNING *` gives (the statement's own `RETURNING` is left alone),
+  the first 100. `MERGE` shows rows from PostgreSQL 17, the count only
+  before. *Run for real* runs it through the normal Run path. It is a real
+  execution: locks, triggers and sequences behave as usual, and `NOTIFY`,
+  `dblink` and other effects outside the transaction are not undone. The
+  guard asks first on production and staging, the audit log records it
+  before it runs marked `-- tuplenest:dry-run`, and history marks it.
+  Read-only connections are not offered it; several statements, `TRUNCATE`
+  and DDL are refused. A rollback that fails is reported as such, with the
+  transaction shown open.
 - **Ask the assistant about this plan.** A button in the Explain view, under
   a pasted plan, and above a result that is a typed `EXPLAIN` or SQLite
   `EXPLAIN QUERY PLAN`, sends that plan and the query for a review: the

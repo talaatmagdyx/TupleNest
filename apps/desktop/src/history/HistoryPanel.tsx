@@ -16,6 +16,17 @@ const GLYPH: Record<string, [string, string]> = {
   cancelled: ["⊘", "var(--tn-warning)"],
 };
 
+/** The first line pg.rs gives a dry run's history row (`DRY_RUN_MARKER`). */
+export const DRY_RUN_MARKER = "-- tuplenest:dry-run";
+
+/** A history row's SQL, split into whether it was a dry run and the
+ *  statement itself. On prod a dry run's row is the marker alone. */
+export function splitDryRun(sqlText: string | null): { dryRun: boolean; sql: string | null } {
+  if (sqlText === null || !sqlText.startsWith(DRY_RUN_MARKER)) return { dryRun: false, sql: sqlText };
+  const rest = sqlText.slice(DRY_RUN_MARKER.length).replace(/^\r?\n/, "");
+  return { dryRun: true, sql: rest.trim() ? rest : null };
+}
+
 /** History as a result-drawer tab (HUD design). */
 export default function HistoryPanel(p: HistoryPanelProps) {
   return (
@@ -36,7 +47,10 @@ export default function HistoryPanel(p: HistoryPanelProps) {
           </div>
         )}
         {p.items.map((h) => {
-          const hidden = h.sqlText === null;
+          // A dry run is labelled, and loads as the statement alone: the
+          // marker is a record of how it ran, not part of what to run.
+          const { dryRun, sql } = splitDryRun(h.sqlText);
+          const hidden = sql === null;
           const [glyph, color] = hidden ? ["—", "var(--tn-tm)"] : GLYPH[h.status];
           return (
             <div key={h.id} className="hist-row" title={h.errorText ?? h.sqlText ?? ""}>
@@ -45,9 +59,10 @@ export default function HistoryPanel(p: HistoryPanelProps) {
               </span>
               <span
                 className={`sqltxt ${hidden ? "hidden-prod" : ""}`}
-                onClick={() => h.sqlText && p.onLoad(h.sqlText)}
+                onClick={() => sql && p.onLoad(sql)}
               >
-                {h.sqlText ?? "(query text hidden — prod)"}
+                {dryRun && <span className="hist-dry">dry run</span>}
+                {sql ?? "(query text hidden — prod)"}
               </span>
               <span className="hmeta">
                 {h.status === "success" ? `${h.rowsReturned || h.rowsAffected || 0} rows` : h.status}

@@ -191,6 +191,20 @@ export type QueryResult = {
   /** Only on a `detached` run: its rows, inline, since the stored result
    *  `pg_rows` pages is left as it was. */
   rows?: unknown[][];
+  /** Only on a dry run (`pg_dry_run`): the statement ran and was rolled back.
+   *  `rowsAffected` is what it would change; the rows are what it returned. */
+  dryRun?: DryRunInfo;
+};
+
+/** What `pg_dry_run` says about how it ran and what it rolled back. */
+export type DryRunInfo = {
+  verb: "insert" | "update" | "delete" | "merge";
+  /** "transaction": one was begun and rolled back. "savepoint": the user's
+   *  open transaction was used, and only the savepoint was rolled back. */
+  scope: "transaction" | "savepoint";
+  /** "added": `RETURNING *` was added. "own": the statement's own RETURNING.
+   *  "countOnly": no rows could be returned (MERGE before PostgreSQL 17). */
+  rows: "added" | "own" | "countOnly";
 };
 
 // --- Health, search and partitions -----------------------------------------
