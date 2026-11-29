@@ -15,6 +15,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-dialog = "2"
+# The "long query finished" system notification. No existing mechanism
+# reaches the OS notification centre: WKWebView has no web Notification API.
+tauri-plugin-notification = "2"
 # Rust-side only: `copy_result_text` puts the text on the clipboard itself, so
 # it never crosses the IPC bridge. No JS package, no capability permission.
 # arboard directly, without its image support: the Tauri clipboard plugin

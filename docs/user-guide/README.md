@@ -388,6 +388,26 @@ notebook's connection is matched by name to one of your profiles, if you have
 one with that name. Links, files over 512 KB and files that are not UTF-8 are
 listed and not read.
 
+## Settings
+
+Open Settings with the gear in the title bar or the activity rail.
+**General** holds the theme, results and privacy notes, and
+**Notifications**:
+
+- **Notify when a long query finishes** (on by default): when a query or
+  script takes at least the threshold and ends while TupleNest is in the
+  background, the system shows a notification such as "Query finished in
+  42 s: 1,204 rows", "Query failed after 15 s" or "Query cancelled after
+  15 s". It never shows the SQL, a value or the error text. Clicking it brings
+  the TupleNest window back.
+- **Long means at least** *N* seconds: 10 by default, from 1 to 3,600.
+- The first time a notification is due, the system may ask whether TupleNest
+  may show notifications. If it says no, TupleNest does not ask again: the
+  setting reads *Blocked*, with how to allow it and a *Check again* button.
+
+The other sections are **Assistant**, **MCP server**, **Sharing**,
+**Shortcuts** and **About**, described in their own parts of this guide.
+
 ## Themes
 
 ![The light theme](../site/shots/screen-light.jpg)

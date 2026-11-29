@@ -6,6 +6,17 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A notification when a long query finishes.** A query or script that
+  runs at least 10 seconds (Settings › General › Notifications, 1 to 3,600)
+  and ends while the window is in the background shows a system
+  notification: "Query finished in 42 s: 1,204 rows", or failed, or
+  cancelled. Only timing, outcome and a row count: never the SQL, a value or
+  the error text. Clicking it focuses the window. On by default. Permission
+  is asked for at most once; a refusal is remembered, never re-asked, and
+  Settings says it is blocked. Uses the official notification plugin
+  (`tauri-plugin-notification` 2.8.1, `@tauri-apps/plugin-notification`
+  2.8.1), since WKWebView has no web Notification API, with only the
+  permission-check, permission-request and show permissions granted.
 - **Quick filter for results.** A box above the grid keeps the rows with a
   cell containing the text, in any column, ignoring case, and says "N of M
   rows match". It runs in the backend over every loaded row

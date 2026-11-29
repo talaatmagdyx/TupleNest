@@ -496,6 +496,15 @@ async fn copy_rows_text(app: tauri::AppHandle, spec: pg::CopyRowsSpec) -> Result
     .await
 }
 
+/// Show, restore and focus the main window.
+fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 /// The system clipboard, set from this process.
 fn set_clipboard(text: String) -> Result<(), String> {
     // One clipboard for the life of the app: on X11 and Wayland the text
@@ -672,7 +681,23 @@ fn main() {
         // nothing else — notably not `opener:default`, which would permit any
         // https:// URL the frontend cared to pass.
         .plugin(tauri_plugin_opener::init())
+        // The "long query finished" notification. WKWebView has no web
+        // Notification API, so this is the one way to reach the system's
+        // notifications on every platform. The capability grants checking and
+        // asking for permission and showing one; nothing that schedules,
+        // lists or removes them. The frontend sends only timing and counts.
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            // A click on a notification brings the window back: that is the
+            // only thing anyone clicking "Query finished" wants. Reported by
+            // the OS as far as it reports clicks (on Windows, only while the
+            // toast is on screen).
+            {
+                use tauri_plugin_notification::NotificationExt;
+                let handle = app.handle().clone();
+                app.notification()
+                    .on_action(move |_| focus_main_window(&handle))?;
+            }
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             // Lock the whole app-data tree to the owner (0700 on Unix) so no
@@ -1043,6 +1068,26 @@ mod capability_tests {
              moved or was renamed, update this scan — do not delete it, or the check below \
              silently starts asserting nothing"
         );
+    }
+
+    /// The notification plugin gets what the long-query notification uses
+    /// (the plugin's init script checks and asks permission; `notify` shows
+    /// one) and nothing that schedules, lists or removes notifications.
+    #[test]
+    fn notifications_are_granted_narrowly() {
+        let notification: BTreeSet<String> = granted_permissions()
+            .into_iter()
+            .filter(|p| p.starts_with("notification:"))
+            .collect();
+        let expected: BTreeSet<String> = [
+            "notification:allow-is-permission-granted",
+            "notification:allow-notify",
+            "notification:allow-request-permission",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(notification, expected);
     }
 
     #[test]

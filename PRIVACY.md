@@ -39,7 +39,7 @@ Windows, `~/.local/share/app.tuplenest.desktop` on Linux.
 | **Query history** | `<data>` SQLite | Newest 1,000. **On prod-tagged connections the SQL text is not recorded** — only timing, row counts, and status. On other environments the SQL is stored with a best-effort scrub of secret literals (`PASSWORD '…'`, `IDENTIFIED BY '…'`, `key=…`, connection-string URLs → `[REDACTED]`). Add a `-- tuplenest:no-history` comment to a statement to skip its history row entirely. When a query fails, only a reduced error is stored (title, SQLSTATE, category); the server's DETAIL/HINT — which can quote row values like `Key (email)=(…)` — is shown on screen but **not** written to disk. A dry run's row starts with `-- tuplenest:dry-run`; on prod that line is all it keeps, never the statement. A dry run's returned rows are never stored. |
 | **Audit log** | `<data>` SQLite | Separate from history and deliberately the opposite trade: on prod- and staging-tagged connections the SQL is **retained in full** (secret literals still scrubbed) so there is a record of what was run against them. This is an accountability record: `-- tuplenest:no-history` does **not** suppress it. If you do not want it, do not tag the connection prod or staging. Each row is written before its statement is sent, so it records what was submitted, including statements that then failed or were cut off; if the row cannot be written, the statement is not sent. A dry run really executes, so it is audited the same way, its SQL prefixed with `-- tuplenest:dry-run`. |
 | **Cached schema** | `<data>` SQLite | The shape of the database, so the explorer works offline: schema, table, column, constraint, type and routine names, with what describes them (column types and defaults, comments, enum labels, partition bounds). Not row data, and not query text: health figures, server activity, index usage, object sizes and search terms are live-only and are never stored. |
-| **Snippets, layout, settings** | `<data>` SQLite | Includes each connection's MCP access (off, read only, read and write) and the highest MCP access by environment. |
+| **Snippets, layout, settings** | `<data>` SQLite | Includes each connection's MCP access (off, read only, read and write) and the highest MCP access by environment, and the long-query notification's switch and threshold (and whether the system refused it permission). |
 | **Dashboards** | `<data>` SQLite | Names, the connection, the refresh interval, and each chart's title, kind and SQL. **Not their results**: a chart re-runs its query each time. |
 | **Notebooks** | `<data>` SQLite | Text, SQL and chart cells, and **the last result of each SQL cell, up to 200 rows**, so a notebook reopens as you left it. This is row data on disk, unencrypted. Delete the notebook (or clear the cell) to remove it. Export to Markdown writes it where you choose. |
 | **Backups** | wherever you choose; the list in `<data>` SQLite | `pg_dump` writes the file to the path you pick. The app records each run's connection, database, file path, status and size (the most recent runs), not the contents. |
@@ -85,6 +85,20 @@ apart:
   save yourself: a saved query, a notebook, a dashboard or an export. With
   the workspace folder on, a saved query or notebook is also a plain text
   file in that folder.
+
+## Notifications
+
+When a query or script runs at least as long as the threshold in Settings ›
+General › Notifications (10 seconds by default) and ends while TupleNest is
+not the focused window, the app shows one system notification. It is handed
+to the operating system's notification service on this computer (Notification
+Center, the Windows Action Center, a Linux notification daemon), which may
+keep it in its history and show it on a lock screen. So it says only **how
+long the run took, whether it finished, failed or was cancelled, and a row
+count**: "Query finished in 42 s: 1,204 rows". **Never the SQL, never a
+value, never an error message** (which can quote both), never the connection
+or database name. It makes no network connection. Turn it off with *Notify
+when a long query finishes*.
 
 ## Telemetry
 
