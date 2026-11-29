@@ -13,8 +13,22 @@ Screenshots are from the app, taken on the demo data described in
   press <kbd>F2</kbd> in the tab bar or the editor, to rename it in place.
   <kbd>Enter</kbd> or clicking away saves, <kbd>Esc</kbd> cancels. `.sql` is
   added if you leave it off. A name can't be empty, can't contain `/`, `\` or
-  control characters, and is at most 120 characters. Names last as long as
-  the tab; tabs are not restored after a restart.
+  control characters, and is at most 120 characters. Names come back with
+  the tab after a restart (below).
+- **Tabs reopen after a restart:** the tabs you had open come back in order,
+  with their names, their text (unsaved text too), which had unsaved changes,
+  and the tab you were on. Only text and names: results, connections (you
+  connect again yourself), open transactions and Explain state are not kept.
+  - The tabs are written to the app's local store a second after you stop
+    typing and when the window closes. Up to 50 tabs and 5 MB are kept; past
+    that the newest are kept and the app says so.
+  - The text is kept exactly as typed, not redacted, so anything you typed
+    into a tab — a password in an `ALTER ROLE`, say — stays on this computer
+    until you close the tab. See [PRIVACY.md](../../PRIVACY.md).
+  - Settings › General › *Reopen tabs after a restart* (on by default) turns
+    it off; turning it off deletes the kept tabs.
+  - If what was kept can't be read, it is ignored and the app opens with a
+    fresh tab.
 - **.sql files:** <kbd>⌘S</kbd> saves the tab to a file. The first time it
   asks where, suggesting the tab's name; after that it saves to the same file
   without asking, and the tab takes the file's name. <kbd>⇧⌘S</kbd> (*Save
@@ -30,8 +44,10 @@ Screenshots are from the app, taken on the demo data described in
     temporary file beside it, then a rename), keeps its permissions, and
     refuses a file that is a symbolic link. Files are limited to 10 MB, and a
     file that is not UTF-8 is refused with a message.
-  - The link between a tab and its file lasts for the session. After a
-    restart, <kbd>⌘S</kbd> asks where to save again.
+  - The link between a tab and its file lasts for the session; file paths
+    are never stored. After a restart the tab comes back with its name and
+    text, its tooltip says it was saved to a file, and its first
+    <kbd>⌘S</kbd> asks where to save, suggesting that name.
 - **Parameters:** `$1…$n` are bound as real parameters, never pasted into
   the text.
 - **Run and cancel:** <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Windows and Linux) runs. Cancel stops the statement on the

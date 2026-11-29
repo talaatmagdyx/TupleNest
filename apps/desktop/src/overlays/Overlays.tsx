@@ -663,6 +663,10 @@ function SettingRow(p: { title: string; help: string; children: React.ReactNode 
 export function Settings(p: {
   theme: "dark" | "light";
   onTheme: (t: "dark" | "light") => void;
+  /** The "Reopen tabs after a restart" switch (hooks/useTabRestore). Shown
+   *  only when `onRestoreTabs` is given. */
+  restoreTabs?: boolean;
+  onRestoreTabs?: (on: boolean) => void;
   /** Settings › Assistant (settings/AssistantSettings). A slot, like `mcp`,
    *  so this dialog makes no backend calls. */
   children?: React.ReactNode;
@@ -732,6 +736,25 @@ export function Settings(p: {
                     </div>
                   </SettingRow>
                 </div>
+                {p.onRestoreTabs && (
+                  <div className="set-group">
+                    <h3 className="set-h">Editor</h3>
+                    <SettingRow
+                      title="Reopen tabs after a restart"
+                      help="Tab names and text, unsaved text too, kept on this computer. Off deletes what is kept."
+                    >
+                      <button
+                        className={`toggle ${p.restoreTabs ? "on" : ""}`}
+                        role="switch"
+                        aria-checked={!!p.restoreTabs}
+                        aria-label="Reopen tabs after a restart"
+                        onClick={() => p.onRestoreTabs?.(!p.restoreTabs)}
+                      >
+                        <span className="knob" aria-hidden />
+                      </button>
+                    </SettingRow>
+                  </div>
+                )}
                 <div className="set-group">
                   <h3 className="set-h">Results</h3>
                   <SettingRow title="Default row limit" help="Applied to explorer select statements.">

@@ -31,6 +31,9 @@ export type QueryTabs = {
   /** A file read from disk: focus the tab already linked to it, or open a new
    *  one. Returns true when it was already open. */
   openFile: (file: { handle: string; name: string; text: string }) => boolean;
+  /** Replace every tab with ones reopened after a restart (lib/opentabs).
+   *  New ids, no file handles; `wasFile` marks the ones that had a file. */
+  restore: (tabs: { name: string; sql: string; dirty: boolean; wasFile: boolean }[], active: number) => void;
   setTabs: React.Dispatch<React.SetStateAction<QueryTab[]>>;
 };
 
@@ -40,8 +43,8 @@ export type QueryTabs = {
 export const fileDirty = (t: QueryTab, sql: string): boolean => t.savedSql !== undefined && sql !== t.savedSql;
 
 let seq = 0;
-/** Monotonic, process-local. Not persisted: tabs do not outlive the window,
- *  so neither do their names or their file handles. */
+/** Monotonic, process-local. Not persisted: a tab reopened after a restart
+ *  (lib/opentabs) gets a new id, and never its old file handle. */
 export const tabId = (): string => `tab-${++seq}`;
 
 export const FIRST_TAB: QueryTab = {
@@ -142,7 +145,9 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
   const markSaved = useCallback((id: string, file: { handle: string; name: string }, sql: string) => {
     setTabs((ts) =>
       ts.map((t) =>
-        t.id === id ? { ...t, file: file.handle, name: file.name, savedSql: sql, dirty: t.sql !== sql } : t,
+        t.id === id
+          ? { ...t, file: file.handle, name: file.name, savedSql: sql, dirty: t.sql !== sql, wasFile: undefined }
+          : t,
       ),
     );
   }, []);
@@ -173,6 +178,27 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
     return false;
   }, []);
 
+  const restore = useCallback(
+    (inits: { name: string; sql: string; dirty: boolean; wasFile: boolean }[], active: number) => {
+      if (inits.length === 0) return;
+      setTabs(
+        inits.map((t) => ({
+          id: tabId(),
+          name: t.name,
+          sql: t.sql,
+          dirty: t.dirty,
+          ...(t.wasFile ? { wasFile: true } : {}),
+        })),
+      );
+      setActiveTabRaw(Math.max(0, Math.min(active, inits.length - 1)));
+      // The next untitled tab is numbered past every reopened one, so ⌘T
+      // does not open a second `untitled-2.sql`.
+      const top = Math.max(0, ...inits.map((t) => Number(/^untitled-(\d+)\.sql$/.exec(t.name)?.[1] ?? 0)));
+      untitledSeq.current = Math.max(untitledSeq.current, top + 1);
+    },
+    [],
+  );
+
   return {
     tabs,
     activeTab,
@@ -186,6 +212,7 @@ export function useQueryTabs(initial: QueryTab[] = [FIRST_TAB]): QueryTabs {
     renameTab,
     markSaved,
     openFile,
+    restore,
     setTabs,
   };
 }

@@ -19,6 +19,7 @@ mod export;
 mod guard;
 mod mcp;
 mod notebooks;
+mod open_tabs;
 mod pg;
 mod share;
 mod sort;
@@ -63,6 +64,10 @@ fn reserved_setting(key: &str) -> Result<(), String> {
         || key == share::folder::SETTING
         || key == share::folder::MANIFEST_SETTING
         || key == mcp::env_caps::SETTINGS_KEY
+        // The open tabs and their switch: only the `open_tabs_*` and
+        // `restore_tabs_*` commands, so the caps hold and off always clears.
+        || key == tuplenest_workspace_store::OPEN_TABS_KEY
+        || key == tuplenest_workspace_store::RESTORE_TABS_KEY
     {
         return Err(format!(
             "the `{key}` setting is managed by its own commands"
@@ -723,6 +728,10 @@ fn main() {
             export_abort,
             settings_get,
             settings_set,
+            open_tabs::open_tabs_load,
+            open_tabs::open_tabs_save,
+            open_tabs::restore_tabs_get,
+            open_tabs::restore_tabs_set,
             layout_save,
             layout_load,
             history_list,

@@ -238,3 +238,38 @@ describe("useQueryTabs — files", () => {
     expect(result.current.tabs).toHaveLength(2);
   });
 });
+
+describe("useQueryTabs — reopening tabs after a restart", () => {
+  it("replaces the tabs in order, with the active one, dirty state and the file mark, and no handle", () => {
+    const { result } = renderHook(() => useQueryTabs());
+    act(() =>
+      result.current.restore(
+        [
+          { name: "untitled-4.sql", sql: "select 1", dirty: true, wasFile: false },
+          { name: "report.sql", sql: "select 2", dirty: false, wasFile: true },
+        ],
+        1,
+      ),
+    );
+    expect(result.current.tabs.map((t) => [t.name, t.sql, t.dirty, t.wasFile, t.file])).toEqual([
+      ["untitled-4.sql", "select 1", true, undefined, undefined],
+      ["report.sql", "select 2", false, true, undefined],
+    ]);
+    expect(result.current.activeTab).toBe(1);
+    expect(result.current.tabs.every((t) => t.id !== FIRST_TAB.id)).toBe(true);
+    // The next untitled tab is numbered past the reopened ones.
+    act(() => result.current.newTab());
+    expect(result.current.tabs[2].name).toBe("untitled-5.sql");
+    // Saving a former file tab links it again and drops the mark.
+    act(() => result.current.markSaved(result.current.tabs[1].id, { handle: "h1", name: "report.sql" }, "select 2"));
+    expect(result.current.tabs[1]).toMatchObject({ file: "h1", wasFile: undefined, dirty: false });
+  });
+
+  it("clamps an active index past the end, and ignores an empty list", () => {
+    const { result } = renderHook(() => useQueryTabs());
+    act(() => result.current.restore([], 0));
+    expect(result.current.tabs).toEqual([FIRST_TAB]);
+    act(() => result.current.restore([{ name: "a.sql", sql: "", dirty: false, wasFile: false }], 9));
+    expect(result.current.activeTab).toBe(0);
+  });
+});
