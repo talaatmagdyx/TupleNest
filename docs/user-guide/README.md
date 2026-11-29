@@ -44,6 +44,47 @@ Screenshots are from the app, taken on the demo data described in
     a write in it is cancelled; if that happens during a dry run, the app
     tells you.
 
+## Guard and locks
+
+- **The guard** asks before a destructive statement runs. On `prod` and
+  `staging` it asks about schema changes (`CREATE`, `ALTER`, `DROP`,
+  `TRUNCATE`, `REINDEX`, `VACUUM`, `CLUSTER`), `GRANT` and `REVOKE`, an
+  `UPDATE` or `DELETE` without a real `WHERE`, `MERGE`, `DO`, `CALL` and
+  `COPY … FROM`. For `DROP`,
+  `TRUNCATE` and every-row writes there you type the object's name back.
+  Elsewhere it asks only about those worst cases, and one click answers.
+- **Locks** (PostgreSQL, `prod` and `staging`): for a schema change the
+  dialog also says which lock the statement takes, what that lock blocks, and
+  a safer way to write it. It is read from the SQL text alone; when the text
+  can't settle it, it says "may take".
+
+  | Statement | Lock | Safer form |
+  |---|---|---|
+  | `CREATE INDEX` | SHARE: blocks writes | `CREATE INDEX CONCURRENTLY` |
+  | `DROP INDEX` | ACCESS EXCLUSIVE on the table | `DROP INDEX CONCURRENTLY` (one index, no `CASCADE`) |
+  | `REINDEX` | ACCESS EXCLUSIVE on the index, SHARE on the table | `REINDEX … CONCURRENTLY` |
+  | `ADD CONSTRAINT … FOREIGN KEY` | SHARE ROW EXCLUSIVE on both tables, and a check of every row | Add it `NOT VALID`, then `VALIDATE CONSTRAINT` |
+  | `ADD CONSTRAINT … CHECK` | ACCESS EXCLUSIVE, and a check of every row | Add it `NOT VALID`, then `VALIDATE CONSTRAINT` |
+  | `ALTER COLUMN … SET NOT NULL` | ACCESS EXCLUSIVE, and a scan | `CHECK (col IS NOT NULL) NOT VALID`, `VALIDATE`, `SET NOT NULL`, drop the check |
+  | `ALTER COLUMN … TYPE` | ACCESS EXCLUSIVE, often a rewrite | Explained (new column, backfill, swap); no rewrite |
+  | `ADD COLUMN … DEFAULT` | ACCESS EXCLUSIVE; a rewrite only for a volatile default | Explained; no rewrite |
+  | `VACUUM FULL`, `CLUSTER` | ACCESS EXCLUSIVE, a rewrite | `pg_repack` is named, as an external tool |
+  | `TRUNCATE`, `DROP TABLE` | ACCESS EXCLUSIVE | |
+
+  **Use the safer form** runs nothing. A one-statement form (adding
+  `CONCURRENTLY`) replaces the statement in the editor. The editor sends one
+  statement per Run, so a form of several statements opens **one new query
+  tab per step**, in order, named like `step 1 of 2 · add constraint NOT
+  VALID.sql`, with the first in front and your original tab left as it was.
+  Run the tabs in order; each goes through Run and the guard by itself.
+
+  For any ACCESS EXCLUSIVE lock, **Add lock_timeout** opens three such tabs:
+  `SET lock_timeout = '5s';`, your statement, then `RESET lock_timeout;`.
+  One session serves every tab, so the SET applies to step 2, which then
+  gives up after 5 seconds instead of queueing behind a long transaction
+  with every other query on the table queued behind it. The RESET puts the
+  session back.
+
 ## Results
 
 ![A query on a production connection with value bars in the results grid](../site/shots/screen-query-3.jpg)
