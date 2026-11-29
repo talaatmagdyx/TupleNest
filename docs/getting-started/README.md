@@ -2,33 +2,101 @@
 
 ## Install
 
-Download from the [releases page](https://github.com/talaatmagdyx/TupleNest/releases).
+Download from the [latest release](https://github.com/talaatmagdyx/TupleNest/releases/latest).
 Every platform is built from the same source by the release workflow in CI.
 
-| Platform | Files | Notes |
+| Platform | Download | Notes |
 |---|---|---|
-| **macOS** 10.15+ | `.dmg` for Apple Silicon or Intel | Drag TupleNest into Applications and launch it from there |
-| **Windows** 10+ | `.exe` (NSIS) or `.msi` | WebView2 is installed if it is missing |
-| **Linux** (glibc 2.35+) | `.AppImage`, `.deb`, `.rpm` | Needs `webkit2gtk-4.1`. Saving passwords needs a keyring daemon such as GNOME Keyring or KWallet |
-
-## First launch
+| **macOS** 10.15+, Apple Silicon (M1 and later) | `TupleNest_<version>_aarch64.dmg` | Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple M…" means Apple Silicon |
+| **macOS** 10.15+, Intel | `TupleNest_<version>_x64.dmg` | `x64` means Intel, not "64-bit". On Apple Silicon it would only run through Rosetta |
+| **Windows** 10+ | `TupleNest_<version>_x64-setup.exe` or `TupleNest_<version>_x64_en-US.msi` | WebView2 is installed if it is missing |
+| **Linux** (glibc 2.35+), x86-64 | `.deb` (Debian, Ubuntu), `.rpm` (Fedora, RHEL, openSUSE) or `.AppImage` (any) | Needs `webkit2gtk-4.1`. Saving passwords needs a keyring daemon such as GNOME Keyring or KWallet |
 
 The installers are not yet signed with an Apple Developer ID or a Windows
 code-signing certificate, and the macOS builds are not notarized. Both need
-paid certificates. Until then the OS warns once:
+paid certificates. So the OS warns the first time you open the app. The
+steps below include the one extra click. Because the OS can't vouch for the
+file, you can [verify the download](#verify-a-download) yourself first.
 
-- **macOS** may say the app "is damaged" or can't be checked. That is
-  Gatekeeper's message for a quarantined app without a trusted signature. Do
-  not move it to the Trash. Remove the quarantine flag and open it again:
+## Install and run
 
-  ```sh
-  xattr -dr com.apple.quarantine /Applications/TupleNest.app
-  ```
+### macOS
 
-- **Windows** SmartScreen shows "Windows protected your PC". Choose
-  **More info → Run anyway**.
+1. Download the `.dmg` for your Mac (see the table above).
+2. Open it: double-click it in Finder, or run
+   `open ~/Downloads/TupleNest_<version>_aarch64.dmg`. Typing the file's path
+   on its own gives "permission denied", because a `.dmg` is a disk image, not
+   a program.
+3. Drag **TupleNest** onto **Applications**. Choose **Replace** if an older
+   copy is there.
+4. Open TupleNest from Applications or Spotlight. macOS says it "could not
+   verify TupleNest is free of malware". Click **Done**, not Move to Trash.
+5. Open **System Settings → Privacy & Security**, scroll down to
+   "TupleNest was blocked…", click **Open Anyway**, and confirm with your
+   password or Touch ID.
+6. TupleNest opens. From now on it opens normally, and later versions arrive
+   as in-app updates.
 
-Because the OS can't vouch for the file, check it yourself (next section).
+Eject the TupleNest disk in Finder's sidebar, and delete the `.dmg`.
+
+**Instead of steps 4–5**, or if macOS says the app "is damaged" (Gatekeeper's
+message for a quarantined app without a trusted signature), remove the
+quarantine flag, then open the app:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/TupleNest.app
+```
+
+On macOS 14 and earlier you can also right-click the app → **Open** → **Open**.
+
+### Windows
+
+1. Download `TupleNest_<version>_x64-setup.exe` (or the `.msi`, for managed
+   installs).
+2. Run it. SmartScreen shows "Windows protected your PC": choose
+   **More info → Run anyway**.
+3. Finish the installer. It installs WebView2 if it is missing.
+4. Start **TupleNest** from the Start menu.
+
+### Linux
+
+Debian or Ubuntu (`.deb`):
+
+```sh
+sudo apt install ./TupleNest_<version>_amd64.deb
+```
+
+Fedora, RHEL or openSUSE (`.rpm`):
+
+```sh
+sudo dnf install ./TupleNest-<version>-1.x86_64.rpm     # openSUSE: sudo zypper install ./TupleNest-<version>-1.x86_64.rpm
+```
+
+Either way, start **TupleNest** from your app menu, or run `tuplenest-desktop`
+in a terminal. The package manager installs `webkit2gtk-4.1` if it is
+missing. The package is named `tuple-nest`, so it is removed with
+`sudo apt remove tuple-nest` or `sudo dnf remove tuple-nest`.
+
+Any distribution (`.AppImage`, nothing to install):
+
+```sh
+chmod +x TupleNest_<version>_amd64.AppImage
+./TupleNest_<version>_amd64.AppImage
+```
+
+If it says FUSE is missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04
+and later).
+
+### Uninstall
+
+- **macOS:** quit TupleNest and move it from Applications to the Trash.
+- **Windows:** **Settings → Apps → Installed apps → TupleNest → Uninstall**.
+- **Linux:** `sudo apt remove tuple-nest` or `sudo dnf remove tuple-nest`, or
+  delete the `.AppImage`.
+
+Uninstalling leaves your connections, history and settings in place.
+[PRIVACY.md](../../PRIVACY.md) lists where each file lives and how to delete
+it.
 
 ## Verify a download
 
