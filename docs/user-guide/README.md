@@ -193,6 +193,29 @@ Screenshots are from the app, taken on the demo data described in
 - **ER diagram:** built from the real foreign keys.
 - **Schema diff:** compares two databases and generates an `ALTER` script.
   Destructive lines are commented out, and the script is never run.
+- **Data dictionary:** **Export data dictionary…** in the command palette,
+  or right-click a schema (or the Explorer header, for the whole database).
+  It writes the connected database's structure as a document to read or
+  share. Structure only: no rows are read.
+  - **Scope:** the whole database or one schema, with or without views.
+  - **Format:** Markdown (`.md`), or one self-contained HTML file with its
+    styles inline and no scripts or external resources.
+  - **Contents:** a table of contents, then each schema and, for each table
+    and view, its kind and comment; its columns (name, type, nullable,
+    default, comment); its primary key, unique constraints, foreign keys
+    (linked to the table they reference, when that table is in the
+    document), check constraints and indexes; and the estimated row count
+    and size. PostgreSQL's row count is the planner's estimate
+    (`reltuples`) and its size is `pg_total_relation_size`. A partitioned
+    table shows the sum over its partitions; partitions are not listed on
+    their own. SQLite has no sizes, has a row estimate only if `ANALYZE` has
+    been run, and has no comments.
+  - **Large databases:** it is built page by page with a progress bar and
+    **Cancel export**, which removes the partial file. One document holds at
+    most 5,000 tables and views and 64 MB; what is left out is counted at the
+    top or the end of the document. Export one schema at a time to see the
+    rest.
+  - The file is chosen in the system save panel, as for every export.
 
 ## Pages
 

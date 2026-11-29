@@ -932,6 +932,202 @@ async fn live_metadata_schema_objects_columns_roundtrip() {
         .unwrap();
 }
 
+// --- Data dictionary (0.2.2) --------------------------------------------------
+
+/// Its own schema, dropped first (a panicking run never reaches its cleanup)
+/// and at the end.
+const DICT_FIXTURE: &[&str] = &[
+    "DROP SCHEMA IF EXISTS tuplenest_dict CASCADE",
+    "CREATE SCHEMA tuplenest_dict",
+    "CREATE TABLE tuplenest_dict.\"Users\" (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        email text NOT NULL UNIQUE,
+        note text DEFAULT 'it''s <b>&</b> | `x`',
+        score int CHECK (score >= 0),
+        twice int GENERATED ALWAYS AS (score * 2) STORED
+    )",
+    "COMMENT ON TABLE tuplenest_dict.\"Users\" IS 'People <script>alert(1)</script>'",
+    "COMMENT ON COLUMN tuplenest_dict.\"Users\".email IS 'login | contact'",
+    "CREATE TABLE tuplenest_dict.orders (
+        id serial PRIMARY KEY,
+        user_id bigint REFERENCES tuplenest_dict.\"Users\" (id) ON DELETE CASCADE,
+        status text NOT NULL CONSTRAINT status_ok CHECK (status IN ('new', 'done'))
+    )",
+    "CREATE INDEX orders_status ON tuplenest_dict.orders (status)",
+    "CREATE TABLE tuplenest_dict.events (id int, at date, PRIMARY KEY (id, at)) PARTITION BY RANGE (at)",
+    "CREATE TABLE tuplenest_dict.events_2026 PARTITION OF tuplenest_dict.events
+        FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+    "CREATE TABLE tuplenest_dict.events_2027 PARTITION OF tuplenest_dict.events
+        FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')",
+    // A key to a partitioned table: the catalog also holds one row per
+    // referenced partition, which must not show as more keys.
+    "CREATE TABLE tuplenest_dict.event_refs (
+        event_id int, at date,
+        FOREIGN KEY (event_id, at) REFERENCES tuplenest_dict.events (id, at)
+    )",
+    "CREATE VIEW tuplenest_dict.v_users AS SELECT id, email FROM tuplenest_dict.\"Users\"",
+    "INSERT INTO tuplenest_dict.orders (status) VALUES ('new'), ('done'), ('new')",
+    "INSERT INTO tuplenest_dict.events VALUES (1, '2026-05-01'), (2, '2027-05-01')",
+    "ANALYZE tuplenest_dict.orders",
+    "ANALYZE tuplenest_dict.events",
+];
+
+async fn check_dictionary(session: &tuplenest_driver_postgres::PostgresSession) {
+    let names: Vec<String> = [
+        "Users",
+        "orders",
+        "events",
+        "event_refs",
+        "v_users",
+        "events_2026",
+        "gone",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let t = session
+        .dictionary_tables("tuplenest_dict", &names)
+        .await
+        .unwrap();
+    // In the order asked; a name that does not exist is left out. (A
+    // partition is described if asked for by name; the app never asks.)
+    let got: Vec<&str> = t.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        got,
+        [
+            "Users",
+            "orders",
+            "events",
+            "event_refs",
+            "v_users",
+            "events_2026"
+        ]
+    );
+
+    let users = &t[0];
+    let cols: Vec<(&str, &str, bool, Option<&str>)> = users
+        .columns
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.db_type.as_str(),
+                c.nullable,
+                c.default.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        cols,
+        [
+            ("id", "bigint", false, Some("GENERATED ALWAYS AS IDENTITY")),
+            ("email", "text", false, None),
+            ("note", "text", true, Some("'it''s <b>&</b> | `x`'::text")),
+            ("score", "integer", true, None),
+            (
+                "twice",
+                "integer",
+                true,
+                Some("GENERATED ALWAYS AS ((score * 2)) STORED")
+            ),
+        ]
+    );
+    assert_eq!(users.columns[1].comment.as_deref(), Some("login | contact"));
+    assert_eq!(users.primary_key.as_ref().unwrap().columns, ["id"]);
+    assert_eq!(
+        users.primary_key.as_ref().unwrap().name.as_deref(),
+        Some("Users_pkey")
+    );
+    assert_eq!(users.uniques.len(), 1);
+    assert_eq!(users.uniques[0].columns, ["email"]);
+    // Only the CHECK: on 18 the NOT NULL of `email` is a constraint row too,
+    // and is already said by the column's Nullable.
+    assert_eq!(users.checks.len(), 1);
+    assert_eq!(users.checks[0].definition, "CHECK ((score >= 0))");
+    assert_eq!(users.indexes.len(), 2);
+    // Never analyzed: unknown on 14 and later, 0 on 13.
+    assert!(
+        matches!(users.rows_estimate, None | Some(0)),
+        "{:?}",
+        users.rows_estimate
+    );
+    assert!(users.total_bytes.unwrap() > 0);
+
+    let orders = &t[1];
+    assert!(orders.columns[0]
+        .default
+        .as_deref()
+        .unwrap()
+        .starts_with("nextval("));
+    assert_eq!(orders.foreign_keys.len(), 1);
+    let fk = &orders.foreign_keys[0];
+    assert_eq!(fk.columns, ["user_id"]);
+    assert_eq!(
+        (fk.ref_schema.as_str(), fk.ref_table.as_str()),
+        ("tuplenest_dict", "Users")
+    );
+    assert_eq!(fk.ref_columns, ["id"]);
+    assert!(
+        fk.definition.contains("ON DELETE CASCADE"),
+        "{}",
+        fk.definition
+    );
+    assert_eq!(orders.checks[0].name.as_deref(), Some("status_ok"));
+    assert!(orders.indexes.iter().any(|i| i.name == "orders_status"
+        && i.definition
+            .contains("CREATE INDEX orders_status ON tuplenest_dict.orders")));
+    assert_eq!(orders.rows_estimate, Some(3));
+
+    let events = &t[2];
+    // A partitioned table's estimate and size are its partitions'.
+    assert_eq!(events.rows_estimate, Some(2));
+    assert!(events.total_bytes.unwrap() > 0);
+    assert_eq!(events.primary_key.as_ref().unwrap().columns, ["id", "at"]);
+
+    let refs = &t[3];
+    assert_eq!(refs.foreign_keys.len(), 1, "{:?}", refs.foreign_keys);
+    assert_eq!(refs.foreign_keys[0].ref_table, "events");
+    assert_eq!(refs.foreign_keys[0].ref_columns, ["id", "at"]);
+
+    let view = &t[4];
+    assert_eq!(view.columns.len(), 2);
+    assert_eq!(view.rows_estimate, None);
+    assert_eq!(view.total_bytes, None);
+    assert!(view.primary_key.is_none() && view.indexes.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn live_dictionary_reads_structure_on_read_write_and_read_only_sessions() {
+    let mut session = PostgresDriver
+        .connect_concrete(test_config())
+        .await
+        .unwrap();
+    for sql in DICT_FIXTURE {
+        session.execute(req(*sql), &NullSink).await.unwrap();
+    }
+    check_dictionary(&session).await;
+
+    // The same reads on a read-only profile's session.
+    let mut ro = test_config();
+    ro.read_only = true;
+    let ro_session = PostgresDriver.connect_concrete(ro).await.unwrap();
+    check_dictionary(&ro_session).await;
+    drop(ro_session);
+
+    // Bounded: a page larger than the cap is refused before any query.
+    let many: Vec<String> = (0..=DICTIONARY_PAGE_MAX).map(|i| format!("t{i}")).collect();
+    assert!(session
+        .dictionary_tables("tuplenest_dict", &many)
+        .await
+        .is_err());
+
+    session
+        .execute(req("DROP SCHEMA tuplenest_dict CASCADE"), &NullSink)
+        .await
+        .unwrap();
+}
+
 // --- Fault injection (E1.1) ---------------------------------------------------
 
 #[tokio::test]

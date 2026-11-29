@@ -3267,6 +3267,96 @@ pub async fn pg_metadata(
     }
 }
 
+/// What the data dictionary export starts from: the live session's database,
+/// read with the explorer's own requests (`ServerInfo`, `ListSchemas`,
+/// `ListObjects`). Live only: a dictionary of a cached, possibly stale
+/// catalog would be a document that looks current and is not.
+pub(crate) struct DictionaryListing {
+    /// The session these names came from; `dictionary_describe` refuses any
+    /// other, so a reconnect mid-export cannot splice two databases.
+    pub generation: u64,
+    pub engine: Engine,
+    pub database: String,
+    /// Schema, and its `ListObjects` payload, in the server's order.
+    pub schemas: Vec<(String, Vec<serde_json::Value>)>,
+}
+
+pub(crate) fn is_live(state: &PgState) -> bool {
+    state.live_key.lock().map(|k| k.is_some()).unwrap_or(false)
+}
+
+pub(crate) async fn dictionary_listing(
+    state: &PgState,
+    only: Option<&str>,
+) -> Result<DictionaryListing, String> {
+    let mut guard = state.session.lock().await;
+    let generation = state.current_generation();
+    let session = guard.as_ref().ok_or("not connected")?;
+    let engine = session.engine();
+    let info = match session.metadata(MetadataRequest::ServerInfo).await {
+        Ok(r) => r.payload,
+        Err(e) => return Err(lost_or_error(state, &mut guard, &e)),
+    };
+    let all: Vec<String> = match session.metadata(MetadataRequest::ListSchemas).await {
+        Ok(r) => serde_json::from_value(r.payload).unwrap_or_default(),
+        Err(e) => return Err(lost_or_error(state, &mut guard, &e)),
+    };
+    let wanted: Vec<String> = match only {
+        Some(s) if all.iter().any(|a| a == s) => vec![s.to_string()],
+        Some(s) => return Err(format!("There is no schema named {s} on this connection.")),
+        None => all,
+    };
+    let mut schemas = Vec::with_capacity(wanted.len());
+    for schema in wanted {
+        match session
+            .metadata(MetadataRequest::ListObjects {
+                schema: schema.clone(),
+            })
+            .await
+        {
+            Ok(r) => schemas.push((
+                schema,
+                serde_json::from_value(r.payload).unwrap_or_default(),
+            )),
+            Err(e) => return Err(lost_or_error(state, &mut guard, &e)),
+        }
+    }
+    let database = info["database"].as_str().unwrap_or_default();
+    // A SQLite database is named by its file, not the path to it.
+    let database = match engine {
+        Engine::Sqlite => std::path::Path::new(database)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| database.to_string()),
+        Engine::Postgres => database.to_string(),
+    };
+    Ok(DictionaryListing {
+        generation,
+        engine,
+        database,
+        schemas,
+    })
+}
+
+/// One page of the dictionary's structure, from the session the listing
+/// came from.
+pub(crate) async fn dictionary_describe(
+    state: &PgState,
+    generation: u64,
+    schema: &str,
+    names: &[String],
+) -> Result<Vec<tuplenest_driver_api::DictTable>, String> {
+    let mut guard = state.session.lock().await;
+    if state.current_generation() != generation || guard.is_none() {
+        return Err("The connection changed during the export, so it was stopped.".into());
+    }
+    let session = guard.as_ref().ok_or("not connected")?;
+    match session.dictionary_tables(schema, names).await {
+        Ok(t) => Ok(t),
+        Err(e) => Err(lost_or_error(state, &mut guard, &e)),
+    }
+}
+
 /// Live server activity for the monitoring panel (Phase 6). Not cached.
 #[tauri::command]
 pub async fn pg_activity(state: tauri::State<'_, PgState>) -> Result<serde_json::Value, String> {

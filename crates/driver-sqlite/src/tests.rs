@@ -1075,3 +1075,204 @@ async fn a_read_only_connection_offers_no_dry_run() {
         .unwrap_err();
     assert_eq!(e.category, ErrorCategory::Authorization);
 }
+
+/* ---------------- data dictionary ---------------- */
+
+const DICT_SCHEMA: &[&str] = &[
+    "CREATE TABLE users (
+        id INTEGER PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        -- a CHECK in a comment is not a constraint: CHECK (nope)
+        note TEXT DEFAULT 'CHECK (not one either)',
+        age INTEGER CONSTRAINT adult CHECK (age >= 18),
+        twice INTEGER GENERATED ALWAYS AS (age * 2) VIRTUAL,
+        CHECK (length(email) > 3)
+    )",
+    "CREATE TABLE \"order|items\" (
+        order_id INTEGER NOT NULL,
+        user_id INTEGER REFERENCES users ON DELETE CASCADE,
+        sku TEXT,
+        PRIMARY KEY (order_id, sku),
+        CONSTRAINT \"sku ok\" CHECK (sku <> '')
+    )",
+    "CREATE INDEX order_items_user ON \"order|items\" (user_id)",
+    "CREATE VIEW adults AS SELECT id, email FROM users WHERE age >= 18",
+];
+
+async fn dictionary_db(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let path = dir.path().join("dict.db");
+    let mut s = SqliteDriver
+        .connect_concrete(config(&path, false))
+        .await
+        .unwrap();
+    for sql in DICT_SCHEMA {
+        run_sql(&mut s, sql).await.unwrap();
+    }
+    path
+}
+
+fn names(ns: &[&str]) -> Vec<String> {
+    ns.iter().map(|s| s.to_string()).collect()
+}
+
+#[tokio::test]
+async fn dictionary_reads_columns_keys_checks_and_indexes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dictionary_db(&dir).await;
+    let s = SqliteDriver
+        .connect_concrete(config(&path, false))
+        .await
+        .unwrap();
+    let t = s
+        .dictionary_tables(
+            "main",
+            &names(&["users", "order|items", "adults", "missing"]),
+        )
+        .await
+        .unwrap();
+    // In the order asked for; a name that is not there is left out.
+    let got: Vec<&str> = t.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(got, ["users", "order|items", "adults"]);
+
+    let users = &t[0];
+    let cols: Vec<(&str, &str, bool, Option<&str>)> = users
+        .columns
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.db_type.as_str(),
+                c.nullable,
+                c.default.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        cols,
+        [
+            ("id", "INTEGER", true, None),
+            ("email", "TEXT", false, None),
+            ("note", "TEXT", true, Some("'CHECK (not one either)'")),
+            ("age", "INTEGER", true, None),
+            ("twice", "INTEGER", true, Some("GENERATED ALWAYS (VIRTUAL)")),
+        ]
+    );
+    assert_eq!(users.primary_key.as_ref().unwrap().columns, ["id"]);
+    assert_eq!(users.uniques.len(), 1);
+    assert_eq!(users.uniques[0].columns, ["email"]);
+    // Both checks, the named one with its name; nothing from the comment or
+    // the string default.
+    let checks: Vec<(Option<&str>, &str)> = users
+        .checks
+        .iter()
+        .map(|c| (c.name.as_deref(), c.definition.as_str()))
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            (Some("adult"), "CHECK (age >= 18)"),
+            (None, "CHECK (length(email) > 3)"),
+        ]
+    );
+    // SQLite keeps no sizes or comments; never analyzed, so no estimate.
+    assert_eq!(users.total_bytes, None);
+    assert_eq!(users.rows_estimate, None);
+    assert!(users.columns.iter().all(|c| c.comment.is_none()));
+
+    let items = &t[1];
+    assert_eq!(
+        items.primary_key.as_ref().unwrap().columns,
+        ["order_id", "sku"]
+    );
+    assert_eq!(items.foreign_keys.len(), 1);
+    let fk = &items.foreign_keys[0];
+    assert_eq!(fk.columns, ["user_id"]);
+    assert_eq!(
+        (fk.ref_schema.as_str(), fk.ref_table.as_str()),
+        ("main", "users")
+    );
+    // `REFERENCES users` with no column list is users' key.
+    assert_eq!(fk.ref_columns, ["id"]);
+    assert_eq!(
+        fk.definition,
+        "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+    );
+    assert_eq!(items.checks[0].name.as_deref(), Some("sku ok"));
+    assert!(items
+        .indexes
+        .iter()
+        .any(|i| i.name == "order_items_user" && i.definition.contains("CREATE INDEX")));
+
+    let view = &t[2];
+    assert_eq!(view.columns.len(), 2);
+    assert!(view.primary_key.is_none() && view.indexes.is_empty() && view.checks.is_empty());
+}
+
+#[tokio::test]
+async fn dictionary_works_read_only_and_reads_estimates_from_analyze() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dictionary_db(&dir).await;
+    {
+        let mut w = SqliteDriver
+            .connect_concrete(config(&path, false))
+            .await
+            .unwrap();
+        run_sql(
+            &mut w,
+            "INSERT INTO users (id, email, age) VALUES (1, 'a@b.c', 20), (2, 'd@e.f', 30)",
+        )
+        .await
+        .unwrap();
+        run_sql(&mut w, "ANALYZE").await.unwrap();
+    }
+    let s = SqliteDriver
+        .connect_concrete(config(&path, true))
+        .await
+        .unwrap();
+    let t = s
+        .dictionary_tables("main", &names(&["users", "order|items"]))
+        .await
+        .unwrap();
+    assert_eq!(t[0].rows_estimate, Some(2));
+    // Analyzed, but empty: no entry, or an entry of 0.
+    assert!(
+        matches!(t[1].rows_estimate, None | Some(0)),
+        "{:?}",
+        t[1].rows_estimate
+    );
+}
+
+#[tokio::test]
+async fn dictionary_refuses_an_unknown_schema_and_an_oversized_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dictionary_db(&dir).await;
+    let s = SqliteDriver
+        .connect_concrete(config(&path, false))
+        .await
+        .unwrap();
+    let e = s
+        .dictionary_tables("nope", &names(&["users"]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::SchemaMissing);
+    let many: Vec<String> = (0..=DICTIONARY_PAGE_MAX).map(|i| format!("t{i}")).collect();
+    assert!(s.dictionary_tables("main", &many).await.is_err());
+}
+
+#[test]
+fn check_clauses_are_found_and_strings_are_not_mistaken_for_them() {
+    let sql = "CREATE TABLE t (a INT CHECK (a > (1 + 2)), b TEXT DEFAULT ')CHECK(', \
+               [check x] INT, \"c\"\"q\" INT, CONSTRAINT [n m] check(b <> 'it''s'))";
+    let found = crate::metadata::check_constraints(sql);
+    let got: Vec<(Option<&str>, &str)> = found
+        .iter()
+        .map(|c| (c.name.as_deref(), c.definition.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (None, "CHECK (a > (1 + 2))"),
+            (Some("n m"), "CHECK (b <> 'it''s')"),
+        ]
+    );
+}

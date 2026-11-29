@@ -8,7 +8,10 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use tuplenest_driver_api::{DriverError, ErrorCategory, MetadataRequest};
+use tuplenest_driver_api::{
+    DictCheck, DictColumn, DictForeignKey, DictIndex, DictKey, DictTable, DriverError,
+    ErrorCategory, MetadataRequest,
+};
 
 use crate::error::normalize;
 
@@ -425,6 +428,353 @@ fn details(conn: &Connection, schema: &str, name: &str, kind: &str) -> Res<Value
         sections.push(json!({"label": "Definition", "rows": rows(vec![("SQL", sql)])}));
     }
     Ok(json!({ "title": name, "kind": kind, "sections": sections }))
+}
+
+/*
+ * The data dictionary export: the structure of some tables and views, read
+ * from the pragmas and `sqlite_schema` only. No table is scanned. The row
+ * estimate is what `ANALYZE` left in `sqlite_stat1`, if it was ever run;
+ * SQLite keeps no size per table, so there is none.
+ *
+ * SQLite exposes no CHECK constraints through its pragmas, so they are read
+ * from the table's own CREATE statement (`check_constraints`). It has no
+ * comments, and does not name primary keys or unique constraints.
+ */
+pub fn dictionary_tables(conn: &Connection, schema: &str, names: &[String]) -> Res<Vec<DictTable>> {
+    let ident = schema_ident(conn, schema)?;
+    let has_stats: bool = conn
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {ident}.sqlite_schema
+                 WHERE type = 'table' AND name = 'sqlite_stat1')"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(normalize)?;
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let Some((kind, _, _)) = table_kind(conn, schema, name)? else {
+            continue;
+        };
+        let mut t = DictTable {
+            name: name.clone(),
+            ..Default::default()
+        };
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, type, \"notnull\", dflt_value, hidden
+                 FROM pragma_table_xinfo(?1, ?2) WHERE hidden <> 1 ORDER BY cid",
+            )
+            .map_err(normalize)?;
+        t.columns = stmt
+            .query_map(params![name, schema], |r| {
+                let hidden: i64 = r.get(4)?;
+                Ok(DictColumn {
+                    name: r.get(0)?,
+                    db_type: r.get(1)?,
+                    nullable: r.get::<_, i64>(2)? == 0,
+                    default: match hidden {
+                        2 => Some("GENERATED ALWAYS (VIRTUAL)".into()),
+                        3 => Some("GENERATED ALWAYS (STORED)".into()),
+                        _ => r.get(3)?,
+                    },
+                    comment: None,
+                })
+            })
+            .map_err(normalize)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(normalize)?;
+        if kind != "view" {
+            let pk = primary_key_columns(conn, schema, name)?;
+            if !pk.is_empty() {
+                t.primary_key = Some(DictKey {
+                    name: None,
+                    columns: pk,
+                });
+            }
+            for idx in index_rows(conn, schema, name)? {
+                let idx_name = idx["name"].as_str().unwrap_or_default().to_string();
+                if idx["isUnique"] == true
+                    && idx["isPrimary"] != true
+                    && is_constraint_index(conn, schema, name, &idx_name)?
+                {
+                    t.uniques.push(DictKey {
+                        name: None,
+                        columns: index_columns(conn, schema, &idx_name)?,
+                    });
+                }
+                t.indexes.push(DictIndex {
+                    name: idx_name,
+                    definition: idx["definition"].as_str().unwrap_or_default().to_string(),
+                });
+            }
+            t.foreign_keys = dictionary_foreign_keys(conn, schema, name)?;
+            if let Some(sql) = object_sql(conn, schema, name)? {
+                t.checks = check_constraints(&sql);
+            }
+            if has_stats {
+                t.rows_estimate = stat_rows(conn, &ident, name)?;
+            }
+        }
+        out.push(t);
+    }
+    Ok(out)
+}
+
+fn primary_key_columns(conn: &Connection, schema: &str, table: &str) -> Res<Vec<String>> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_table_info(?1, ?2) WHERE pk > 0 ORDER BY pk")
+        .map_err(normalize)?;
+    let rows = stmt
+        .query_map(params![table, schema], |r| r.get(0))
+        .map_err(normalize)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(normalize)?;
+    Ok(rows)
+}
+
+/// Was this unique index made by a UNIQUE clause (rather than CREATE INDEX)?
+fn is_constraint_index(conn: &Connection, schema: &str, table: &str, index: &str) -> Res<bool> {
+    conn.query_row(
+        "SELECT origin = 'u' FROM pragma_index_list(?1, ?2) WHERE name = ?3",
+        params![table, schema, index],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|v| v.unwrap_or(false))
+    .map_err(normalize)
+}
+
+fn index_columns(conn: &Connection, schema: &str, index: &str) -> Res<Vec<String>> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_index_info(?1, ?2) ORDER BY seqno")
+        .map_err(normalize)?;
+    let rows = stmt
+        .query_map(params![index, schema], |r| {
+            // An expression column has no name.
+            Ok(r.get::<_, Option<String>>(0)?
+                .unwrap_or_else(|| "(expression)".into()))
+        })
+        .map_err(normalize)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(normalize)?;
+    Ok(rows)
+}
+
+fn dictionary_foreign_keys(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+) -> Res<Vec<DictForeignKey>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, \"table\", \"from\", \"to\", on_update, on_delete
+             FROM pragma_foreign_key_list(?1, ?2) ORDER BY id, seq",
+        )
+        .map_err(normalize)?;
+    type FkRow = (i64, String, String, Option<String>, String, String);
+    let rows: Vec<FkRow> = stmt
+        .query_map(params![table, schema], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .map_err(normalize)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(normalize)?;
+    let mut out: Vec<DictForeignKey> = Vec::new();
+    let mut last_id = None;
+    let mut actions: Vec<(String, String)> = Vec::new();
+    for (id, target, from, to, on_update, on_delete) in rows {
+        if last_id != Some(id) {
+            last_id = Some(id);
+            out.push(DictForeignKey {
+                name: None,
+                ref_schema: schema.to_string(),
+                ref_table: target,
+                ..Default::default()
+            });
+            actions.push((on_update, on_delete));
+        }
+        let fk = out.last_mut().expect("pushed above");
+        fk.columns.push(from);
+        fk.ref_columns.extend(to);
+    }
+    for (fk, (on_update, on_delete)) in out.iter_mut().zip(actions) {
+        // `REFERENCES parent` with no column list means the parent's key.
+        if fk.ref_columns.is_empty() {
+            fk.ref_columns = primary_key_columns(conn, schema, &fk.ref_table)?;
+        }
+        let mut def = format!(
+            "FOREIGN KEY ({}) REFERENCES {}({})",
+            fk.columns.join(", "),
+            fk.ref_table,
+            fk.ref_columns.join(", ")
+        );
+        for (verb, action) in [("UPDATE", on_update), ("DELETE", on_delete)] {
+            if action != "NO ACTION" {
+                def.push_str(&format!(" ON {verb} {action}"));
+            }
+        }
+        fk.definition = def;
+    }
+    Ok(out)
+}
+
+/// The table's row count as `ANALYZE` recorded it: the first number of its
+/// `sqlite_stat1` entry. Statistics, not a count: no row is read.
+fn stat_rows(conn: &Connection, ident: &str, table: &str) -> Res<Option<i64>> {
+    let stat: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT stat FROM {ident}.sqlite_stat1 WHERE tbl = ?1
+                 ORDER BY idx IS NOT NULL LIMIT 1"
+            ),
+            [table],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(normalize)?;
+    Ok(stat.and_then(|s| s.split_whitespace().next()?.parse().ok()))
+}
+
+/// A token of a CREATE statement, as far as finding CHECK clauses needs.
+#[derive(Debug, PartialEq)]
+enum Tok<'a> {
+    Word(&'a str),
+    /// A quoted identifier or string, unquoted.
+    Quoted(String),
+    Open(usize),
+    Close(usize),
+    Other,
+}
+
+fn tokens(sql: &str) -> Vec<Tok<'_>> {
+    let b = sql.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'\'' | b'"' | b'`' | b'[' => {
+                let close = if c == b'[' { b']' } else { c };
+                let start = i + 1;
+                let mut text = String::new();
+                i += 1;
+                let mut from = start;
+                while i < b.len() {
+                    if b[i] == close {
+                        // A doubled quote is the quote itself; `]` does not double.
+                        if close != b']' && b.get(i + 1) == Some(&close) {
+                            text.push_str(&sql[from..=i]);
+                            i += 2;
+                            from = i;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                text.push_str(&sql[from..i.min(b.len())]);
+                out.push(Tok::Quoted(text));
+                i += 1;
+            }
+            b'(' => {
+                out.push(Tok::Open(i));
+                i += 1;
+            }
+            b')' => {
+                out.push(Tok::Close(i));
+                i += 1;
+            }
+            _ if c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80 => {
+                let start = i;
+                while i < b.len()
+                    && (b[i].is_ascii_alphanumeric()
+                        || b[i] == b'_'
+                        || b[i] == b'$'
+                        || b[i] >= 0x80)
+                {
+                    i += 1;
+                }
+                out.push(Tok::Word(&sql[start..i]));
+            }
+            _ if c.is_ascii_whitespace() => i += 1,
+            _ => {
+                out.push(Tok::Other);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Every `CHECK (…)` in a CREATE TABLE statement, table and column
+/// constraints alike, with its name when `CONSTRAINT <name>` gave one. Text in
+/// strings, quoted identifiers and comments is never mistaken for a clause.
+pub fn check_constraints(sql: &str) -> Vec<DictCheck> {
+    let toks = tokens(sql);
+    let mut out = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let Tok::Word(w) = t else { continue };
+        if !w.eq_ignore_ascii_case("check") {
+            continue;
+        }
+        let Some(Tok::Open(open)) = toks.get(i + 1) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut close = None;
+        for t in &toks[i + 1..] {
+            match t {
+                Tok::Open(_) => depth += 1,
+                Tok::Close(at) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(*at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else { continue };
+        let name = match (
+            i.checked_sub(2).map(|k| &toks[k]),
+            i.checked_sub(1).map(|k| &toks[k]),
+        ) {
+            (Some(Tok::Word(c)), Some(Tok::Word(n))) if c.eq_ignore_ascii_case("constraint") => {
+                Some(n.to_string())
+            }
+            (Some(Tok::Word(c)), Some(Tok::Quoted(n))) if c.eq_ignore_ascii_case("constraint") => {
+                Some(n.clone())
+            }
+            _ => None,
+        };
+        out.push(DictCheck {
+            name,
+            definition: format!("CHECK {}", &sql[*open..=close]),
+        });
+    }
+    out
 }
 
 /// Not something SQLite has: say so, rather than answer with an empty panel

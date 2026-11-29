@@ -2898,3 +2898,11 @@ h1, h2, h3, .modal-head .t, .dialog .d-title, .onboard .big, .about-name,
   background: var(--tn-success-tint); color: var(--tn-success); font-weight: 700; font-size: 12px;
 }
 .roles-sql pre { margin: 0; padding: 12px; border-radius: 10px; background: var(--tn-desk); font: 12px/1.6 var(--tn-mono); color: var(--tn-tp); white-space: pre-wrap; }
+
+/* Export data dictionary: the dialog, and the explorer's context menu. */
+.dict-modal .dict-note { font-size: 12px; color: var(--tn-tm); margin: 0 0 12px; }
+.dict-modal .dict-field { border: 0; margin: 0 0 12px; padding: 0; min-width: 0; }
+.dict-modal .dict-field legend { font-size: 11px; font-weight: 600; color: var(--tn-ts); margin-bottom: 6px; padding: 0; }
+.dict-modal .dict-check { display: flex; align-items: center; gap: 7px; margin-top: 10px; font-size: 12px; color: var(--tn-tp); }
+.dict-modal .dict-progress { display: flex; align-items: center; gap: 10px; font: 12px var(--tn-mono); color: var(--tn-tp); margin: 4px 0 8px; }
+.tree-menu { width: 220px; z-index: 130; }

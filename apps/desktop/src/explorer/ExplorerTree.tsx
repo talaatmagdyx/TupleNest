@@ -52,8 +52,62 @@ type Props = {
   onDetails: (schema: string, name: string, kind: string) => void;
   /** Bounds, sizes and gaps for a partitioned table. */
   onPartitions: (schema: string, table: string) => void;
+  /** "Export data dictionary…" from the context menu: a schema, or null for
+   *  the whole database. Absent when there is no live session. */
+  onDictionary?: (schema: string | null) => void;
   onConnect?: () => void;
 };
+
+/** Where the context menu is open, and for what. */
+type MenuAt = { x: number; y: number; schema: string | null };
+
+/**
+ * The explorer's context menu: on a schema row, or on the database (the
+ * Explorer header or the tree's empty space). One item today. Keyboard: the
+ * Menu key or Shift+F10 on a schema row opens it, Escape closes it.
+ */
+function TreeMenu(p: { at: MenuAt; onDictionary: (schema: string | null) => void; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const onClose = useRef(p.onClose);
+  useEffect(() => {
+    onClose.current = p.onClose;
+  });
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("button")?.focus();
+    const away = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose.current();
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className="drop-menu tree-menu"
+      role="menu"
+      aria-label={p.at.schema === null ? "Database" : `Schema ${p.at.schema}`}
+      style={{ position: "fixed", top: p.at.y, left: p.at.x, right: "auto" }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          p.onClose();
+        }
+      }}
+    >
+      <div className="menu-label">{p.at.schema === null ? "Database" : p.at.schema}</div>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          p.onClose();
+          p.onDictionary(p.at.schema);
+        }}
+      >
+        Export data dictionary…
+      </button>
+    </div>
+  );
+}
 
 const KINDS: { kind: string; label: string; ch: string; color: string }[] = [
   { kind: "table", label: "Tables", ch: "T", color: "var(--tn-accent)" },
@@ -247,9 +301,20 @@ function Row(p: {
   className?: string;
   onClick?: () => void;
   onDoubleClick?: () => void;
+  /** Open the context menu at a point (a right-click, or the Menu key). */
+  onMenu?: (x: number, y: number) => void;
 }) {
   return (
     <div
+      onContextMenu={
+        p.onMenu
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              p.onMenu?.(e.clientX, e.clientY);
+            }
+          : undefined
+      }
       className={`tree-row ${p.className ?? ""}`}
       style={{ paddingLeft: pad(p.depth), height: ROW_H }}
       title={p.title}
@@ -268,7 +333,11 @@ function Row(p: {
       tabIndex={-1}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return; // a button inside the row
-        if (e.key === " ") {
+        if (p.onMenu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+          e.preventDefault();
+          const r = e.currentTarget.getBoundingClientRect();
+          p.onMenu(r.left + 24, r.bottom);
+        } else if (e.key === " ") {
           e.preventDefault();
           p.onClick?.();
         } else if (e.key === "Enter") {
@@ -306,6 +375,14 @@ const NOTE_STYLE: React.CSSProperties = {
 
 export default function ExplorerTree(p: Props) {
   const [filter, setFilter] = useState("");
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  /** Right-click on the database itself: the header or the tree's background. */
+  const onDatabaseMenu = p.onDictionary
+    ? (e: React.MouseEvent) => {
+        e.preventDefault();
+        setMenu({ x: e.clientX, y: e.clientY, schema: null });
+      }
+    : undefined;
   const [scrollTop, setScrollTop] = useState(0);
   const [viewH, setViewH] = useState(FALLBACK_H);
   const treeRef = useRef<HTMLDivElement | null>(null);
@@ -442,6 +519,7 @@ export default function ExplorerTree(p: Props) {
             label={<span style={{ fontWeight: 600, color: "var(--tn-tp)" }}>{r.schema}</span>}
             badge={r.count !== undefined ? <span className="count">{r.count}</span> : undefined}
             onClick={() => p.onToggle(r.nodeKey)}
+            onMenu={p.onDictionary ? (x, y) => setMenu({ x, y, schema: r.schema }) : undefined}
           />
         );
       case "group":
@@ -592,7 +670,7 @@ export default function ExplorerTree(p: Props) {
 
   return (
     <>
-      <div className="side-head">
+      <div className="side-head" onContextMenu={onDatabaseMenu}>
         <span className="label">Explorer</span>
         {p.metaCached ? (
           <span className="src-chip cached">CACHED</span>
@@ -639,6 +717,7 @@ export default function ExplorerTree(p: Props) {
           if (rows.length > 0) focusRow(el, Math.max(0, rows.findIndex((r) => r.id === lastId.current)));
         }}
         onKeyDown={onTreeKey}
+        onContextMenu={onDatabaseMenu}
         onScroll={(e) => {
           // Snapped to a row: the same value is no state change, so a scroll
           // re-renders when the window moves, not on every pixel.
@@ -684,6 +763,7 @@ export default function ExplorerTree(p: Props) {
         {rows.slice(first, last).map((r, k) => renderRow(r, first + k))}
         {last < rows.length && <div role="presentation" style={{ height: (rows.length - last) * ROW_H }} />}
       </div>
+      {menu && p.onDictionary && <TreeMenu at={menu} onDictionary={p.onDictionary} onClose={() => setMenu(null)} />}
     </>
   );
 }

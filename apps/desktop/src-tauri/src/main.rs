@@ -14,6 +14,7 @@ mod assistant;
 mod backup;
 mod connections;
 mod dashboards;
+mod dictionary;
 mod engine;
 mod export;
 mod guard;
@@ -707,6 +708,7 @@ fn main() {
                 }
             });
             app.manage(ExportState::default());
+            app.manage(dictionary::DictionaryState::default());
             app.manage(backup::BackupState::default());
             app.manage(share::ShareState::default());
             app.manage(assistant::AssistantState::default());
@@ -726,6 +728,9 @@ fn main() {
             copy_result_text,
             export_finish,
             export_abort,
+            dictionary::dictionary_begin,
+            dictionary::dictionary_step,
+            dictionary::dictionary_abort,
             settings_get,
             settings_set,
             open_tabs::open_tabs_load,

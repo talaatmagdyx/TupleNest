@@ -87,7 +87,8 @@ export function preloadOverlays(): Promise<unknown> {
 export const AuditModal = lazyModal(() => import("./AuditModal"));
 export const DetailsModal = lazyModal(() => import("./DetailsModal"));
 export const DiagramModal = lazyModal(() => import("./DiagramModal"));
-export const EditReviewModal = lazyModal(() => import("./EditReviewModal"));
+export const DictionaryModal = lazyModal(() => import("./DictionaryModal"));
+export const EditReviewModal =lazyModal(() => import("./EditReviewModal"));
 export const ExplainModal = lazyModal(() => import("./ExplainModal"));
 export const HealthModal = lazyModal(() => import("./HealthModal"));
 export const ImportModal = lazyModal(() => import("./ImportModal"));
