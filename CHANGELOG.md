@@ -6,6 +6,35 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **A notification when a long query finishes.** A query or script that
+  runs at least 10 seconds (Settings › General › Notifications, 1 to 3,600)
+  and ends while the window is in the background shows a system
+  notification: "Query finished in 42 s: 1,204 rows", or failed, or
+  cancelled. Only timing, outcome and a row count: never the SQL, a value or
+  the error text. Clicking it focuses the window. On by default. Permission
+  is asked for at most once; a refusal is remembered, never re-asked, and
+  Settings says it is blocked. Uses the official notification plugin
+  (`tauri-plugin-notification` 2.8.1, `@tauri-apps/plugin-notification`
+  2.8.1), since WKWebView has no web Notification API, with only the
+  permission-check, permission-request and show permissions granted.
+- **Quick filter for results.** A box above the grid keeps the rows with a
+  cell containing the text, in any column, ignoring case, and says "N of M
+  rows match". It runs in the backend over every loaded row
+  (`pg_rows_filter`), not just the rows the page holds, and pages the matches
+  in the current sort order; typing is debounced and <kbd>Esc</kbd> clears it.
+- **Sorting says what it sorted.** Header sorting (ascending, descending,
+  off) is unchanged, and on a result cut at 20,000 rows the grid now says the
+  sort is of the loaded rows, not the server's full result.
+- **Pin columns:** right-click a header › *Pin* keeps it at the left while
+  scrolling sideways; *Unpin* the same way.
+- **Copy rows as CSV, Markdown or INSERT statements.** <kbd>⇧</kbd>-click or
+  <kbd>⇧</kbd><kbd>↑</kbd>/<kbd>↓</kbd> selects a range of rows; right-click it
+  to copy. The backend formats the rows in the grid's order and filter and puts
+  them on the clipboard, up to the same 10,000-row cap as copying a result.
+  INSERT statements name the result's table when row editing would (else a
+  `"table_name"` placeholder you can change in the menu) and quote per engine:
+  identifiers, text, NULL, booleans, unquoted numbers, and bytea or BLOB as hex
+  literals.
 - **Rename a tab** in place: double-click it, right-click › *Rename*, or
   <kbd>F2</kbd> in the tab bar or the editor. <kbd>Enter</kbd> and blur
   save, <kbd>Esc</kbd> cancels, `.sql` is added if missing, and empty names,

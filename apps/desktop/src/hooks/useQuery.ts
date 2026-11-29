@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { QueryResult } from "../ipc/types";
+import type { RunEnd } from "../lib/notify";
 import { needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
 import { markResult, markRunAbandoned, markRunStart } from "../lib/perf";
 
@@ -153,7 +154,16 @@ export type Query = {
   reset: () => void;
 };
 
-export function useQuery(): Query {
+/**
+ * @param onRunEnd Told how every run ended and how long it took (wall
+ * clock): the long-run notification listens here. Not told about a run that
+ * was stopped from mattering (`stale`) or never started.
+ */
+export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query {
+  const ended = useRef(onRunEnd);
+  useEffect(() => {
+    ended.current = onRunEnd;
+  });
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<QueryResult | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -205,6 +215,7 @@ export function useQuery(): Query {
 
     setRunning(true);
     setStatus(null);
+    const t0 = Date.now();
     try {
       markRunStart();
       const r = await invoke<QueryResult>(opts.dryRun ? "pg_dry_run" : "pg_query", {
@@ -220,6 +231,7 @@ export function useQuery(): Query {
       setEpoch((n) => n + 1);
       setStatus({ icon: "✓", text: statusText(r), color: "var(--tn-success)" });
       setAnnouncement({ n: mine, text: announceText({ result: r }) });
+      void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: "ok", result: r });
       return { kind: "ok", result: r };
     } catch (e) {
       if (mine !== token.current) return { kind: "blocked", reason: "stale" };
@@ -234,6 +246,7 @@ export function useQuery(): Query {
       // one-line status bar gets the title; the error box gets everything.
       setStatus({ icon: "✕", text: firstLine(message), color: "var(--tn-danger)" });
       setAnnouncement({ n: mine, text: announceText({ error: message }) });
+      void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: isCancelled(message) ? "cancelled" : "failed" });
       return { kind: "error", message, connectionLost: isConnectionLost(message) };
     } finally {
       if (mine === token.current) {

@@ -675,6 +675,8 @@ export function Settings(p: {
   mcp?: React.ReactNode;
   /** Sharing a workspace (settings/ShareSection), a slot for the same reason. */
   share?: React.ReactNode;
+  /** General › Notifications (settings/NotifySettings), a slot as well. */
+  notify?: React.ReactNode;
   /** Which section is showing when the dialog opens. */
   section?: SettingsSection;
   /** For the About section. */
@@ -761,6 +763,7 @@ export function Settings(p: {
                     <span className="set-value">100</span>
                   </SettingRow>
                 </div>
+                {p.notify}
                 <div className="set-group">
                   <h3 className="set-h">Privacy and updates</h3>
                   <SettingRow title="History retention" help="Favorites always survive.">

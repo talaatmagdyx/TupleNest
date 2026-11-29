@@ -133,6 +133,34 @@ Screenshots are from the app, taken on the demo data described in
 - **Row limit:** a result keeps up to 20,000 rows. A plain read stops at that
   limit rather than reading the rest, and says so ("20,000+ rows (stopped at
   the limit)").
+- **Quick filter:** type in the box above the grid to keep only the rows with
+  a cell containing the text, in any column, ignoring case. It runs over every
+  loaded row (the backend's copy, not just the rows on screen) and says how
+  many match: "12 of 1,204 rows match". It compares the text the grid shows,
+  so a NULL matches `null`. <kbd>Esc</kbd> in the box clears it. On a result
+  cut at the row limit it filters the loaded rows only, and says so.
+- **Sort:** click a column header (or focus it and press <kbd>↵</kbd>) to sort
+  by it: ascending, then descending, then back to the server's order. The
+  sort is of the loaded rows, not a new query; when the result was cut at the
+  row limit the bar above the grid says "Sorted the 20,000 loaded rows, not
+  the server's full result". Add `ORDER BY` to the query to sort all of it.
+- **Pin columns:** right-click a column header (or focus it and press
+  <kbd>⇧</kbd><kbd>F10</kbd>) › *Pin* to keep it at the left while you scroll
+  sideways; *Unpin* the same way. Pinned columns come first, in the order you
+  pinned them, and the arrow keys follow that order.
+- **Copy rows:** select rows with a click, then <kbd>⇧</kbd>-click or
+  <kbd>⇧</kbd><kbd>↑</kbd>/<kbd>↓</kbd> to extend; right-click the selection
+  (or <kbd>⇧</kbd><kbd>F10</kbd>) and pick *Copy as CSV*, *Copy as Markdown*
+  or *Copy as INSERT statements*. Rows are copied in the grid's order, with
+  its filter, straight from the backend, so a selection longer than the
+  screen is copied whole, up to 10,000 rows (the toast says when it stopped
+  there). CSV follows the *spreadsheet-safe* export setting. INSERT
+  statements name the result's table when it is one table's rows (the same
+  check row editing makes); otherwise they say `"table_name"`, and you can
+  type another name in the menu before copying. Identifiers are double-quoted;
+  text is single-quoted with `'` doubled; numbers and numeric columns' values
+  are unquoted; NULL is `NULL`; booleans are `TRUE`/`FALSE` in PostgreSQL and
+  `1`/`0` in SQLite; `bytea` is `'\x…'::bytea` and SQLite BLOBs `X'…'`.
 - **Row editing:** a single-table result that includes the full primary key
   (or SQLite `rowid`) can be edited. You review the exact `UPDATE` statements
   before anything is sent.
@@ -398,6 +426,26 @@ without the app's header is read too: its name becomes the title. A
 notebook's connection is matched by name to one of your profiles, if you have
 one with that name. Links, files over 512 KB and files that are not UTF-8 are
 listed and not read.
+
+## Settings
+
+Open Settings with the gear in the title bar or the activity rail.
+**General** holds the theme, results and privacy notes, and
+**Notifications**:
+
+- **Notify when a long query finishes** (on by default): when a query or
+  script takes at least the threshold and ends while TupleNest is in the
+  background, the system shows a notification such as "Query finished in
+  42 s: 1,204 rows", "Query failed after 15 s" or "Query cancelled after
+  15 s". It never shows the SQL, a value or the error text. Clicking it brings
+  the TupleNest window back.
+- **Long means at least** *N* seconds: 10 by default, from 1 to 3,600.
+- The first time a notification is due, the system may ask whether TupleNest
+  may show notifications. If it says no, TupleNest does not ask again: the
+  setting reads *Blocked*, with how to allow it and a *Check again* button.
+
+The other sections are **Assistant**, **MCP server**, **Sharing**,
+**Shortcuts** and **About**, described in their own parts of this guide.
 
 ## Themes
 

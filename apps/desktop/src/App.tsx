@@ -53,6 +53,8 @@ import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPane
 import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
 import AssistantSettings from "./settings/AssistantSettings";
 import { isConnectionLost, isNotRolledBack, useQuery } from "./hooks/useQuery";
+import { useRunNotifier } from "./hooks/useRunNotifier";
+import { NotifySettings } from "./settings/NotifySettings";
 import { defaultSearchPath } from "./lib/nodes";
 import { useTransaction } from "./hooks/useTransaction";
 import { serverInTransaction } from "./lib/tx";
@@ -183,7 +185,10 @@ export default function App() {
   const liveEngine: Engine = connected && connectedTo ? connectedTo.engine : engine;
   const [updateInfo, setUpdateInfo] = useState<{ version: string; notes: string } | null>(null);
   // Execution and its result state live in a hook; App keeps the overlays.
-  const query = useQuery();
+  // A long run that ends while the window is in the background gets a
+  // system notification (timing and counts only).
+  const notifier = useRunNotifier();
+  const query = useQuery(notifier.runEnded);
   const { running, result, lastError, ranSql, ranParams } = query;
   const queryEpoch = query.epoch;
   /** Recent EXPLAIN summaries, oldest first — Phase 3 plan comparison. */
@@ -2645,6 +2650,14 @@ export default function App() {
           onTour={() => reopenFirstRun("tour")}
           mcp={<McpSection />}
           share={<ShareSection connections={saved} onImported={() => void refreshSaved()} />}
+          notify={
+            <NotifySettings
+              settings={notifier.settings}
+              onChange={notifier.setSettings}
+              blocked={notifier.blocked}
+              onRecheck={() => void notifier.recheck()}
+            />
+          }
           onClose={() => {
             setSettingsAssistant(false);
             setOverlay(null);

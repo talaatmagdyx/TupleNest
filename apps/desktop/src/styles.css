@@ -671,6 +671,37 @@ a { color: var(--tn-accent); text-decoration: none; }
 .g-cell.t-json { color: var(--tn-purple); cursor: pointer; }
 .g-cell.t-time { color: var(--tn-ts); }
 .g-cell.loading { color: var(--tn-tm); text-align: center; }
+/* The quick filter and the notes about what the grid is showing. */
+.g-tools {
+  flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 10px;
+  border-bottom: 1px solid var(--tn-bs); background: var(--tn-s1);
+  font: 11px var(--tn-mono); color: var(--tn-tm);
+}
+.g-filter {
+  width: 240px; max-width: 45%; height: 24px; padding: 0 8px;
+  border: 1px solid var(--tn-bc); border-radius: 6px; background: var(--tn-bg);
+  font: 12px var(--tn-mono); color: var(--tn-tp);
+}
+.g-filter:focus-visible { outline: 2px solid var(--tn-accent); outline-offset: 1px; }
+.g-sort-note { color: var(--tn-warning); }
+.g-empty { position: sticky; left: 0; padding: 14px; font: 12px var(--tn-mono); color: var(--tn-tm); }
+/* A pinned column stays at the left while the rest scroll under it. */
+.g-cell.pinned, .g-hcell.pinned { position: sticky; z-index: 1; }
+.g-cell.pinned { background-color: var(--tn-bg); }
+.g-row:hover .g-cell.pinned { background-color: var(--tn-s1); }
+.g-row.sel .g-cell.pinned { background-color: color-mix(in srgb, var(--tn-accent) 14%, var(--tn-bg)); }
+.g-hcell.pinned { z-index: 3; }
+.pin-edge { box-shadow: 2px 0 0 var(--tn-bh); }
+.g-cell.pinned.selcell { box-shadow: inset 0 0 0 2px var(--tn-accent); }
+.pin-mark { color: var(--tn-accent); font-weight: 800; flex: none; }
+/* The grid's context menu opens where it was asked for. */
+.drop-menu.g-menu { position: fixed; right: auto; width: 230px; }
+.g-menu-table { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px 4px; border-top: 1px solid var(--tn-bs); margin-top: 4px; }
+.g-menu-table span { font-size: 9.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--tn-tm); }
+.g-menu-table input {
+  height: 24px; padding: 0 6px; border: 1px solid var(--tn-bc); border-radius: 5px;
+  background: var(--tn-bg); font: 11.5px var(--tn-mono); color: var(--tn-tp);
+}
 
 /* ===== Messages / History ===== */
 .msg-pane { flex: 1; overflow: auto; padding: 16px 20px; font: 12px/1.9 var(--tn-mono); color: var(--tn-ts); }
