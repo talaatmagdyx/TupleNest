@@ -20,6 +20,7 @@ use tuplenest_driver_postgres::PostgresDriver;
 use tuplenest_driver_sqlite::SqliteDriver;
 
 use crate::engine::{CancelHandle, Engine, Session};
+use crate::run_settings::{EnvTimeouts, RunSettings, SessionTimeout};
 
 /// Connection parameters as sent from the WebView. Never contains a password.
 #[derive(serde::Deserialize, Clone)]
@@ -216,6 +217,10 @@ pub struct PgState {
     /// connect and disconnect, so a close watch from an earlier session can
     /// never clear, or report the loss of, the one that replaced it.
     generation: std::sync::atomic::AtomicU64,
+    /// The statement timeout the live session was opened with, and where it
+    /// came from: what "Run without timeout" puts back afterwards, and what a
+    /// timeout error names.
+    session_timeout: StdMutex<SessionTimeout>,
 }
 
 impl PgState {
@@ -271,6 +276,7 @@ impl PgState {
             connected_env: StdMutex::new(None),
             tunnel: StdMutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
+            session_timeout: StdMutex::new(SessionTimeout::default()),
         }
     }
 
@@ -1117,8 +1123,33 @@ pub async fn pg_connect(
     let params = params.for_engine()?;
     authorize_secret(&app, &state, &params)?;
     let params = with_profile_policy(&app, params);
+    let (params, timeout) = with_timeout_default(&app, params);
     let (session, tunnel) = open_session(&params).await?;
-    install_session(handle, &state, &params, session, tunnel).await
+    install_session(handle, &state, &params, session, tunnel, timeout).await
+}
+
+/*
+ * The statement timeout a session opens with: the connection's own when it
+ * has one, else the default for its environment (Settings › General), else
+ * none. Applied by the same server-side mechanism as the connection's own —
+ * the driver's `SET statement_timeout` at connect — so the server cancels.
+ * After `with_profile_policy`, so the environment is the saved profile's.
+ * PostgreSQL only: SQLite keeps its connection's own setting.
+ */
+fn with_timeout_default(app: &crate::AppState, mut params: PgParams) -> (PgParams, SessionTimeout) {
+    if params.engine() != Ok(Engine::Postgres) {
+        // SQLite's own timeout is the driver's timer, not a server's, and
+        // has no "Run without timeout": nothing here to resolve or name.
+        return (params, SessionTimeout::default());
+    }
+    let defaults: EnvTimeouts = RunSettings::load(&app.store).timeouts;
+    let timeout = crate::run_settings::resolve(
+        params.statement_timeout_ms,
+        params.environment.as_deref(),
+        &defaults,
+    );
+    params.statement_timeout_ms = Some(timeout.ms);
+    (params, timeout)
 }
 
 /// Opens the session `params` describe, on its engine.
@@ -1172,6 +1203,7 @@ async fn install_session(
     params: &PgParams,
     mut session: Session,
     tunnel: Option<tuplenest_ssh_core::SshTunnel>,
+    timeout: SessionTimeout,
 ) -> Result<Connected, String> {
     // Only PostgreSQL has a connection that can end by itself.
     let close_watch = match &mut session {
@@ -1202,6 +1234,10 @@ async fn install_session(
         .connected_env
         .lock()
         .map_err(|_| "env lock poisoned")? = params.environment.clone();
+    *state
+        .session_timeout
+        .lock()
+        .map_err(|_| "timeout lock poisoned")? = timeout;
     let old = state
         .result
         .lock()
@@ -2598,7 +2634,12 @@ fn record_history(
 ///
 /// `max_rows` (detached runs only) keeps fewer rows than the grid's cap: a
 /// notebook cell keeps 200, a dashboard chart 1,000.
+///
+/// `no_timeout`: "Run without timeout". The session's statement timeout is
+/// set to 0 for this one statement and put back after it (see
+/// [`lift_timeout`]). PostgreSQL only.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn pg_query(
     app: tauri::AppHandle,
     state: tauri::State<'_, PgState>,
@@ -2606,6 +2647,7 @@ pub async fn pg_query(
     params: Option<Vec<serde_json::Value>>,
     detached: Option<bool>,
     max_rows: Option<usize>,
+    no_timeout: Option<bool>,
 ) -> Result<QueryResultOut, String> {
     run_query(
         &app,
@@ -2614,6 +2656,7 @@ pub async fn pg_query(
         params,
         detached.unwrap_or(false),
         max_rows,
+        no_timeout.unwrap_or(false),
     )
     .await
 }
@@ -2640,9 +2683,70 @@ pub async fn pg_query_read(
         ));
     }
     let cap = max_rows.unwrap_or(READ_ROW_CAP).min(READ_ROW_CAP);
-    run_query(&app, &state, sql, None, true, Some(cap)).await
+    run_query(&app, &state, sql, None, true, Some(cap), false).await
 }
 
+/// Rows of an app-internal statement (a `SET`), thrown away.
+struct DiscardRows;
+
+#[async_trait]
+impl BatchSink for DiscardRows {
+    async fn deliver(&self, _: RowBatch) -> Result<(), Box<DriverError>> {
+        Ok(())
+    }
+}
+
+async fn set_statement_timeout(session: &mut Session, ms: u64) -> Result<(), Box<DriverError>> {
+    let request = QueryRequest {
+        execution_id: ExecutionId::new(),
+        sql: format!("SET statement_timeout = {ms}"),
+        params: vec![],
+        row_limit: 0,
+    };
+    session.execute(request, &DiscardRows).await.map(|_| ())
+}
+
+/*
+ * "Run without timeout": the session's timeout off for one statement.
+ *
+ * `SET statement_timeout = 0` before it and the session's own value after
+ * it, under the one session lock the statement runs under, so nothing else
+ * can run in between with the limit off. Returns the value to put back, or
+ * None when the session has no timeout to lift. Plain `SET`, not `SET
+ * LOCAL`: outside a transaction LOCAL would last only for the SET itself.
+ * Inside one, a statement that fails leaves the transaction unable to run
+ * the SET that puts it back; its ROLLBACK then restores the value the
+ * session had before the transaction, which is the same one.
+ */
+async fn lift_timeout(session: &mut Session, ms: u64) -> Result<Option<u64>, String> {
+    if session.engine() != Engine::Postgres {
+        return Err("Not run: Run without timeout is for PostgreSQL connections.".into());
+    }
+    if ms == 0 {
+        return Ok(None);
+    }
+    set_statement_timeout(session, 0).await.map_err(|e| {
+        format!(
+            "Not run: the statement timeout could not be lifted. {}",
+            err_to_string(&e)
+        )
+    })?;
+    Ok(Some(ms))
+}
+
+/// Puts the session's timeout back after a lifted statement. A failure is
+/// logged, not the statement's: it has run.
+async fn restore_timeout(session: &mut Session, ms: u64) {
+    if let Err(e) = set_statement_timeout(session, ms).await {
+        tracing::warn!(
+            component = "pg",
+            error = %e.title,
+            "could not restore statement_timeout after a run without timeout"
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_query(
     app: &tauri::AppHandle,
     state: &PgState,
@@ -2650,6 +2754,7 @@ async fn run_query(
     params: Option<Vec<serde_json::Value>>,
     detached: bool,
     max_rows: Option<usize>,
+    no_timeout: bool,
 ) -> Result<QueryResultOut, String> {
     let cap = match max_rows {
         Some(n) if detached => n.clamp(1, RESULT_STORE_CAP),
@@ -2677,7 +2782,22 @@ async fn run_query(
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
 
-    audit_if_audited(app, state, &sql).await?;
+    let timeout = state
+        .session_timeout
+        .lock()
+        .map(|t| t.clone())
+        .unwrap_or_default();
+    let lifted = if no_timeout {
+        lift_timeout(session, timeout.ms).await?
+    } else {
+        None
+    };
+    if let Err(e) = audit_if_audited(app, state, &sql).await {
+        if let Some(ms) = lifted {
+            restore_timeout(session, ms).await;
+        }
+        return Err(e);
+    }
 
     let sink = StoreSink::new(if detached { None } else { Some(&state.result) }, cap);
     // JSON param values from the WebView → typed ParamValue. Text is the
@@ -2695,7 +2815,15 @@ async fn run_query(
         // cap instead of streaming every row only to count them.
         row_limit: cap as u64,
     };
-    let summary = match session.execute(request, &sink).await {
+    let outcome = session.execute(request, &sink).await;
+    if let Some(ms) = lifted {
+        // A session that has gone is dropped below; there is nothing to set.
+        let gone = matches!(&outcome, Err(e) if matches!(e.category, tuplenest_driver_api::ErrorCategory::Network));
+        if !gone {
+            restore_timeout(session, ms).await;
+        }
+    }
+    let summary = match outcome {
         Ok(summary) => summary,
         Err(e) => {
             // Rows stored before the failure are thrown away with the sink.
@@ -2710,7 +2838,16 @@ async fn run_query(
             // Persist the reduced form (no DETAIL/row values); show the full
             // report in memory. Compute the disk copy before `e` is consumed.
             let persisted = persisted_error(&e);
-            let msg = err_to_string(&e);
+            let mut msg = err_to_string(&e);
+            // Which limit it ran into, and the way round it.
+            if e.category == tuplenest_driver_api::ErrorCategory::StatementTimeout
+                && lifted.is_none()
+            {
+                if let Some(note) = crate::run_settings::timeout_note(&timeout) {
+                    msg.push('\n');
+                    msg.push_str(&note);
+                }
+            }
             let status = history_status(&e);
             record_history(
                 app,
@@ -4005,6 +4142,88 @@ mod tests {
         }
     }
 
+    /// One statement on `session`; its first text cell, if any.
+    async fn first_text(
+        session: &mut Session,
+        sql: &str,
+    ) -> Result<Option<String>, Box<DriverError>> {
+        struct FirstText(StdMutex<Option<String>>);
+        #[async_trait]
+        impl BatchSink for FirstText {
+            async fn deliver(&self, batch: RowBatch) -> Result<(), Box<DriverError>> {
+                if let Some(CellValue::Text(t)) = batch.rows.first().and_then(|r| r.first()) {
+                    *self.0.lock().unwrap() = Some(t.clone());
+                }
+                Ok(())
+            }
+        }
+        let sink = FirstText(StdMutex::new(None));
+        let request = QueryRequest {
+            execution_id: ExecutionId::new(),
+            sql: sql.into(),
+            params: vec![],
+            row_limit: 0,
+        };
+        session.execute(request, &sink).await?;
+        let text = sink.0.lock().unwrap().clone();
+        Ok(text)
+    }
+
+    /// "Run without timeout" against a real server: the server's own
+    /// timeout stops a statement; lifted, the same statement runs; put back,
+    /// the session has its timeout again — also after a failed transaction,
+    /// whose ROLLBACK restores it.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*)"]
+    async fn run_without_timeout_lifts_the_limit_for_one_statement_and_puts_it_back() {
+        let pw = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+        let mut cfg = live_config();
+        cfg.default_statement_timeout_ms = 200;
+        let mut session: Session = tuplenest_driver_postgres::PostgresDriver
+            .connect_concrete_with_password(cfg, pw.as_deref())
+            .await
+            .unwrap()
+            .into();
+        let sleep = "SELECT pg_sleep(0.5)::text";
+        let timed_out = first_text(&mut session, sleep).await.unwrap_err();
+        assert_eq!(
+            timed_out.category,
+            tuplenest_driver_api::ErrorCategory::StatementTimeout
+        );
+
+        assert_eq!(lift_timeout(&mut session, 200).await, Ok(Some(200)));
+        first_text(&mut session, sleep).await.unwrap();
+        restore_timeout(&mut session, 200).await;
+        assert_eq!(
+            first_text(&mut session, "SHOW statement_timeout")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("200ms")
+        );
+        assert!(first_text(&mut session, sleep).await.is_err());
+
+        // A failed statement inside a transaction: the SET that puts the
+        // timeout back is refused, and the ROLLBACK restores it instead.
+        first_text(&mut session, "BEGIN").await.unwrap();
+        assert_eq!(lift_timeout(&mut session, 200).await, Ok(Some(200)));
+        assert!(first_text(&mut session, "SELECT (1 / 0)::text")
+            .await
+            .is_err());
+        restore_timeout(&mut session, 200).await;
+        first_text(&mut session, "ROLLBACK").await.unwrap();
+        assert_eq!(
+            first_text(&mut session, "SHOW statement_timeout")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("200ms")
+        );
+
+        // A session without a timeout has nothing to lift, and is not sent a SET.
+        assert_eq!(lift_timeout(&mut session, 0).await, Ok(None));
+    }
+
     /// The whole backend path against a real server: terminate the idle live
     /// session from a second connection, and the close watch — not a failed
     /// statement — closes the slot and produces the event the WebView reads.
@@ -4322,6 +4541,60 @@ mod tests {
             "secretRef": secret, "tlsMode": "verify-full"
         }))
         .unwrap()
+    }
+
+    /// Connection setting > environment default > none, decided at connect
+    /// and handed to the driver as the session's `SET statement_timeout`.
+    #[test]
+    fn the_session_timeout_is_the_connections_then_its_environments_then_none() {
+        let app = |row: Option<serde_json::Value>| {
+            let store = tuplenest_workspace_store::Store::open_in_memory().unwrap();
+            if let Some(row) = row {
+                store
+                    .setting_set(crate::run_settings::SETTINGS_KEY, &row)
+                    .unwrap();
+            }
+            crate::AppState {
+                store: std::sync::Mutex::new(store),
+                _log_guard: None,
+            }
+        };
+        let on = app(Some(serde_json::json!({
+            "heavyWarn": true,
+            "timeouts": { "prod": 60000, "untagged": 5000 }
+        })));
+        let asked = |env: Option<&str>, own: Option<u64>| {
+            let mut p = params("db.example", None);
+            p.environment = env.map(str::to_owned);
+            p.statement_timeout_ms = own;
+            p
+        };
+        use crate::run_settings::TimeoutSource;
+
+        let (p, t) = with_timeout_default(&on, asked(Some("prod"), Some(1_500)));
+        assert_eq!((t.ms, t.source), (1_500, TimeoutSource::Connection));
+        assert_eq!(p.to_config().unwrap().default_statement_timeout_ms, 1_500);
+
+        let (p, t) = with_timeout_default(&on, asked(Some("prod"), Some(0)));
+        assert_eq!((t.ms, t.source), (60_000, TimeoutSource::Environment));
+        assert_eq!(p.to_config().unwrap().default_statement_timeout_ms, 60_000);
+
+        let (_, t) = with_timeout_default(&on, asked(None, None));
+        assert_eq!((t.ms, t.source), (5_000, TimeoutSource::Environment));
+
+        let (p, t) = with_timeout_default(&on, asked(Some("dev"), None));
+        assert_eq!((t.ms, t.source), (0, TimeoutSource::None));
+        assert_eq!(p.to_config().unwrap().default_statement_timeout_ms, 0);
+
+        // No row: every default is off, as before this setting existed.
+        let (_, t) = with_timeout_default(&app(None), asked(Some("prod"), None));
+        assert_eq!(t.ms, 0);
+
+        // SQLite keeps its own setting; the environment's is a server's.
+        let mut file = asked(Some("prod"), None);
+        file.engine = Some("sqlite".into());
+        let (_, t) = with_timeout_default(&on, file);
+        assert_eq!(t.ms, 0);
     }
 
     #[test]

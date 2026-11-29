@@ -1,5 +1,42 @@
 import { useState } from "react";
-import type { RunSettings } from "../hooks/useRunSettings";
+import { MAX_TIMEOUT_MS, TIMEOUT_ENVS, type RunSettings, type TimeoutEnv } from "../hooks/useRunSettings";
+
+const ENV_LABEL: Record<TimeoutEnv, string> = {
+  prod: "prod",
+  staging: "staging",
+  test: "test",
+  dev: "dev",
+  untagged: "No tag",
+};
+
+/** One environment's default timeout, typed in seconds; empty or 0 is none. */
+function TimeoutBox(p: { env: TimeoutEnv; ms: number; onCommit: (ms: number) => void }) {
+  const [text, setText] = useState(p.ms > 0 ? String(p.ms / 1000) : "");
+  const commit = () => {
+    const t = text.trim();
+    const s = t === "" ? 0 : Number(t);
+    if (Number.isFinite(s) && s >= 0) p.onCommit(Math.min(Math.round(s * 1000), MAX_TIMEOUT_MS));
+    else setText(p.ms > 0 ? String(p.ms / 1000) : "");
+  };
+  return (
+    <label className="set-timeout">
+      <span className="mono">{ENV_LABEL[p.env]}</span>
+      <input
+        className="mono set-num"
+        aria-label={`Default statement timeout for ${ENV_LABEL[p.env]}, in seconds`}
+        inputMode="decimal"
+        placeholder="off"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+      />
+      <span className="muted">s</span>
+    </label>
+  );
+}
 
 /**
  * Settings › General › Running queries. A slot, like the others, so the
@@ -51,6 +88,29 @@ export default function RunSettingsGroup(p: { value: RunSettings; onChange: (nex
             if (e.key === "Enter") commitRows();
           }}
         />
+      </div>
+      <div className="set-row set-row-wrap">
+        <div className="set-text">
+          <div className="st">Default statement timeout</div>
+          <div className="sd">
+            For PostgreSQL connections without a timeout of their own, by environment. The server cancels a statement
+            that runs longer. Empty is no limit, which is where every environment starts; 60 s is a common choice for
+            prod. A connection&apos;s own timeout always wins. Takes effect at the next connect. Run ▾ › Run without
+            timeout lifts it for one statement.
+          </div>
+        </div>
+        <div className="set-timeouts">
+          {TIMEOUT_ENVS.map((env) => (
+            <TimeoutBox
+              key={`${env}:${v.timeouts[env]}`}
+              env={env}
+              ms={v.timeouts[env]}
+              onCommit={(ms) => {
+                if (ms !== v.timeouts[env]) p.onChange({ ...v, timeouts: { ...v.timeouts, [env]: ms } });
+              }}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );

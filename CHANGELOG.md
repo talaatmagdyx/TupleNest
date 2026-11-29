@@ -58,6 +58,16 @@ versions follow [Semantic Versioning](https://semver.org/).
   threshold and an off switch are in Settings › General › Running queries.
   An `EXPLAIN` that fails is skipped silently and the statement runs as
   normal. Applies to each statement of a script.
+- **A default statement timeout per environment** (Settings › General ›
+  Running queries) for PostgreSQL connections without one of their own:
+  the connection's own timeout wins, then the environment's default, then
+  none. It is applied at connect the way a connection's own timeout always
+  was (`SET statement_timeout`), so the server cancels. Every default is off,
+  so upgrading changes nothing. **Run ▾ › Run without timeout** lifts it for
+  one statement, guard still first: the core sets the timeout to 0 under the
+  session lock and puts it back after (a failed transaction's ROLLBACK puts
+  it back too). A timeout error now says which limit it hit and points at
+  Run without timeout.
 
 ### Changed
 - **A clear status line for statements without rows.** DDL and utility

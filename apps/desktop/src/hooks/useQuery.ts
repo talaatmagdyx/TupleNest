@@ -92,6 +92,9 @@ export type RunOptions = {
    *  The script reports once, at its own end, as `kind: "script"`, so a
    *  long script notifies once rather than per statement. */
   quietEnd?: boolean;
+  /** "Run without timeout": the session's statement timeout is lifted for
+   *  this one statement, by the core. Not for a dry run. */
+  noTimeout?: boolean;
 };
 
 /** The backend titles a dry run whose rollback failed this way
@@ -274,6 +277,7 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
       const r = await invoke<QueryResult>(opts.dryRun ? "pg_dry_run" : "pg_query", {
         sql,
         params: opts.params ?? null,
+        ...(opts.noTimeout && !opts.dryRun ? { noTimeout: true } : {}),
       });
       if (mine !== token.current) return { kind: "blocked", reason: "stale" };
       markResult(r.columns.length > 0 && r.storedRows > 0);

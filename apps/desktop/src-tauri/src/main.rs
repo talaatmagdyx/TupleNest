@@ -22,6 +22,7 @@ mod mcp;
 mod notebooks;
 mod open_tabs;
 mod pg;
+mod run_settings;
 mod share;
 mod sort;
 mod sql_files;

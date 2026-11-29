@@ -55,8 +55,27 @@ Screenshots are from the app, taken on the demo data described in
   selected text** if there is a selection. An editor holding one statement
   sends its whole text, as it always has. The statement that ran is
   highlighted for a moment. Cancel stops the statement on the server, not
-  just in the window. Each connection can have a statement timeout, enforced
-  by the server.
+  just in the window.
+- **Statement timeouts:** each connection can have a statement timeout,
+  enforced by the server, which cancels a statement that runs longer.
+  Settings › General › Running queries also sets a **default per
+  environment** (`prod`, `staging`, `test`, `dev`, and connections with no
+  tag) for PostgreSQL connections that have none of their own. Every default
+  starts off, so nothing changes until you set one; 60 s is a common choice
+  for `prod`.
+  - Which applies: the connection's own timeout, if it has one; else the
+    default for its environment; else none. It is set on the session when
+    you connect (`SET statement_timeout`, as the connection's own always
+    was), so a changed default applies from the next connect.
+  - **Run ▾ › Run without timeout** (or the palette) runs one statement with
+    no limit. It is still a Run: the guard asks first. The app sets the
+    session's timeout to 0 for that statement and puts it back after it; if
+    the statement fails inside a transaction, the transaction's `ROLLBACK`
+    puts it back. PostgreSQL only.
+  - A statement that runs into the limit fails with "Statement timed out",
+    saying which limit it was (the connection's, or the environment
+    default's) and how long, and pointing at Run without timeout.
+  - SQLite connections keep their own timeout only.
   - Statements are split at the `;` that ends them, never at one inside a
     string (`'…'`, `E'…'`), a dollar-quoted body (`$$ … $$`, `$tag$ … $tag$`),
     a quoted name (`"…"`, and SQLite's `[…]` and `` `…` ``) or a comment

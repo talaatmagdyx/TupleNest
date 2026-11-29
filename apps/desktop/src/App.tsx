@@ -342,6 +342,8 @@ export default function App() {
   /** The guard or the parameter prompt is open for a dry run, not a Run:
    *  answering it carries on with the dry run. */
   const [pendingDry, setPendingDry] = useState(false);
+  /** …or for Run without timeout, which answering it carries on with. */
+  const [pendingNoTimeout, setPendingNoTimeout] = useState(false);
   const [connLostDetail, setConnLostDetail] = useState("");
   const [rowsInfo, setRowsInfo] = useState("");
   const [chart, setChart] = useState<{ title: string; sub: string; data: ChartDatum[] } | null>(null);
@@ -1144,7 +1146,7 @@ export default function App() {
   );
 
   const doRun = useCallback(
-    async (force = false, boundParams?: unknown[], sqlOverride?: string, dryRun = false) => {
+    async (force = false, boundParams?: unknown[], sqlOverride?: string, dryRun = false, noTimeout = false) => {
       if (exportingRef.current) {
         showToast("Wait for the export to finish — it is still reading this result");
         return;
@@ -1191,16 +1193,25 @@ export default function App() {
       // The hook decides what is needed and reports back; App owns the
       // overlays, so nothing here has to re-derive that from state. A dry run
       // really executes, so it meets the same guard and prompt as Run.
-      const out = await query.run(sql, { env: connectedEnv, force, params: boundParams, dryRun, precheck: heavyCheck });
+      const out = await query.run(sql, {
+        env: connectedEnv,
+        force,
+        params: boundParams,
+        dryRun,
+        precheck: heavyCheck,
+        noTimeout,
+      });
       if (out.kind === "needs-guard") {
         setGuardSql(sql);
         setPendingDry(dryRun);
+        setPendingNoTimeout(noTimeout);
         setOverlay("guard");
         return;
       }
       if (out.kind === "needs-params") {
         setParamSql(sql);
         setPendingDry(dryRun);
+        setPendingNoTimeout(noTimeout);
         setParamValues(Array(out.count).fill(""));
         setOverlay("params");
         return;
@@ -1260,6 +1271,7 @@ export default function App() {
         guardAsk.current = resolve;
         setGuardSql(sql);
         setPendingDry(false);
+        setPendingNoTimeout(false);
         setOverlay("guard");
       }),
     [],
@@ -2106,6 +2118,9 @@ export default function App() {
     const items: PaletteItem[] = [
       { icon: "▶", label: "Run query", type: "Action", kbd: kbd("mod", "enter"), exec: () => doRun() },
       { icon: "▶", label: "Run script (every statement, in order)", type: "Action", kbd: kbd("mod", "shift", "enter"), exec: () => void runScript() },
+      ...(connected && liveEngine === "postgres"
+        ? [{ icon: "▶", label: "Run without timeout", type: "Action", exec: () => void doRun(false, undefined, undefined, false, true) } as PaletteItem]
+        : []),
       { icon: "⧉", label: "Format SQL", type: "Action", kbd: kbd("mod", "shift", "F"), exec: doFormat },
       { icon: "✎", label: "Save current query as snippet", type: "Action", exec: saveSnippet },
       { icon: "＋", label: "New query tab", type: "Action", kbd: kbd("mod", "T"), exec: newTab },
@@ -2461,6 +2476,7 @@ export default function App() {
               selectionRef={editorSelection}
               flash={flash}
               onRunScript={() => void runScript()}
+              onRunNoTimeout={connected && liveEngine === "postgres" ? () => void doRun(false, undefined, undefined, false, true) : undefined}
               result={result}
               lastError={lastError}
               onFix={fixWithAssistant}
@@ -2894,7 +2910,7 @@ export default function App() {
             if (answer) return answer(true);
             // Run exactly what the user confirmed, not the editor's text, and
             // as what was asked for: a dry run stays a dry run.
-            void doRun(true, undefined, confirmed, pendingDry);
+            void doRun(true, undefined, confirmed, pendingDry, pendingNoTimeout);
           }}
         />
       )}
@@ -2976,7 +2992,7 @@ export default function App() {
             if (answer) return answer(paramValues.map(coerceParam));
             // Bind to the statement the prompt was opened for. The guard has
             // already been answered for it, which is why `force` is safe here.
-            void doRun(true, paramValues.map(coerceParam), paramSql ?? undefined, pendingDry);
+            void doRun(true, paramValues.map(coerceParam), paramSql ?? undefined, pendingDry, pendingNoTimeout);
           }}
           onCancel={() => {
             const answer = paramsAsk.current;

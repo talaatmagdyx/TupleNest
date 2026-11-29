@@ -341,3 +341,18 @@ describe("QueryPanel — accessibility", () => {
     expect(onToggleExport).toHaveBeenCalledOnce();
   });
 });
+
+describe("QueryPanel — the Run menu", () => {
+  it("offers Run without timeout when the host passes it", async () => {
+    const onRunNoTimeout = vi.fn();
+    render(<QueryPanel {...base} onRunNoTimeout={onRunNoTimeout} />);
+    await userEvent.click(screen.getByRole("button", { name: "More ways to run" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Run without timeout" }));
+    expect(onRunNoTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it("has no menu where there is no timeout to lift (SQLite, not connected)", () => {
+    render(<QueryPanel {...base} />);
+    expect(screen.queryByRole("button", { name: "More ways to run" })).not.toBeInTheDocument();
+  });
+});

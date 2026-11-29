@@ -37,6 +37,8 @@ type Props = {
   onRun: () => void;
   /** Run every statement in order (Run script). Absent, no button. */
   onRunScript?: () => void;
+  /** Run ▾ › Run without timeout. Absent (not PostgreSQL), not offered. */
+  onRunNoTimeout?: () => void;
   /** The last Run script's progress and outcome, for Messages. */
   script?: ScriptReport | null;
   /** Passed to the editor: see SqlEditor. */
@@ -156,6 +158,7 @@ function ScriptMessages({ report }: { report: ScriptReport }) {
 
 export default function QueryPanel(p: Props) {
   const r = p.result;
+  const [runMenu, setRunMenu] = useState(false);
   const [readingPlan, setReadingPlan] = useState(false);
   // A result that is itself a plan (a typed EXPLAIN), and nothing else.
   const planKind = r && !p.lastError && p.onAskPlan ? planResultKind(p.ranSql ?? "", r.columns) : null;
@@ -211,6 +214,45 @@ export default function QueryPanel(p: Props) {
               {kbd("mod", "enter")}
             </span>
           </button>
+          {p.onRunNoTimeout && (
+            <div className="menu-wrap">
+              <button
+                className="btn"
+                aria-label="More ways to run"
+                title="More ways to run"
+                aria-haspopup="menu"
+                aria-expanded={runMenu}
+                disabled={!p.connected || p.running}
+                onClick={() => setRunMenu((v) => !v)}
+              >
+                <span aria-hidden>▾</span>
+              </button>
+              {runMenu && (
+                <Menu className="drop-menu left" label="Run" onClose={() => setRunMenu(false)}>
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setRunMenu(false);
+                      p.onRunNoTimeout!();
+                    }}
+                  >
+                    Run without timeout
+                  </button>
+                  {p.onRunScript && (
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        setRunMenu(false);
+                        p.onRunScript!();
+                      }}
+                    >
+                      Run script <span>{kbd("mod", "shift", "enter")}</span>
+                    </button>
+                  )}
+                </Menu>
+              )}
+            </div>
+          )}
           {p.onRunScript && (
             <button
               className="btn"
