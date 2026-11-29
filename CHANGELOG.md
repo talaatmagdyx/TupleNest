@@ -58,6 +58,14 @@ versions follow [Semantic Versioning](https://semver.org/).
   threshold and an off switch are in Settings › General › Running queries.
   An `EXPLAIN` that fails is skipped silently and the statement runs as
   normal. Applies to each statement of a script.
+
+### Changed
+- **A clear status line for statements without rows.** DDL and utility
+  statements now say "✓ CREATE INDEX completed in 168 ms" (the verb as
+  PostgreSQL's command tag names it, with the object for `CREATE`, `ALTER`
+  and `DROP`) in the status line, the empty-result panel, the screen-reader
+  announcement and a script's Messages, instead of "0 row(s) affected".
+  `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `COPY` keep "N rows affected".
 - **Rename a tab** in place: double-click it, right-click › *Rename*, or
   <kbd>F2</kbd> in the tab bar or the editor. <kbd>Enter</kbd> and blur
   save, <kbd>Esc</kbd> cancels, `.sql` is added if missing, and empty names,

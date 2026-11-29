@@ -14,7 +14,7 @@ import SqlEditor from "./SqlEditor";
 import { PlayIcon } from "../lib/icons";
 import { Menu, MenuGroup, TabList, tabPanelProps } from "../lib/a11y";
 import { QUERY_PANEL_ID } from "./TabsBar";
-import { dryRunLabel, isFixableError } from "../hooks/useQuery";
+import { completedText, dryRunLabel, isFixableError } from "../hooks/useQuery";
 import type { ScriptReport, ScriptStep } from "../lib/script";
 
 export type ResultTab = "results" | "chart" | "messages" | "history";
@@ -171,11 +171,16 @@ export default function QueryPanel(p: Props) {
       setReadingPlan(false);
     }
   };
+  // "CREATE INDEX completed" for a statement without rows that writes none:
+  // "0 row(s) affected" said nothing about what had happened.
+  const done = r ? completedText(r, p.ranSql) : null;
   const meta = p.lastError
     ? "error"
     : r
       ? r.dryRun
         ? `${dryRunLabel(r)} · ${r.elapsedMs} ms`
+        : done
+        ? `${done} · ${r.elapsedMs} ms`
         : r.columns.length === 0
         ? `${r.rowsAffected ?? 0} rows affected · ${r.elapsedMs} ms`
         : r.totalKnown === false
@@ -456,7 +461,14 @@ export default function QueryPanel(p: Props) {
                   </div>
                 </div>
               )}
-              {!p.lastError && r && r.columns.length === 0 && !r.dryRun && (
+              {!p.lastError && r && done && (
+                <div className="center-note">
+                  <div className="big">
+                    <span style={{ color: "var(--tn-success)" }}>✓</span> {done} in {r.elapsedMs} ms
+                  </div>
+                </div>
+              )}
+              {!p.lastError && r && r.columns.length === 0 && !r.dryRun && !done && (
                 <div className="center-note">
                   <div className="big">{r.rowsAffected ?? 0} row(s) affected</div>
                   <div>{r.elapsedMs} ms</div>

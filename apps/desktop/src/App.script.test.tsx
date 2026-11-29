@@ -259,3 +259,31 @@ describe("Run script and the long-run notification", () => {
     focus.mockRestore();
   }, 20_000);
 });
+
+describe("the status line for a statement without rows", () => {
+  it("names what DDL did, in the status line, the panel and the script's Messages", async () => {
+    be.on("pg_query", () => ({ ...NO_ROWS, rowsAffected: 0, elapsedMs: 168 }));
+    const user = await connectTo("local dev");
+    editor("create index on t (a)");
+    await runKey(user);
+    await waitFor(() => expect(document.querySelector(".run-status")).toHaveTextContent("✓CREATE INDEX completed in 168 ms"));
+    expect(document.querySelector(".center-note .big")).toHaveTextContent("✓ CREATE INDEX completed in 168 ms");
+    expect(screen.queryByText(/row\(s\) affected/)).not.toBeInTheDocument();
+
+    editor("vacuum t; analyze t");
+    await scriptKey(user);
+    await screen.findByText(/Script: 2 of 2/);
+    await user.click(screen.getByRole("tab", { name: "Messages" }));
+    const items = within(screen.getByRole("list", { name: "Script statements" })).getAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("VACUUM completed · 168 ms");
+    expect(items[1]).toHaveTextContent("ANALYZE completed · 168 ms");
+  });
+
+  it("keeps rows affected for a write", async () => {
+    be.on("pg_query", () => ({ ...NO_ROWS, rowsAffected: 4 }));
+    const user = await connectTo("local dev");
+    editor("update t set a = 1 where id < 5");
+    await runKey(user);
+    expect(await screen.findByText("4 row(s) affected in 2ms")).toBeInTheDocument();
+  });
+});

@@ -187,6 +187,14 @@ Screenshots are from the app, taken on the demo data described in
 
 - **The grid** is streamed, virtualized and keyboard-navigable. Numeric
   columns get value bars.
+- **Statements without rows:** DDL and utility statements say what they
+  did, as PostgreSQL's command tag names it: "✓ CREATE INDEX completed in
+  168 ms", "✓ ALTER TABLE completed", "✓ VACUUM completed", in the status
+  line, the result panel and a script's Messages. `CREATE`, `ALTER` and
+  `DROP` are named with their object (`CREATE UNIQUE INDEX` is `CREATE
+  INDEX`, `CREATE OR REPLACE VIEW` is `CREATE VIEW`, `DROP MATERIALIZED
+  VIEW` keeps all three words). `INSERT`, `UPDATE`, `DELETE`, `MERGE` and
+  `COPY` still say "N rows affected".
 - **Row limit:** a result keeps up to 20,000 rows. A plain read stops at that
   limit rather than reading the rest, and says so ("20,000+ rows (stopped at
   the limit)").

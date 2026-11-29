@@ -1372,7 +1372,7 @@ export default function App() {
           if (!shown || out.result.columns.length > 0 || shown.columns.length === 0) shown = out.result;
           st.status = "ok";
           st.ms = out.result.elapsedMs;
-          st.summary = resultSummary(out.result);
+          st.summary = resultSummary(out.result, st.sql);
           const { tx: t } = live.current;
           if (endsTransaction(st.sql) && t.inTx && !(await serverInTransaction())) t.forget();
           continue;

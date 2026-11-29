@@ -85,6 +85,31 @@ describe("statusText", () => {
   it("says zero rather than nothing when a write affected none", () => {
     expect(statusText(res({ columns: [], rowsAffected: null }))).toBe("0 row(s) affected in 12ms");
   });
+
+  it("names what DDL and utility statements did, instead of counting no rows", () => {
+    const ddl = res({ columns: [], rowsAffected: 0, elapsedMs: 168 });
+    expect(statusText(ddl, "create index concurrently on t (a)")).toBe("CREATE INDEX completed in 168 ms");
+    expect(statusText(ddl, "VACUUM ANALYZE t")).toBe("VACUUM completed in 168 ms");
+    expect(statusText(ddl, "grant select on t to bob")).toBe("GRANT completed in 168 ms");
+  });
+
+  it("keeps the count for a write of rows", () => {
+    const w = res({ columns: [], rowsAffected: 3 });
+    expect(statusText(w, "update t set a = 1 where id < 4")).toBe("3 row(s) affected in 12ms");
+    expect(statusText(w, "with x as (select 1) delete from t")).toBe("3 row(s) affected in 12ms");
+    expect(statusText(w, "insert into t values (1)")).toBe("3 row(s) affected in 12ms");
+  });
+});
+
+describe("completedText in the announcement", () => {
+  it("is said to a screen reader as well", () => {
+    expect(announceText({ result: res({ columns: [], rowsAffected: 0 }), sql: "drop table if exists t" })).toBe(
+      "DROP TABLE completed",
+    );
+    expect(announceText({ result: res({ columns: [], rowsAffected: 2 }), sql: "delete from t" })).toBe(
+      "2 rows affected",
+    );
+  });
 });
 
 describe("useQuery — refusing to run", () => {

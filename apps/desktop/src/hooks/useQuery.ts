@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { QueryResult } from "../ipc/types";
 import type { RunEnd } from "../lib/notify";
-import { needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
+import { commandVerb, needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
 import { markResult, markRunAbandoned, markRunStart } from "../lib/perf";
 
 /** The backend prefixes a lost session with this; nothing else does. */
@@ -108,9 +108,23 @@ export function dryRunLabel(r: QueryResult): string {
   return `Dry run, rolled back: ${n.toLocaleString()} row${n === 1 ? "" : "s"} would change`;
 }
 
-/** The line under the toolbar after a run. */
-export function statusText(r: QueryResult): string {
+/**
+ * What a statement that returned no rows did, in words: "CREATE INDEX
+ * completed", or null for a write of rows (and when the statement is not
+ * known), which is told as a count instead.
+ */
+export function completedText(r: QueryResult, sql: string | undefined): string | null {
+  if (r.columns.length > 0 || r.dryRun || sql === undefined) return null;
+  const verb = commandVerb(sql);
+  return verb ? `${verb} completed` : null;
+}
+
+/** The line under the toolbar after a run. `sql` is the statement that ran:
+ *  without it, a statement without rows is told as a count. */
+export function statusText(r: QueryResult, sql?: string): string {
   if (r.dryRun) return `${dryRunLabel(r)} (${r.elapsedMs}ms)`;
+  const done = completedText(r, sql);
+  if (done) return `${done} in ${r.elapsedMs} ms`;
   if (r.columns.length === 0) {
     return `${r.rowsAffected ?? 0} row(s) affected in ${r.elapsedMs}ms`;
   }
@@ -123,7 +137,9 @@ export function statusText(r: QueryResult): string {
 
 /** One statement's outcome in a few words, for a script's Messages list:
  *  "42 rows", "3 rows affected". */
-export function resultSummary(r: QueryResult): string {
+export function resultSummary(r: QueryResult, sql?: string): string {
+  const done = completedText(r, sql);
+  if (done) return done;
   if (r.columns.length === 0) {
     const n = r.rowsAffected ?? 0;
     return `${n.toLocaleString()} row${n === 1 ? "" : "s"} affected`;
@@ -142,12 +158,14 @@ export function isCancelled(message: string): boolean {
  * title, or that it was cancelled. Short on purpose — the full report is on
  * screen for anyone who goes to read it.
  */
-export function announceText(outcome: { result: QueryResult } | { error: string }): string {
+export function announceText(outcome: { result: QueryResult; sql?: string } | { error: string }): string {
   if ("error" in outcome) {
     return isCancelled(outcome.error) ? "Cancelled" : `Error: ${firstLine(outcome.error)}`;
   }
   const r = outcome.result;
   if (r.dryRun) return dryRunLabel(r);
+  const done = completedText(r, outcome.sql);
+  if (done) return done;
   if (r.columns.length === 0) {
     const n = r.rowsAffected ?? 0;
     return `${n.toLocaleString()} row${n === 1 ? "" : "s"} affected`;
@@ -271,8 +289,8 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
         setEpoch((n) => n + 1);
       }
       setLastError(null);
-      setStatus({ icon: "✓", text: statusText(r), color: "var(--tn-success)" });
-      setAnnouncement({ n: mine, text: announceText({ result: r }) });
+      setStatus({ icon: "✓", text: statusText(r, sql), color: "var(--tn-success)" });
+      setAnnouncement({ n: mine, text: announceText({ result: r, sql }) });
       if (!opts.quietEnd) void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: "ok", result: r });
       return { kind: "ok", result: r };
     } catch (e) {
