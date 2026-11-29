@@ -15,7 +15,14 @@ export type QueryTab = {
   file?: string;
   /** The text as last saved or opened; set only for a tab with a file. */
   savedSql?: string;
+  /** Reopened after a restart from a tab that was linked to a file. The
+   *  handle did not survive (it is never persisted), so Save asks where. */
+  wasFile?: boolean;
 };
+
+/** The tab's tooltip: whether it is, or was, a file. */
+export const tabTitle = (t: QueryTab): string | undefined =>
+  t.file ? `${t.name} (saved to a file)` : t.wasFile ? `${t.name}: was saved to a file; Save will ask where.` : undefined;
 
 /** The element the editor tabs control: the query panel below the strip. */
 export const QUERY_PANEL_ID = "query-tabpanel";
@@ -71,7 +78,7 @@ export default function TabsBar(p: Props) {
               key={t.id}
               {...tabProps(queryTabId(t), QUERY_PANEL_ID, i === p.active)}
               className={`qtab ${i === p.active ? "on" : ""}`}
-              title={t.file ? `${t.name} (saved to a file)` : undefined}
+              title={tabTitle(t)}
               onClick={() => p.onSelect(i)}
               onDoubleClick={() => p.onRenameStart?.(i)}
               onContextMenu={(e) => {

@@ -24,6 +24,17 @@ versions follow [Semantic Versioning](https://semver.org/).
   a restart. Writes are atomic (a temporary file, then a rename), keep the
   file's permissions and refuse a symbolic link. Files are capped at 10 MB
   and must be UTF-8.
+- **Tabs reopen after a restart**: the open tabs in order, their names and
+  editor text (unsaved text too), which had unsaved changes, and the active
+  tab. A tab that was saved to a file says so in its tooltip; the file link
+  itself is not kept, so its first <kbd>⌘S</kbd> asks where, suggesting its
+  name. Results, connections, transactions and Explain state are not kept,
+  and the connection is not reopened. Written to the local store a second
+  after the last change and when the window closes; up to 50 tabs and 5 MB,
+  keeping the newest and saying so. A damaged snapshot is ignored and the
+  app opens with a fresh tab. Settings › General › *Reopen tabs after a
+  restart* (on by default) turns it off and deletes what was kept. The text
+  is stored as typed, not redacted; see PRIVACY.md.
 
 ## [0.2.1] — 2026-11-29
 

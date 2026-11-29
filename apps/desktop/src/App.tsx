@@ -44,6 +44,7 @@ import { HAS_STRUCTURE, loadStructure, type TableStructure } from "./lib/structu
 import HistoryPage from "./pages/HistoryPage";
 import SavedPage from "./pages/SavedPage";
 import { FIRST_TAB, useQueryTabs } from "./hooks/useQueryTabs";
+import { useTabRestore } from "./hooks/useTabRestore";
 import { useSearch } from "./hooks/useSearch";
 import { useHealth } from "./hooks/useHealth";
 import { useConnectionForm, timeoutMs, parseSsh } from "./hooks/useConnectionForm";
@@ -204,8 +205,20 @@ export default function App() {
   // Workspace / UI
   // Tabs live in a hook so their invariants (valid active index, dirty means
   // "user edited", never zero tabs) are stated and tested in one place.
-  const { tabs, activeTab, setActiveTab, setActiveSql, newTab, newTabs, closeTabById, renameTab, markSaved, openFile, setTabs } =
-    useQueryTabs();
+  const {
+    tabs,
+    activeTab,
+    setActiveTab,
+    setActiveSql,
+    newTab,
+    newTabs,
+    closeTabById,
+    renameTab,
+    markSaved,
+    openFile,
+    restore: restoreTabs,
+    setTabs,
+  } = useQueryTabs();
   /** The id of the tab whose name is being edited in place. */
   const [renaming, setRenaming] = useState<string | null>(null);
   /* The welcome screen holds the main area until there is something to work
@@ -364,6 +377,15 @@ export default function App() {
     },
     []
   );
+  /* Tabs reopen after a restart: names and text only, from the local store
+     (hooks/useTabRestore). Never results, connections or file handles. */
+  const tabRestore = useTabRestore({ tabs, activeTab, restore: restoreTabs, notify: showToast });
+  const flushTabsRef = useRef(tabRestore.flush);
+  const restoreOnRef = useRef(tabRestore.enabled);
+  useEffect(() => {
+    flushTabsRef.current = tabRestore.flush;
+    restoreOnRef.current = tabRestore.enabled;
+  }, [tabRestore.flush, tabRestore.enabled]);
 
   /* ---------------- bootstrap ---------------- */
 
@@ -1329,13 +1351,21 @@ export default function App() {
   useEffect(() => {
     const win = getCurrentWindow();
     const stop = win.onCloseRequested(async (e) => {
-      // Unsaved .sql files first, in the same prompt-before-quitting path
+      // The open tabs first, before any prompt: whatever is decided below,
+      // what is on screen now is what reopens. A pending debounced write
+      // would otherwise die with the window.
+      await flushTabsRef.current();
+      // Unsaved .sql files next, in the same prompt-before-quitting path
       // rather than a second one: losing a file's edits is decided before
       // the transaction is.
       const unsaved = dirtyFilesRef.current;
       if (unsaved.length > 0) {
         const list = unsaved.length === 1 ? unsaved[0] : `${unsaved.length} files (${unsaved.slice(0, 3).join(", ")}${unsaved.length > 3 ? ", …" : ""})`;
-        const ok = await ask(`${list} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. Quit and lose them?`, {
+        // With tabs reopening, the text is not lost, only not in the file.
+        const question = restoreOnRef.current
+          ? "Quit without saving them to the file? They reopen as unsaved tabs."
+          : "Quit and lose them?";
+        const ok = await ask(`${list} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. ${question}`, {
           title: "Unsaved changes",
           kind: "warning",
           okLabel: "Quit without saving",
@@ -2594,6 +2624,8 @@ export default function App() {
         <Settings
           theme={theme}
           onTheme={applyTheme}
+          restoreTabs={tabRestore.enabled}
+          onRestoreTabs={(on) => void tabRestore.setEnabled(on)}
           section={settingsAssistant ? "assistant" : "general"}
           version={info?.version ?? ""}
           os={info?.os ?? ""}

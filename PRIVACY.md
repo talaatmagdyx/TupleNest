@@ -38,6 +38,7 @@ Windows, `~/.local/share/app.tuplenest.desktop` on Linux.
 | **Connection profiles** | `<data>` SQLite | Host, port, database, username, TLS mode, SSH settings (including the key file's path, not the key). Not the password or the key's passphrase. |
 | **Query history** | `<data>` SQLite | Newest 1,000. **On prod-tagged connections the SQL text is not recorded** — only timing, row counts, and status. On other environments the SQL is stored with a best-effort scrub of secret literals (`PASSWORD '…'`, `IDENTIFIED BY '…'`, `key=…`, connection-string URLs → `[REDACTED]`). Add a `-- tuplenest:no-history` comment to a statement to skip its history row entirely. When a query fails, only a reduced error is stored (title, SQLSTATE, category); the server's DETAIL/HINT — which can quote row values like `Key (email)=(…)` — is shown on screen but **not** written to disk. A dry run's row starts with `-- tuplenest:dry-run`; on prod that line is all it keeps, never the statement. A dry run's returned rows are never stored. |
 | **Audit log** | `<data>` SQLite | Separate from history and deliberately the opposite trade: on prod- and staging-tagged connections the SQL is **retained in full** (secret literals still scrubbed) so there is a record of what was run against them. This is an accountability record: `-- tuplenest:no-history` does **not** suppress it. If you do not want it, do not tag the connection prod or staging. Each row is written before its statement is sent, so it records what was submitted, including statements that then failed or were cut off; if the row cannot be written, the statement is not sent. A dry run really executes, so it is audited the same way, its SQL prefixed with `-- tuplenest:dry-run`. |
+| **Open tabs** (on unless you turn off Settings › General › *Reopen tabs after a restart*) | `<data>` SQLite | Open tabs, including unsaved text, are kept locally so they reopen after a restart: each tab's name and editor text, whether it had unsaved changes or had been saved to a file, and which tab was active. Up to 50 tabs and 5 MB; beyond that the newest are kept. **The text is stored exactly as typed, with no redaction** — redacting it would change your work — so a password you typed into a tab, for example in `ALTER ROLE … PASSWORD '…'`, is on disk until you close that tab or edit it out. Not stored: file paths or handles, results, connections, transactions or Explain state. Turning the switch off deletes what is kept and stops keeping it. |
 | **Cached schema** | `<data>` SQLite | The shape of the database, so the explorer works offline: schema, table, column, constraint, type and routine names, with what describes them (column types and defaults, comments, enum labels, partition bounds). Not row data, and not query text: health figures, server activity, index usage, object sizes and search terms are live-only and are never stored. |
 | **Snippets, layout, settings** | `<data>` SQLite | Includes each connection's MCP access (off, read only, read and write) and the highest MCP access by environment. |
 | **Dashboards** | `<data>` SQLite | Names, the connection, the refresh interval, and each chart's title, kind and SQL. **Not their results**: a chart re-runs its query each time. |
@@ -84,7 +85,8 @@ apart:
   tagged prod, with `-- tuplenest:no-history`. Don't put it in anything you
   save yourself: a saved query, a notebook, a dashboard or an export. With
   the workspace folder on, a saved query or notebook is also a plain text
-  file in that folder.
+  file in that folder. With *Reopen tabs after a restart* on, the text of
+  every open tab is kept too, unredacted, until the tab is closed.
 
 ## Telemetry
 
@@ -321,6 +323,8 @@ model provider included. That is what MCP is for.
 
 - **Profiles, history, audit log, cache, dashboards, notebooks** — delete the
   `<data>` directory.
+- **Open tabs** — turn off Settings › General › *Reopen tabs after a
+  restart*; the kept tabs are deleted at once.
 - **Passwords and SSH key passphrases** — these are the keychain's, not ours;
   remove entries named `tn-secret-*` in Keychain Access, Credential Manager, or
   Seahorse. Deleting a profile in the app removes its keychain entries too,

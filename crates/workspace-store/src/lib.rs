@@ -13,6 +13,11 @@ mod backups;
 pub use backups::BackupRecord;
 mod notebooks;
 pub use notebooks::{NotebookRecord, NotebookSummary, MAX_CELLS, RESULT_ROWS};
+mod open_tabs;
+pub use open_tabs::{
+    cap_open_tabs, OpenTab, OpenTabs, OpenTabsSaved, MAX_OPEN_TABS, MAX_OPEN_TABS_BYTES,
+    OPEN_TABS_KEY, RESTORE_TABS_KEY,
+};
 
 #[derive(Debug, Error)]
 pub enum StoreError {

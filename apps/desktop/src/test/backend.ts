@@ -114,6 +114,12 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   // App.pages.test.tsx turns it back on.
   settings_get: (a) => (a.key === "tour_done" ? true : null),
   settings_set: () => undefined,
+  // Nothing saved from a last session, so every App test starts on the
+  // pristine tab; App.restore.test.tsx gives it tabs to reopen.
+  open_tabs_load: () => null,
+  open_tabs_save: (a) => ({ saved: true, kept: (a.snapshot as { tabs: unknown[] }).tabs.length, dropped: 0 }),
+  restore_tabs_get: () => true,
+  restore_tabs_set: () => undefined,
   connection_list: () => [CONNECTION, PROD],
   connection_save: () => CONNECTION,
   connection_delete: () => undefined,
