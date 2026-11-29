@@ -768,3 +768,21 @@ describe("SqlEditor — the editor shortcuts while the completion popup is open"
     expect(onChange).toHaveBeenCalledWith("-- select * from us");
   });
 });
+
+describe("SqlEditor — what Run reads and shows", () => {
+  it("reads the textarea's selection live through selectionRef", () => {
+    const selectionRef = { current: null as (() => { start: number; end: number }) | null };
+    render(<SqlEditor {...base} sql="select 1; select 2" selectionRef={selectionRef} />);
+    ta().setSelectionRange(3, 7);
+    expect(selectionRef.current?.()).toEqual({ start: 3, end: 7 });
+  });
+
+  it("highlights the lines of the statement that ran, and only those", () => {
+    const sql = "select 1;\nselect\n  2;\nselect 3;";
+    const { container, rerender } = render(<SqlEditor {...base} sql={sql} flash={{ start: 10, end: 20 }} />);
+    const lit = () => [...container.querySelectorAll(".eline")].map((l) => l.classList.contains("ran"));
+    expect(lit()).toEqual([false, true, true, false]);
+    rerender(<SqlEditor {...base} sql={sql} flash={null} />);
+    expect(lit()).toEqual([false, false, false, false]);
+  });
+});

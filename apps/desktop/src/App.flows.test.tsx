@@ -5,6 +5,10 @@ import App from "./App";
 import { CONNECTION, LOST, RESULT, backend, type Backend } from "./test/backend";
 
 let be: Backend;
+
+/** The window's own runs. On prod the heavy-query check sends a detached
+ *  EXPLAIN first; it is not one of them. */
+const ranQ = () => be.sent("pg_query").filter((q) => !q.detached);
 beforeEach(() => {
   be = backend();
 });
@@ -38,7 +42,7 @@ const type = async (user: ReturnType<typeof userEvent.setup>, sql: string) => {
 
 const run = async (user: ReturnType<typeof userEvent.setup>, sql: string) => {
   await type(user, sql);
-  await user.click(screen.getByRole("button", { name: /^Run/ }));
+  await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
   await waitFor(() => expect(be.sent("pg_query").length).toBeGreaterThan(0));
 };
 
@@ -57,7 +61,7 @@ describe("App — the write guard", () => {
     // is the only thing between a slip of the hand and every row.
     const user = await connectedProd();
     await type(user, "delete from users");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     expect(await screen.findByText(/no where clause/i)).toBeInTheDocument();
     expect(be.sent("pg_query")).toHaveLength(0);
   });
@@ -65,20 +69,20 @@ describe("App — the write guard", () => {
   it("runs it once the user confirms", async () => {
     const user = await connectedProd();
     await type(user, "delete from users");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByText(/no where clause/i);
     // Every row of a prod table: the name is typed back before it runs.
     const run = screen.getByRole("button", { name: /^Run anyway$/ });
     expect(run).toBeDisabled();
     await user.type(screen.getByRole("textbox", { name: "Type users to confirm" }), "users");
     await user.click(run);
-    await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
+    await waitFor(() => expect(ranQ()).toHaveLength(1));
   });
 
   it("sends nothing when the user backs out", async () => {
     const user = await connectedProd();
     await type(user, "delete from users");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     const dialog = (await screen.findByText(/no where clause/i)).closest(".modal") as HTMLElement;
     await user.click(within(dialog).getByRole("button", { name: /^Don't run it$/ }));
     expect(be.sent("pg_query")).toHaveLength(0);
@@ -87,7 +91,7 @@ describe("App — the write guard", () => {
   it("lets a qualified DELETE straight through", async () => {
     const user = await connectedProd();
     await run(user, "delete from users where id = 1");
-    expect(be.sent("pg_query")[0]).toMatchObject({ sql: "delete from users where id = 1" });
+    expect(ranQ()[0]).toMatchObject({ sql: "delete from users where id = 1" });
   });
 
   it("asks about a DELETE with no WHERE on dev too (TN-034)", async () => {
@@ -95,7 +99,7 @@ describe("App — the write guard", () => {
     // a day of loaded dev data has no undo either.
     const user = await connected();
     await type(user, "delete from users");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     expect(await screen.findByText(/Confirm this DELETE on dev/)).toBeInTheDocument();
     expect(be.sent("pg_query")).toHaveLength(0);
     // One click answers off prod and staging: no name to type.
@@ -115,7 +119,7 @@ describe("App — the write guard", () => {
     // No brackets typed: the editor's auto-pairing makes typed `(` timing-
     // sensitive under load, and the rewrite is what is under test here.
     await type(user, "drop index orders_by_customer");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     expect(await screen.findByRole("region", { name: "Locks" })).toHaveTextContent(/Takes ACCESS EXCLUSIVE/);
     await user.click(screen.getByRole("button", { name: "Use the safer form" }));
     expect(screen.queryByRole("region", { name: "Locks" })).not.toBeInTheDocument();
@@ -126,7 +130,7 @@ describe("App — the write guard", () => {
   it("opens a multi-step form as one tab per step, in order, and runs nothing (Locks, prod)", async () => {
     const user = await connectedProd();
     await type(user, "drop index orders_by_customer");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByRole("region", { name: "Locks" });
     await user.click(screen.getByRole("button", { name: "Add lock_timeout" }));
 
@@ -154,7 +158,7 @@ describe("App — the write guard", () => {
   it("shows no Locks section off prod and staging", async () => {
     const user = await connected();
     await type(user, "drop table users");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByText(/Confirm this DROP on dev/);
     expect(screen.queryByRole("region", { name: "Locks" })).not.toBeInTheDocument();
   });
@@ -164,7 +168,7 @@ describe("App — query parameters", () => {
   it("asks for the values before running a parameterised query", async () => {
     const user = await connected();
     await type(user, "select * from users where id = $1");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     expect(await screen.findByText(/placeholder/i)).toBeInTheDocument();
     expect(be.sent("pg_query")).toHaveLength(0);
   });
@@ -172,7 +176,7 @@ describe("App — query parameters", () => {
   it("binds them as parameters rather than pasting them into the SQL", async () => {
     const user = await connected();
     await type(user, "select * from users where id = $1");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     const box = await screen.findByPlaceholderText(/value \(empty = null\)/i);
     await user.type(box, "42");
     await user.click(screen.getByRole("button", { name: /run with values/i }));
@@ -192,7 +196,7 @@ describe("App — a session that goes away", () => {
       throw new Error(LOST);
     });
     await type(user, "select 1");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     expect((await screen.findAllByText(/connection lost/i)).length).toBeGreaterThan(0);
   });
 
@@ -204,7 +208,7 @@ describe("App — a session that goes away", () => {
       throw new Error(LOST);
     });
     await type(user, "insert into t values (1)");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findAllByText(/connection lost/i);
     const before = be.sent("pg_query").length;
     await user.click(screen.getByRole("button", { name: /reconnect/i }));
@@ -315,11 +319,11 @@ describe("App — exporting", () => {
     be.on("pg_query", () => {
       throw new Error('syntax error at or near "(" [SQLSTATE 42601]');
     });
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(screen.queryByRole("menu", { name: "Export result" })).not.toBeInTheDocument());
     // And it does not come back by itself with the next result.
     be.on("pg_query", () => RESULT);
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(screen.getByRole("button", { name: /^Export/ })).toBeEnabled());
     expect(screen.queryByRole("menu", { name: "Export result" })).not.toBeInTheDocument();
   });
@@ -362,7 +366,7 @@ describe("App — exporting", () => {
     await user.click(within(menu).getByRole("menuitem", { name: "CSV .csv" }));
     await waitFor(() => expect(be.sent("export_result_page").length).toBeGreaterThan(0));
     const before = be.sent("pg_query").length;
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     expect(await screen.findByText(/wait for the export to finish/i)).toBeInTheDocument();
     expect(be.sent("pg_query")).toHaveLength(before);
     release();

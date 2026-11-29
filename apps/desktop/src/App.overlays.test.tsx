@@ -53,6 +53,16 @@ describe("App — overlays that need no connection", () => {
     expect(be.sent("settings_get")).not.toContainEqual({ key: "telemetry" });
   });
 
+  it("opens the pasted-plan analyser from the palette and from the rail, with no connection", async () => {
+    const user = await mount();
+    await palette(user, "Analyze a pasted plan");
+    expect(await screen.findByText("no connection needed")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByText("no connection needed")).not.toBeInTheDocument());
+    await user.click(screen.getByTitle("Analyze a pasted plan"));
+    expect(await screen.findByText("no connection needed")).toBeInTheDocument();
+  });
+
   it("opens the import wizard", async () => {
     const user = await mount();
     await palette(user, "Import CSV");

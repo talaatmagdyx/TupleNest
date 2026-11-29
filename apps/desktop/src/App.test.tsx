@@ -162,7 +162,7 @@ describe("App — running a query", () => {
     await user.click(editor);
     await user.clear(editor);
     await user.type(editor, sql);
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
   };
 
   it("sends the statement and shows the rows", async () => {
@@ -187,7 +187,7 @@ describe("App — running a query", () => {
     const editor = screen.getByRole("textbox", { name: /sql editor/i });
     await user.click(editor);
     await user.clear(editor);
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     expect(be.sent("pg_query")).toHaveLength(0);
   });
 });

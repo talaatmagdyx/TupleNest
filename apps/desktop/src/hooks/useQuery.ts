@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { QueryResult } from "../ipc/types";
 import type { RunEnd } from "../lib/notify";
-import { needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
+import { commandVerb, needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
 import { markResult, markRunAbandoned, markRunStart } from "../lib/perf";
 
 /** The backend prefixes a lost session with this; nothing else does. */
@@ -65,6 +65,8 @@ export type RunOutcome =
   | { kind: "blocked"; reason: "empty" | "disconnected" | "busy" | "stale" }
   | { kind: "needs-guard" }
   | { kind: "needs-params"; count: number }
+  /** `precheck` said no: nothing was sent. */
+  | { kind: "declined" }
   | { kind: "ok"; result: QueryResult }
   | { kind: "error"; message: string; connectionLost: boolean };
 
@@ -78,6 +80,21 @@ export type RunOptions = {
   /** Run it as a dry run (`pg_dry_run`): executed, then rolled back. The
    *  guard and the parameters are asked for exactly as for Run. */
   dryRun?: boolean;
+  /** Asked after the guard and the parameters, before anything is sent;
+   *  false means "don't run it" and the run ends `declined`. The heavy-query
+   *  warning lives here. Its failures are its own to swallow. */
+  precheck?: (sql: string, params: unknown[] | undefined) => Promise<boolean>;
+  /** One statement of a script: a result without rows (DDL, a write) does
+   *  not replace a grid of rows an earlier statement left, so the script's
+   *  last result with rows is what stays on screen. */
+  keepRows?: boolean;
+  /** One statement of a script: its end is not reported to `onRunEnd`.
+   *  The script reports once, at its own end, as `kind: "script"`, so a
+   *  long script notifies once rather than per statement. */
+  quietEnd?: boolean;
+  /** "Run without timeout": the session's statement timeout is lifted for
+   *  this one statement, by the core. Not for a dry run. */
+  noTimeout?: boolean;
 };
 
 /** The backend titles a dry run whose rollback failed this way
@@ -94,9 +111,23 @@ export function dryRunLabel(r: QueryResult): string {
   return `Dry run, rolled back: ${n.toLocaleString()} row${n === 1 ? "" : "s"} would change`;
 }
 
-/** The line under the toolbar after a run. */
-export function statusText(r: QueryResult): string {
+/**
+ * What a statement that returned no rows did, in words: "CREATE INDEX
+ * completed", or null for a write of rows (and when the statement is not
+ * known), which is told as a count instead.
+ */
+export function completedText(r: QueryResult, sql: string | undefined): string | null {
+  if (r.columns.length > 0 || r.dryRun || sql === undefined) return null;
+  const verb = commandVerb(sql);
+  return verb ? `${verb} completed` : null;
+}
+
+/** The line under the toolbar after a run. `sql` is the statement that ran:
+ *  without it, a statement without rows is told as a count. */
+export function statusText(r: QueryResult, sql?: string): string {
   if (r.dryRun) return `${dryRunLabel(r)} (${r.elapsedMs}ms)`;
+  const done = completedText(r, sql);
+  if (done) return `${done} in ${r.elapsedMs} ms`;
   if (r.columns.length === 0) {
     return `${r.rowsAffected ?? 0} row(s) affected in ${r.elapsedMs}ms`;
   }
@@ -105,6 +136,18 @@ export function statusText(r: QueryResult): string {
   const kept = r.truncated ? ` (first ${r.storedRows.toLocaleString()} kept for scrolling)` : "";
   const stopped = r.totalKnown === false ? ` ${STOPPED_AT_LIMIT}` : "";
   return `${totalRowsText(r)} row(s) in ${r.elapsedMs}ms${stopped}${kept}`;
+}
+
+/** One statement's outcome in a few words, for a script's Messages list:
+ *  "42 rows", "3 rows affected". */
+export function resultSummary(r: QueryResult, sql?: string): string {
+  const done = completedText(r, sql);
+  if (done) return done;
+  if (r.columns.length === 0) {
+    const n = r.rowsAffected ?? 0;
+    return `${n.toLocaleString()} row${n === 1 ? "" : "s"} affected`;
+  }
+  return `${totalRowsText(r)} row${r.totalRows === 1 && r.totalKnown !== false ? "" : "s"}`;
 }
 
 /** The backend titles a cancelled statement this way (SQLSTATE 57014); a
@@ -118,12 +161,14 @@ export function isCancelled(message: string): boolean {
  * title, or that it was cancelled. Short on purpose — the full report is on
  * screen for anyone who goes to read it.
  */
-export function announceText(outcome: { result: QueryResult } | { error: string }): string {
+export function announceText(outcome: { result: QueryResult; sql?: string } | { error: string }): string {
   if ("error" in outcome) {
     return isCancelled(outcome.error) ? "Cancelled" : `Error: ${firstLine(outcome.error)}`;
   }
   const r = outcome.result;
   if (r.dryRun) return dryRunLabel(r);
+  const done = completedText(r, outcome.sql);
+  if (done) return done;
   if (r.columns.length === 0) {
     const n = r.rowsAffected ?? 0;
     return `${n.toLocaleString()} row${n === 1 ? "" : "s"} affected`;
@@ -178,6 +223,8 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
   /** Bumped by every run and by reset(); a response for an older token is
    *  dropped rather than painted over whatever is current now. */
   const token = useRef(0);
+  /** Whether the result on screen has rows, for `keepRows`. */
+  const hasRows = useRef(false);
 
   const reset = useCallback(() => {
     // Disconnect or a connection switch: whatever is still in flight belongs
@@ -188,6 +235,7 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
     // A new epoch as well: edits staged against the old result are keyed by
     // its rows, and must not outlive it to be applied to another database.
     setEpoch((e) => e + 1);
+    hasRows.current = false;
     setResult(null);
     setLastError(null);
     setStatus(null);
@@ -213,25 +261,41 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
     busy.current = true;
     const mine = ++token.current;
 
-    setRunning(true);
-    setStatus(null);
-    const t0 = Date.now();
+    let t0 = Date.now();
     try {
+      // Still busy while it is asked: a second Run meanwhile is refused, as
+      // it would be during the run itself.
+      if (opts.precheck && !(await opts.precheck(sql, opts.params))) {
+        return mine === token.current ? { kind: "declined" } : { kind: "blocked", reason: "stale" };
+      }
+      if (mine !== token.current) return { kind: "blocked", reason: "stale" };
+      setRunning(true);
+      setStatus(null);
+      // Timed from here: a heavy-query question is not the run's time.
+      t0 = Date.now();
       markRunStart();
       const r = await invoke<QueryResult>(opts.dryRun ? "pg_dry_run" : "pg_query", {
         sql,
         params: opts.params ?? null,
+        ...(opts.noTimeout && !opts.dryRun ? { noTimeout: true } : {}),
       });
       if (mine !== token.current) return { kind: "blocked", reason: "stale" };
       markResult(r.columns.length > 0 && r.storedRows > 0);
-      setResult(r);
-      setRanSql(sql);
-      setRanParams(opts.params);
+      // A script's DDL after its SELECT leaves the SELECT's rows in the grid:
+      // the backend keeps that store too (a result without rows never
+      // replaces it), so the two still agree.
+      const keep = opts.keepRows === true && r.columns.length === 0 && hasRows.current;
+      if (!keep) {
+        hasRows.current = r.columns.length > 0;
+        setResult(r);
+        setRanSql(sql);
+        setRanParams(opts.params);
+        setEpoch((n) => n + 1);
+      }
       setLastError(null);
-      setEpoch((n) => n + 1);
-      setStatus({ icon: "✓", text: statusText(r), color: "var(--tn-success)" });
-      setAnnouncement({ n: mine, text: announceText({ result: r }) });
-      void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: "ok", result: r });
+      setStatus({ icon: "✓", text: statusText(r, sql), color: "var(--tn-success)" });
+      setAnnouncement({ n: mine, text: announceText({ result: r, sql }) });
+      if (!opts.quietEnd) void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: "ok", result: r });
       return { kind: "ok", result: r };
     } catch (e) {
       if (mine !== token.current) return { kind: "blocked", reason: "stale" };
@@ -239,6 +303,7 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
       const message = String(e);
       // A failed run must not leave the previous result on screen next to an
       // error — that reads as "this is what your query returned".
+      hasRows.current = false;
       setResult(null);
       setLastError(message);
       // The backend's layout contract: line one is the short title, the rest
@@ -246,7 +311,9 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
       // one-line status bar gets the title; the error box gets everything.
       setStatus({ icon: "✕", text: firstLine(message), color: "var(--tn-danger)" });
       setAnnouncement({ n: mine, text: announceText({ error: message }) });
-      void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: isCancelled(message) ? "cancelled" : "failed" });
+      if (!opts.quietEnd) {
+        void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: isCancelled(message) ? "cancelled" : "failed" });
+      }
       return { kind: "error", message, connectionLost: isConnectionLost(message) };
     } finally {
       if (mine === token.current) {

@@ -100,8 +100,17 @@ function dollarTagAt(sql: string, i: number): string | null {
  *    stream.
  *  - **E-prefixed escape strings**, where a backslash escapes the closing quote.
  *  - Doubled quotes as escapes, which it already did.
+ *
+ * With `sqlite`, the dialect is SQLite's instead: `[name]` and `` `name` ``
+ * are quoted identifiers, block comments do not nest, and there is no
+ * dollar-quoting (`$name` is a parameter there).
  */
-export function maskLiterals(sql: string, onSpan?: (from: number, to: number) => void): string {
+export function maskLiterals(
+  sql: string,
+  onSpan?: (from: number, to: number) => void,
+  opts?: { sqlite?: boolean },
+): string {
+  const sqlite = opts?.sqlite === true;
   const out = sql.split("");
   let i = 0;
   const blank = (from: number, to: number) => {
@@ -112,18 +121,19 @@ export function maskLiterals(sql: string, onSpan?: (from: number, to: number) =>
   };
   while (i < sql.length) {
     const two = sql.slice(i, i + 2);
-    const tag = dollarTagAt(sql, i);
+    const tag = sqlite ? null : dollarTagAt(sql, i);
     if (two === "--") {
       let j = sql.indexOf("\n", i);
       if (j === -1) j = sql.length;
       blank(i, j);
       i = j;
     } else if (two === "/*") {
-      // Nested: count depth rather than taking the first `*/`.
+      // Nested: count depth rather than taking the first `*/`. SQLite does
+      // not nest, and ends the comment at the first one.
       let depth = 1;
       let j = i + 2;
       while (j < sql.length && depth > 0) {
-        if (sql.slice(j, j + 2) === "/*") {
+        if (!sqlite && sql.slice(j, j + 2) === "/*") {
           depth++;
           j += 2;
         } else if (sql.slice(j, j + 2) === "*/") {
@@ -132,6 +142,11 @@ export function maskLiterals(sql: string, onSpan?: (from: number, to: number) =>
         } else j++;
       }
       blank(i, j);
+      i = j;
+    } else if (sqlite && (sql[i] === "[" || sql[i] === "`")) {
+      const close = sql.indexOf(sql[i] === "[" ? "]" : "`", i + 1);
+      const j = close === -1 ? sql.length : close + 1;
+      blank(i + 1, close === -1 ? sql.length : close);
       i = j;
     } else if (tag) {
       const close = sql.indexOf(tag, i + tag.length);
@@ -143,7 +158,7 @@ export function maskLiterals(sql: string, onSpan?: (from: number, to: number) =>
     } else if (sql[i] === "'" || sql[i] === '"') {
       const q = sql[i];
       // E'…' / e'…' honour backslash escapes; plain '…' does not.
-      const escaped = q === "'" && i > 0 && /[Ee]/.test(sql[i - 1]) && !IDENT.test(sql[i - 2] ?? " ");
+      const escaped = !sqlite && q === "'" && i > 0 && /[Ee]/.test(sql[i - 1]) && !IDENT.test(sql[i - 2] ?? " ");
       let j = i + 1;
       while (j < sql.length) {
         if (escaped && sql[j] === "\\") j += 2;
@@ -160,14 +175,127 @@ export function maskLiterals(sql: string, onSpan?: (from: number, to: number) =>
   return out.join("");
 }
 
+/** Which SQL the splitter reads: the quoting rules differ. */
+export type SqlDialect = "postgres" | "sqlite";
+
+/** One statement of an editor's text, as `splitStatements` found it. */
+export type StatementSpan = {
+  /** The statement, whitespace trimmed, without its `;`. Comments in it are
+   *  kept: a `-- tuplenest:no-history` line belongs to the statement under it. */
+  text: string;
+  /** Where `text` starts and ends in the source. */
+  start: number;
+  end: number;
+  /** The whole segment: from just after the previous `;` to this one's `;`
+   *  (its index), or to the end of the text. */
+  from: number;
+  to: number;
+  /** Nothing in it but whitespace and comments: not a statement to send. */
+  empty: boolean;
+};
+
+/** Words that may sit between CREATE and the kind of object it makes. */
+const CREATE_MODIFIERS = new Set(["or", "replace", "temp", "temporary", "constraint", "unique"]);
+
+/**
+ * Split SQL text into statements at the `;` that end them.
+ *
+ * The one splitter: Run (the statement under the cursor), Run script and
+ * completion all ask it. A `;` ends a statement only in code — never inside a
+ * string, an `E''` string, a dollar-quoted body (`$$`, `$tag$`), a quoted
+ * identifier (and SQLite's `[name]` and `` `name` ``), or a comment, nested
+ * block comments included; `maskLiterals` decides what is code.
+ *
+ * Three statements carry `;` in their own code, and are kept whole:
+ *  - a SQLite `CREATE TRIGGER … BEGIN …; …; END`,
+ *  - a PostgreSQL `CREATE FUNCTION|PROCEDURE … BEGIN ATOMIC …; END`,
+ *  - a PostgreSQL `CREATE RULE … DO ( …; … )`.
+ * Inside those bodies a `CASE … END` is counted so its END does not end the
+ * body. Anything else is split at every top-level `;`, so text that is not
+ * balanced (a stray `(`) still never reaches the server as several statements.
+ */
+export function splitStatements(sql: string, dialect: SqlDialect = "postgres"): StatementSpan[] {
+  const masked = maskLiterals(sql, undefined, { sqlite: dialect === "sqlite" });
+  const out: StatementSpan[] = [];
+  let from = 0;
+  let words: string[] = [];
+  let kind: "plain" | "trigger" | "routine" | "rule" = "plain";
+  let block = 0;
+  let depth = 0;
+  let afterBegin = false;
+
+  const push = (to: number) => {
+    let start = from;
+    while (start < to && /\s/.test(sql[start])) start++;
+    let end = to;
+    while (end > start && /\s/.test(sql[end - 1])) end--;
+    out.push({
+      text: sql.slice(start, end),
+      start,
+      end,
+      from,
+      to,
+      empty: masked.slice(from, to).trim() === "",
+    });
+  };
+
+  const re = /[A-Za-z_][A-Za-z0-9_$]*|[();]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked))) {
+    const t = m[0];
+    if (t === ";") {
+      if (block > 0 || (kind === "rule" && depth > 0)) continue;
+      push(m.index);
+      from = m.index + 1;
+      words = [];
+      kind = "plain";
+      block = 0;
+      depth = 0;
+      afterBegin = false;
+      continue;
+    }
+    if (t === "(") {
+      depth++;
+      continue;
+    }
+    if (t === ")") {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    const w = t.toLowerCase();
+    if (words.length < 6) {
+      words.push(w);
+      if (words[0] === "create") {
+        const object = words.slice(1).find((x) => !CREATE_MODIFIERS.has(x));
+        kind =
+          object === "trigger" && dialect === "sqlite"
+            ? "trigger"
+            : (object === "function" || object === "procedure") && dialect === "postgres"
+              ? "routine"
+              : object === "rule" && dialect === "postgres"
+                ? "rule"
+                : "plain";
+      }
+    }
+    if (block > 0) {
+      if (w === "case") block++;
+      else if (w === "end") block--;
+    } else if (depth === 0 && kind === "trigger" && w === "begin") {
+      block = 1;
+    } else if (kind === "routine") {
+      if (afterBegin && w === "atomic") block = 1;
+      afterBegin = w === "begin";
+    }
+  }
+  push(sql.length);
+  return out;
+}
+
 /** The statement (split on top-level `;`) containing `cursor`. */
 export function statementAt(sql: string, cursor: number): { text: string; start: number } {
-  const masked = maskLiterals(sql);
-  let start = 0;
-  for (let i = 0; i < cursor && i < masked.length; i++) if (masked[i] === ";") start = i + 1;
-  let end = masked.indexOf(";", cursor);
-  if (end === -1) end = sql.length;
-  return { text: sql.slice(start, end), start };
+  const segs = splitStatements(sql);
+  const seg = segs.find((s) => s.from <= cursor && cursor <= s.to) ?? segs[segs.length - 1];
+  return { text: sql.slice(seg.from, seg.to), start: seg.from };
 }
 
 /** Identifier being typed at the cursor, plus an optional `alias.` / `schema.` qualifier. */

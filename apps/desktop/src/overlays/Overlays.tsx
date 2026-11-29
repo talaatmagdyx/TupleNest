@@ -555,6 +555,49 @@ export function Guard(p: {
 }
 
 /**
+ * The heavy-query warning: the planner (a plain EXPLAIN, nothing ran) thinks
+ * this statement reads more rows than the threshold. Backing out is the
+ * default, as in the guard.
+ */
+export function HeavyQuery(p: {
+  rows: number;
+  relation: string;
+  threshold: number;
+  onCancel: () => void;
+  onRun: () => void;
+}) {
+  return (
+    <Overlay onClose={p.onCancel} center alert>
+      <div className="modal dialog guard">
+        <div className="danger-strip" aria-hidden />
+        <div className="d-head">
+          <span className="d-icon danger" aria-hidden>
+            <WarnIcon size={20} />
+          </span>
+          <DialogTitle>This query may read a lot of rows on production</DialogTitle>
+        </div>
+        <p>
+          <b className="d-why">
+            The planner estimates about {Math.round(p.rows).toLocaleString()} rows read by a sequential scan of{" "}
+            <span className="mono">{p.relation}</span>.
+          </b>{" "}
+          That is over the {p.threshold.toLocaleString()}-row warning set in Settings. The estimate comes from a plain
+          EXPLAIN: nothing has run yet.
+        </p>
+        <div className="d-actions end">
+          <button className="btn primary" autoFocus onClick={p.onCancel}>
+            Don&apos;t run it
+          </button>
+          <button className="btn danger outline" onClick={p.onRun}>
+            Run anyway
+          </button>
+        </div>
+      </div>
+    </Overlay>
+  );
+}
+
+/**
  * The guard's Locks section: the lock a schema change takes, what waits on
  * it, and a safer way to write it. The buttons only put text in the editor,
  * or in new tabs one statement each; running it is still the user's Run,
@@ -677,6 +720,8 @@ export function Settings(p: {
   share?: React.ReactNode;
   /** General › Notifications (settings/NotifySettings), a slot as well. */
   notify?: React.ReactNode;
+  /** Settings › General › Running queries (settings/RunSettingsGroup). */
+  run?: React.ReactNode;
   /** Which section is showing when the dialog opens. */
   section?: SettingsSection;
   /** For the About section. */
@@ -757,6 +802,7 @@ export function Settings(p: {
                     </SettingRow>
                   </div>
                 )}
+                {p.run}
                 <div className="set-group">
                   <h3 className="set-h">Results</h3>
                   <SettingRow title="Default row limit" help="Applied to explorer select statements.">

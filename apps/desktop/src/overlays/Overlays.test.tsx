@@ -924,8 +924,9 @@ describe("Cheatsheet", () => {
   it("lists the shortcuts with their keys", () => {
     platform("MacIntel");
     render(<Cheatsheet onClose={vi.fn()} />);
-    expect(screen.getByText("Run query")).toBeInTheDocument();
+    expect(screen.getByText("Run the statement at the cursor, or the selection")).toBeInTheDocument();
     expect(screen.getByText("⌘↵")).toBeInTheDocument();
+    expect(screen.getByText("Run every statement as a script")).toBeInTheDocument();
     expect(screen.getByText("Command palette")).toBeInTheDocument();
   });
 

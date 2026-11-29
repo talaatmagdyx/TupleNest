@@ -50,9 +50,59 @@ Screenshots are from the app, taken on the demo data described in
     <kbd>⌘S</kbd> asks where to save, suggesting that name.
 - **Parameters:** `$1…$n` are bound as real parameters, never pasted into
   the text.
-- **Run and cancel:** <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Windows and Linux) runs. Cancel stops the statement on the
-  server, not just in the window. Each connection can have a statement
-  timeout, enforced by the server.
+- **Run and cancel:** <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on
+  Windows and Linux) runs **the statement under the cursor**, or **the
+  selected text** if there is a selection. An editor holding one statement
+  sends its whole text, as it always has. The statement that ran is
+  highlighted for a moment. Cancel stops the statement on the server, not
+  just in the window.
+- **Statement timeouts:** each connection can have a statement timeout,
+  enforced by the server, which cancels a statement that runs longer.
+  Settings › General › Running queries also sets a **default per
+  environment** (`prod`, `staging`, `test`, `dev`, and connections with no
+  tag) for PostgreSQL connections that have none of their own. Every default
+  starts off, so nothing changes until you set one; 60 s is a common choice
+  for `prod`.
+  - Which applies: the connection's own timeout, if it has one; else the
+    default for its environment; else none. It is set on the session when
+    you connect (`SET statement_timeout`, as the connection's own always
+    was), so a changed default applies from the next connect.
+  - **Run ▾ › Run without timeout** (or the palette) runs one statement with
+    no limit. It is still a Run: the guard asks first. The app sets the
+    session's timeout to 0 for that statement and puts it back after it; if
+    the statement fails inside a transaction, the transaction's `ROLLBACK`
+    puts it back. PostgreSQL only.
+  - A statement that runs into the limit fails with "Statement timed out",
+    saying which limit it was (the connection's, or the environment
+    default's) and how long, and pointing at Run without timeout.
+  - SQLite connections keep their own timeout only.
+  - Statements are split at the `;` that ends them, never at one inside a
+    string (`'…'`, `E'…'`), a dollar-quoted body (`$$ … $$`, `$tag$ … $tag$`),
+    a quoted name (`"…"`, and SQLite's `[…]` and `` `…` ``) or a comment
+    (`--`, and nested `/* … */`). A SQLite `CREATE TRIGGER … BEGIN … END`,
+    a PostgreSQL `CREATE FUNCTION … BEGIN ATOMIC … END` and a `CREATE RULE …
+    DO (…; …)` stay whole. A cursor in blank space or a trailing comment
+    takes the statement before it; a cursor just after a `;` on the same line
+    takes the statement that `;` ended.
+  - A selection holding several statements does not run with <kbd>⌘↵</kbd>;
+    the app points you at Run script.
+- **Run script:** <kbd>⇧⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>),
+  the *Run script* button or the palette runs every statement in the editor
+  (or in the selection) in order, **one statement per call**: the text is
+  split in the app, and several statements are never sent to the server as
+  one.
+  - It **stops at the first error**. Cancel stops the running statement and
+    every one after it.
+  - Each statement is treated exactly as if you ran it by itself: the guard
+    asks about a guarded one, and the script waits for the answer (*Don't run
+    it* stops the script, *Run anyway* carries on); `$1…$n` ask for values;
+    the audit log and history get one row per statement. `BEGIN`, `COMMIT`
+    and `ROLLBACK` in a script behave as if typed one by one, including the
+    rule that only the tab that began a transaction can end it.
+  - The status line shows progress ("Running statement 3 of 7…") and then
+    the outcome. The grid shows the last result that had rows; the
+    **Messages** tab lists every statement with its rows or rows affected,
+    its time, or its error.
 - **Transactions:** *Begin transaction* opens one owned by that tab. Another
   tab can't commit it, and closing a tab mid-transaction asks first.
 - **Dry run:** for one `INSERT`, `UPDATE`, `DELETE` or `MERGE`, *Dry run*
@@ -92,6 +142,34 @@ Screenshots are from the app, taken on the demo data described in
   `COPY … FROM`. For `DROP`,
   `TRUNCATE` and every-row writes there you type the object's name back.
   Elsewhere it asks only about those worst cases, and one click answers.
+- **In a script** the guard asks about each guarded statement when the
+  script reaches it, with the statements before it already run. *Don't run
+  it* (or <kbd>Esc</kbd>) stops the script there; *Run anyway* runs that
+  statement and carries on.
+- **Heavy queries** (PostgreSQL, `prod` only): before a `SELECT` (or
+  `WITH`, `VALUES`, `TABLE`) or an `INSERT`, `UPDATE`, `DELETE` or `MERGE`
+  runs, the app asks the planner with a plain `EXPLAIN (FORMAT JSON)` —
+  never `ANALYZE`, so nothing runs — and, if one sequential scan in the plan
+  is estimated to read more than **10,000,000 rows**, asks you to confirm,
+  naming the estimate and the table. Settings › General › Running queries
+  changes the number or turns the warning off.
+  - The measure is the largest sequential scan's estimated rows (a parallel
+    scan counts every worker). It is the planner's estimate of a table read
+    end to end, and names a table you can do something about. It is an
+    estimate: a scan that filters a huge table down to a few rows, or the
+    inner side of a nested loop that runs many times, reads more than it
+    says.
+  - DDL is not checked: the guard and the lock notes cover it. Nor are dev,
+    staging or SQLite connections.
+  - **Not checked inside an open transaction** — one from *Begin
+    transaction*, a typed `BEGIN`, or a script's own `BEGIN`; the server is
+    asked, and if it can't say, the check is skipped. A failed `EXPLAIN`
+    there would abort the whole transaction.
+  - If the `EXPLAIN` itself fails, the statement runs as normal, without a
+    warning: the check never blocks a run.
+  - The `EXPLAIN` goes through the normal statement path, so on production
+    it is in the audit log and in history like any statement. In a script
+    the check runs for each statement; *Don't run it* stops the script.
 - **Locks** (PostgreSQL, `prod` and `staging`): for a schema change the
   dialog also says which lock the statement takes, what that lock blocks, and
   a safer way to write it. It is read from the SQL text alone; when the text
@@ -130,6 +208,14 @@ Screenshots are from the app, taken on the demo data described in
 
 - **The grid** is streamed, virtualized and keyboard-navigable. Numeric
   columns get value bars.
+- **Statements without rows:** DDL and utility statements say what they
+  did, as PostgreSQL's command tag names it: "✓ CREATE INDEX completed in
+  168 ms", "✓ ALTER TABLE completed", "✓ VACUUM completed", in the status
+  line, the result panel and a script's Messages. `CREATE`, `ALTER` and
+  `DROP` are named with their object (`CREATE UNIQUE INDEX` is `CREATE
+  INDEX`, `CREATE OR REPLACE VIEW` is `CREATE VIEW`, `DROP MATERIALIZED
+  VIEW` keeps all three words). `INSERT`, `UPDATE`, `DELETE`, `MERGE` and
+  `COPY` still say "N rows affected".
 - **Row limit:** a result keeps up to 20,000 rows. A plain read stops at that
   limit rather than reading the rest, and says so ("20,000+ rows (stopped at
   the limit)").
@@ -461,7 +547,8 @@ app for the full list.
 
 | Keys | Action | Keys | Action |
 |---|---|---|---|
-| <kbd>⌘</kbd> <kbd>↵</kbd> | Run query | <kbd>⌘</kbd> <kbd>K</kbd> | Command palette |
+| <kbd>⌘</kbd> <kbd>↵</kbd> | Run the statement at the cursor, or the selection | <kbd>⌘</kbd> <kbd>K</kbd> | Command palette |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↵</kbd> | Run every statement as a script | | |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New query tab | <kbd>⌘</kbd> <kbd>P</kbd> | Search database objects |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Format SQL | <kbd>⌘</kbd> <kbd>O</kbd> | Open connection |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Find and replace (editor) | <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |

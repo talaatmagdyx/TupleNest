@@ -35,6 +35,49 @@ versions follow [Semantic Versioning](https://semver.org/).
   `"table_name"` placeholder you can change in the menu) and quote per engine:
   identifiers, text, NULL, booleans, unquoted numbers, and bytea or BLOB as hex
   literals.
+- **Run the statement at the cursor.** <kbd>⌘↵</kbd> runs the statement
+  under the cursor, or the selection, instead of the whole editor, and
+  highlights it for a moment. An editor of one statement is sent exactly as
+  before. Statements are found by one splitter that respects strings, `E''`
+  strings, dollar-quoting, quoted names (SQLite's `[…]` and `` `…` ``
+  included), `--` and nested `/* */` comments, and keeps SQLite trigger
+  bodies, `BEGIN ATOMIC` function bodies and `CREATE RULE` action lists whole.
+- **Run script** (<kbd>⇧⌘↵</kbd>, a toolbar button, the palette) runs every
+  statement in order, one prepared statement per call (TN-032 unchanged:
+  several statements are never sent as one). It stops at the first error;
+  each statement meets the guard, the parameter prompt, the audit log and
+  the transaction-owner rule (TN-035) as a single Run does, and a guarded
+  statement pauses the script to ask. Cancel stops the running statement and
+  the rest. The status line shows progress, and the Messages tab every
+  statement's outcome.
+- **Heavy-query warning on production.** On a `prod` PostgreSQL connection a
+  `SELECT` or DML statement is first planned with a plain
+  `EXPLAIN (FORMAT JSON)` (never `ANALYZE`), detached so the grid is left
+  alone. When the plan's largest sequential scan is estimated to read more
+  than 10,000,000 rows, a confirm names the estimate and the table. The
+  threshold and an off switch are in Settings › General › Running queries.
+  An `EXPLAIN` that fails is skipped silently and the statement runs as
+  normal. Never inside an open transaction (asked of the server, so a typed
+  `BEGIN` counts), where a failed `EXPLAIN` would abort it. Applies to each
+  statement of a script.
+- **A default statement timeout per environment** (Settings › General ›
+  Running queries) for PostgreSQL connections without one of their own:
+  the connection's own timeout wins, then the environment's default, then
+  none. It is applied at connect the way a connection's own timeout always
+  was (`SET statement_timeout`), so the server cancels. Every default is off,
+  so upgrading changes nothing. **Run ▾ › Run without timeout** lifts it for
+  one statement, guard still first: the core sets the timeout to 0 under the
+  session lock and puts it back after (a failed transaction's ROLLBACK puts
+  it back too). A timeout error now says which limit it hit and points at
+  Run without timeout.
+
+### Changed
+- **A clear status line for statements without rows.** DDL and utility
+  statements now say "✓ CREATE INDEX completed in 168 ms" (the verb as
+  PostgreSQL's command tag names it, with the object for `CREATE`, `ALTER`
+  and `DROP`) in the status line, the empty-result panel, the screen-reader
+  announcement and a script's Messages, instead of "0 row(s) affected".
+  `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `COPY` keep "N rows affected".
 - **Rename a tab** in place: double-click it, right-click › *Rename*, or
   <kbd>F2</kbd> in the tab bar or the editor. <kbd>Enter</kbd> and blur
   save, <kbd>Esc</kbd> cancels, `.sql` is added if missing, and empty names,

@@ -14,7 +14,8 @@ import SqlEditor from "./SqlEditor";
 import { PlayIcon } from "../lib/icons";
 import { Menu, MenuGroup, TabList, tabPanelProps } from "../lib/a11y";
 import { QUERY_PANEL_ID } from "./TabsBar";
-import { dryRunLabel, isFixableError } from "../hooks/useQuery";
+import { completedText, dryRunLabel, isFixableError } from "../hooks/useQuery";
+import type { ScriptReport, ScriptStep } from "../lib/script";
 
 export type ResultTab = "results" | "chart" | "messages" | "history";
 export type ChartDatum = { label: string; v: number };
@@ -34,6 +35,15 @@ type Props = {
   resultTab: ResultTab;
   onResultTab: (t: ResultTab) => void;
   onRun: () => void;
+  /** Run every statement in order (Run script). Absent, no button. */
+  onRunScript?: () => void;
+  /** Run ▾ › Run without timeout. Absent (not PostgreSQL), not offered. */
+  onRunNoTimeout?: () => void;
+  /** The last Run script's progress and outcome, for Messages. */
+  script?: ScriptReport | null;
+  /** Passed to the editor: see SqlEditor. */
+  selectionRef?: React.MutableRefObject<(() => { start: number; end: number }) | null>;
+  flash?: { start: number; end: number } | null;
   /** Dry-run the editor's statement. Absent, no button: not a statement a
    *  dry run takes, not connected, or a read-only connection. */
   onDryRun?: () => void;
@@ -104,8 +114,51 @@ function dryRunRowsNote(r: QueryResult): string {
   return d.rows === "own" ? `What its own RETURNING returned${cap}.` : `${what}${cap}.`;
 }
 
+const STEP_ICON: Record<ScriptStep["status"], string> = {
+  pending: "·",
+  running: "▶",
+  ok: "✓",
+  error: "✕",
+  declined: "■",
+  cancelled: "■",
+  skipped: "·",
+};
+
+const STEP_WORD: Partial<Record<ScriptStep["status"], string>> = {
+  pending: "waiting",
+  running: "running…",
+  declined: "not run: you chose not to run it",
+  cancelled: "cancelled",
+  skipped: "not run: the script stopped before it",
+};
+
+/** Every statement of the last script and how it ended, in order. */
+function ScriptMessages({ report }: { report: ScriptReport }) {
+  return (
+    <ol className="script-steps" aria-label="Script statements">
+      {report.steps.map((st, i) => (
+        <li key={i} className={`script-step ${st.status}`}>
+          <span className="ss-icon" aria-hidden>
+            {STEP_ICON[st.status]}
+          </span>
+          <span className="ss-n">{i + 1}</span>
+          <code className="ss-sql mono">{st.sql.replace(/\s+/g, " ").slice(0, 120)}</code>
+          <span className="ss-out">
+            {st.status === "ok"
+              ? `${st.summary ?? ""} · ${st.ms ?? 0} ms`
+              : st.status === "error"
+                ? st.error
+                : (STEP_WORD[st.status] ?? "")}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export default function QueryPanel(p: Props) {
   const r = p.result;
+  const [runMenu, setRunMenu] = useState(false);
   const [readingPlan, setReadingPlan] = useState(false);
   // A result that is itself a plan (a typed EXPLAIN), and nothing else.
   const planKind = r && !p.lastError && p.onAskPlan ? planResultKind(p.ranSql ?? "", r.columns) : null;
@@ -121,11 +174,16 @@ export default function QueryPanel(p: Props) {
       setReadingPlan(false);
     }
   };
+  // "CREATE INDEX completed" for a statement without rows that writes none:
+  // "0 row(s) affected" said nothing about what had happened.
+  const done = r ? completedText(r, p.ranSql) : null;
   const meta = p.lastError
     ? "error"
     : r
       ? r.dryRun
         ? `${dryRunLabel(r)} · ${r.elapsedMs} ms`
+        : done
+        ? `${done} · ${r.elapsedMs} ms`
         : r.columns.length === 0
         ? `${r.rowsAffected ?? 0} rows affected · ${r.elapsedMs} ms`
         : r.totalKnown === false
@@ -156,6 +214,55 @@ export default function QueryPanel(p: Props) {
               {kbd("mod", "enter")}
             </span>
           </button>
+          {p.onRunNoTimeout && (
+            <div className="menu-wrap">
+              <button
+                className="btn"
+                aria-label="More ways to run"
+                title="More ways to run"
+                aria-haspopup="menu"
+                aria-expanded={runMenu}
+                disabled={!p.connected || p.running}
+                onClick={() => setRunMenu((v) => !v)}
+              >
+                <span aria-hidden>▾</span>
+              </button>
+              {runMenu && (
+                <Menu className="drop-menu left" label="Run" onClose={() => setRunMenu(false)}>
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setRunMenu(false);
+                      p.onRunNoTimeout!();
+                    }}
+                  >
+                    Run without timeout
+                  </button>
+                  {p.onRunScript && (
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        setRunMenu(false);
+                        p.onRunScript!();
+                      }}
+                    >
+                      Run script <span>{kbd("mod", "shift", "enter")}</span>
+                    </button>
+                  )}
+                </Menu>
+              )}
+            </div>
+          )}
+          {p.onRunScript && (
+            <button
+              className="btn"
+              onClick={p.onRunScript}
+              disabled={!p.connected || p.running}
+              title={`Run every statement in order, one at a time; stops at the first error (${kbd("mod", "shift", "enter")})`}
+            >
+              Run script
+            </button>
+          )}
           {p.onDryRun && (
             <button
               className="btn"
@@ -275,6 +382,8 @@ export default function QueryPanel(p: Props) {
             catalog={p.catalog}
             onPrefetchTables={p.onPrefetchTables}
             onPrefetchSchema={p.onPrefetchSchema}
+            selectionRef={p.selectionRef}
+            flash={p.flash}
           />
           {p.status && (
             <div className="run-status" style={{ color: p.status.color }}>
@@ -394,7 +503,14 @@ export default function QueryPanel(p: Props) {
                   </div>
                 </div>
               )}
-              {!p.lastError && r && r.columns.length === 0 && !r.dryRun && (
+              {!p.lastError && r && done && (
+                <div className="center-note">
+                  <div className="big">
+                    <span style={{ color: "var(--tn-success)" }}>✓</span> {done} in {r.elapsedMs} ms
+                  </div>
+                </div>
+              )}
+              {!p.lastError && r && r.columns.length === 0 && !r.dryRun && !done && (
                 <div className="center-note">
                   <div className="big">{r.rowsAffected ?? 0} row(s) affected</div>
                   <div>{r.elapsedMs} ms</div>
@@ -436,7 +552,8 @@ export default function QueryPanel(p: Props) {
           )}
           {p.resultTab === "messages" && (
             <div className="msg-pane">
-              {!r && !p.lastError && <div>no messages yet</div>}
+              {p.script && <ScriptMessages report={p.script} />}
+              {!p.script && !r && !p.lastError && <div>no messages yet</div>}
               {p.lastError && <div style={{ color: "var(--tn-danger)" }}>✕ {p.lastError}</div>}
               {r && (
                 <>

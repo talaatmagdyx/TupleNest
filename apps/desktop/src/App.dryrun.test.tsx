@@ -13,6 +13,10 @@ import type { ConnectionRecord, QueryResult } from "./ipc/types";
 
 let be: Backend;
 
+/** The window's own runs. On prod the heavy-query check sends a detached
+ *  EXPLAIN first; it is not one of them. */
+const ranQ = () => be.sent("pg_query").filter((q) => !q.detached);
+
 /** What `pg_dry_run` answers for a DELETE that would remove three rows. */
 const DRY: QueryResult = {
   columns: [{ name: "id", dbType: "int4" }],
@@ -105,7 +109,7 @@ describe("App — dry run: the result", () => {
     await user.click(dryRunButton()!);
     await waitFor(() => expect(be.sent("pg_dry_run")).toHaveLength(1));
     expect(be.sent("pg_dry_run")[0]).toMatchObject({ sql: "delete from users where id < 4" });
-    expect(be.sent("pg_query")).toHaveLength(0);
+    expect(ranQ()).toHaveLength(0);
     const bar = await waitFor(() => {
       const b = document.querySelector(".dry-run-bar");
       expect(b).not.toBeNull();
@@ -122,8 +126,8 @@ describe("App — dry run: the result", () => {
     await type(user, "delete from users where id < 4");
     await user.click(dryRunButton()!);
     await user.click(await screen.findByRole("button", { name: "Run for real" }));
-    await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
-    expect(be.sent("pg_query")[0]).toMatchObject({ sql: "delete from users where id < 4" });
+    await waitFor(() => expect(ranQ()).toHaveLength(1));
+    expect(ranQ()[0]).toMatchObject({ sql: "delete from users where id < 4" });
   });
 
   it("Run for real goes through the guard", async () => {
@@ -137,9 +141,9 @@ describe("App — dry run: the result", () => {
 
     await user.click(await screen.findByRole("button", { name: "Run for real" }));
     expect(await screen.findByText(/Confirm this DELETE on dev/)).toBeInTheDocument();
-    expect(be.sent("pg_query")).toHaveLength(0);
+    expect(ranQ()).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: /^Run anyway$/ }));
-    await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
+    await waitFor(() => expect(ranQ()).toHaveLength(1));
     expect(be.sent("pg_dry_run")).toHaveLength(1);
   });
 
@@ -153,7 +157,7 @@ describe("App — dry run: the result", () => {
     await user.click(screen.getByRole("button", { name: /^Run anyway$/ }));
     await waitFor(() => expect(be.sent("pg_dry_run")).toHaveLength(1));
     // Answered for the dry run, not for Run: nothing ran for real.
-    expect(be.sent("pg_query")).toHaveLength(0);
+    expect(ranQ()).toHaveLength(0);
   });
 
   it("is refused from a tab that does not own the open transaction", async () => {

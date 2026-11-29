@@ -134,7 +134,7 @@ describe("App — Escape", () => {
     let release = () => {};
     be.on("pg_query", () => new Promise(() => { release = () => {}; }));
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByRole("button", { name: /^Cancel$/ });
     await user.keyboard("{Escape}");
     await waitFor(() => expect(be.sent("pg_cancel")).toHaveLength(1));
@@ -145,7 +145,7 @@ describe("App — Escape", () => {
     // Escape dismisses the thing in front of you, not the thing behind it.
     be.on("pg_query", () => new Promise(() => {}));
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByRole("button", { name: /^Cancel$/ });
     await user.keyboard("{Meta>}k{/Meta}");
     await screen.findByPlaceholderText(/type a command/i);
@@ -160,7 +160,7 @@ describe("App — Escape", () => {
       throw new Error("no query in progress");
     });
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await user.click(await screen.findByRole("button", { name: /^Cancel$/ }));
     expect(await screen.findByText(/Cancel error: .*no query in progress/)).toBeInTheDocument();
   });

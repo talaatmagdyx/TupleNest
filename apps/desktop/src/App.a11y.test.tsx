@@ -29,7 +29,7 @@ const run = async (user: ReturnType<typeof userEvent.setup>, sql: string) => {
   await user.click(ta);
   await user.clear(ta);
   await user.type(ta, sql);
-  await user.click(screen.getByRole("button", { name: /^Run/ }));
+  await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
 };
 
 const region = () => screen.getByRole("status", { name: "Query result" });

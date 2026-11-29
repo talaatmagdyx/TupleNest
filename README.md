@@ -257,7 +257,9 @@ and how to delete it.
 4. **Set its environment and access.** Tag it `prod`, `staging` or `dev`, and
    choose read-only if you only need to read.
 5. **Explore.** Open a table from the sidebar, or write a query and press
-   <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Windows and Linux).
+   <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Windows and Linux) to run
+   the statement under the cursor, or <kbd>⇧⌘↵</kbd> to run every statement as
+   a script.
 
 To build it yourself, see [docs/development](docs/development/README.md).
 

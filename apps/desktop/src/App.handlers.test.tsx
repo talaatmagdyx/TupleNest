@@ -200,7 +200,7 @@ describe("App — the lost-session notice", () => {
       throw new Error(LOST);
     });
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(document.querySelector(".modal")).toBeInTheDocument());
     await user.click(within(modal()).getByRole("button", { name: /reconnect/i }));
     await waitFor(() => expect(be.sent("pg_connect")).toHaveLength(2));
@@ -243,7 +243,7 @@ describe("App — the lost-session notice", () => {
       throw new Error(LOST);
     });
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(document.querySelector(".modal")).toBeInTheDocument());
     await user.click(within(modal()).getByRole("button", { name: /Close|Dismiss/ }));
     await waitFor(() => expect(document.querySelector(".modal")).not.toBeInTheDocument());
@@ -258,7 +258,7 @@ describe("App — query parameters", () => {
     await user.click(ta);
     await user.clear(ta);
     await user.type(ta, "select * from users where id = $1");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(document.querySelector(".modal")).toBeInTheDocument());
     return user;
   };
@@ -267,7 +267,7 @@ describe("App — query parameters", () => {
     const user = await prompted();
     const box = within(modal()).getAllByRole("textbox")[0];
     await user.type(box, "42");
-    await user.click(within(modal()).getByRole("button", { name: /^Run/ }));
+    await user.click(within(modal()).getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
     expect(be.sent("pg_query")[0].params).toEqual(["42"]); // the text as typed (TN-018)
   });
@@ -288,7 +288,7 @@ describe("App — the grid", () => {
       return Array.from({ length: 200 }, (_, i) => [`r${offset + i}`, offset + i]);
     });
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(be.sent("pg_rows").length).toBeGreaterThan(0));
     const before = be.sent("pg_rows").length;
     const view = document.querySelector(".vgrid") as HTMLElement;
@@ -463,7 +463,7 @@ describe("App — one session, many tabs: the transaction has an owner", () => {
     await user.click(editor);
     await user.clear(editor);
     await user.type(editor, "COMMIT");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     // Let the run settle: today it reaches `pg_query` within a tick.
     await new Promise((r) => setTimeout(r, 100));
     expect(be.sent("pg_query").some((q) => /^\s*commit\b/i.test(String(q.sql)))).toBe(false);
@@ -475,7 +475,7 @@ describe("App — one session, many tabs: the transaction has an owner", () => {
     await user.click(editor);
     await user.clear(editor);
     await user.type(editor, sql);
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
   };
 
   it.each(["commit;", "/* c */ END", "ROLLBACK", "abort"])(

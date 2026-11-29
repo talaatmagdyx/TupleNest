@@ -114,7 +114,7 @@ describe("App — disconnecting", () => {
     await user.click(ta);
     await user.clear(ta);
     await user.type(ta, "select kind, n from t");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
     await palette(user, "Disconnect");
     await waitFor(() => expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0));

@@ -7,6 +7,10 @@ import { CONNECTION, PROD, backend, type Backend } from "./test/backend";
 /** Staging a cell edit, reviewing it, and applying it. */
 
 let be: Backend;
+
+/** The window's own runs. On prod the heavy-query check sends a detached
+ *  EXPLAIN first; it is not one of them. */
+const ranQ = () => be.sent("pg_query").filter((q) => !q.detached);
 beforeEach(() => {
   be = backend();
 });
@@ -81,8 +85,8 @@ const withGrid = async (profile = CONNECTION.name) => {
   await user.click(ta);
   await user.clear(ta);
   await user.type(ta, "select id, email from users");
-  await user.click(screen.getByRole("button", { name: /^Run/ }));
-  await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
+  await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
+  await waitFor(() => expect(ranQ()).toHaveLength(1));
   return user;
 };
 
@@ -103,7 +107,7 @@ describe("App — applying staged edits", () => {
     await editCell(user, "new@b.c");
     await user.click(await screen.findByRole("button", { name: /review/i }));
     await user.click(await screen.findByRole("button", { name: /^Apply/i }));
-    await waitFor(() => expect(be.sent("pg_query").length).toBeGreaterThan(1));
+    await waitFor(() => expect(ranQ().length).toBeGreaterThan(1));
     expect(await screen.findByText(/Applied 1 statement$/)).toBeInTheDocument();
   });
 
@@ -113,7 +117,7 @@ describe("App — applying staged edits", () => {
     const user = await withGrid();
     await user.click(screen.getByRole("button", { name: /begin transaction/i }));
     await screen.findByText(/in transaction/i);
-    const before = be.sent("pg_query").length;
+    const before = ranQ().length;
     await editCell(user, "new@b.c");
     await user.click(await screen.findByRole("button", { name: /review/i }));
     await user.click(await screen.findByRole("button", { name: /^Apply/i }));
@@ -124,7 +128,7 @@ describe("App — applying staged edits", () => {
     // though it were stored. Assert that directly rather than counting calls:
     // the count is a proxy that moves whenever the write path gains a
     // statement, and it is the SELECT specifically that would be the bug.
-    const after = be.sent("pg_query").slice(before).map((c) => String(c.sql));
+    const after = ranQ().slice(before).map((c) => String(c.sql));
     expect(after.some((sql) => /^\s*select/i.test(sql))).toBe(false);
     expect(after.filter((sql) => /^\s*update/i.test(sql))).toHaveLength(1);
   });
@@ -151,7 +155,7 @@ describe("App — applying staged edits", () => {
     const dialog = document.querySelector(".modal") as HTMLElement;
     await user.click(within(dialog).getByRole("button", { name: /discard/i }));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Apply/i })).not.toBeInTheDocument());
-    expect(be.sent("pg_query")).toHaveLength(1);
+    expect(ranQ()).toHaveLength(1);
   });
 
   it("names the environment it is about to write to", async () => {
@@ -177,8 +181,8 @@ describe("App — the re-read after applying", () => {
     await user.type(ta, "delete from users");
     await user.click(await screen.findByRole("button", { name: /review/i }));
     await user.click(await screen.findByRole("button", { name: /^Apply/i }));
-    await waitFor(() => expect(be.sent("pg_query").length).toBeGreaterThan(2));
-    const sqls = be.sent("pg_query").map((a) => String((a as { sql: string }).sql));
+    await waitFor(() => expect(ranQ().length).toBeGreaterThan(2));
+    const sqls = ranQ().map((a) => String((a as { sql: string }).sql));
     expect(sqls).not.toContain("delete from users");
     expect(sqls[sqls.length - 1]).toBe("select id, email from users");
   });
@@ -202,12 +206,12 @@ describe("App — nothing runs inside the app's own write", () => {
       return { ...EDITABLE, rowsAffected: 1 };
     });
     await user.click(await screen.findByRole("button", { name: /^Apply/i }));
-    await waitFor(() => expect(be.sent("pg_query").some((x) => /^update/i.test(String(x.sql)))).toBe(true));
+    await waitFor(() => expect(ranQ().some((x) => /^update/i.test(String(x.sql)))).toBe(true));
     await user.keyboard("{Meta>}{Enter}{/Meta}");
     expect(await screen.findByText(/writing in its own transaction/i)).toBeInTheDocument();
     release({ ...EDITABLE, rowsAffected: 1 });
     await waitFor(() => expect(be.sent("pg_commit").length).toBeGreaterThan(0));
-    const sqls = be.sent("pg_query").map((x) => String(x.sql));
+    const sqls = ranQ().map((x) => String(x.sql));
     expect(sqls).not.toContain("delete from audit_log where id = 7");
   });
 });
@@ -318,12 +322,12 @@ describe("App — nothing follows you to another connection", () => {
     await palette(user, "Connect to prod db");
     await waitFor(() => expect(be.sent("pg_connect")).toHaveLength(2));
 
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByRole("grid");
     // The row is there again, as prod returned it, with nothing staged on it.
     expect(await screen.findByTitle(/a@b\.c — double-click to edit/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /review/i })).not.toBeInTheDocument();
-    expect(be.sent("pg_query").every((q) => !/^\s*update/i.test(String(q.sql)))).toBe(true);
+    expect(ranQ().every((q) => !/^\s*update/i.test(String(q.sql)))).toBe(true);
   });
 
   it("drops them when the form connects over a live session", async () => {

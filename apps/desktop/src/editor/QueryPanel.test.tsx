@@ -341,3 +341,44 @@ describe("QueryPanel — accessibility", () => {
     expect(onToggleExport).toHaveBeenCalledOnce();
   });
 });
+
+describe("QueryPanel — the Run menu", () => {
+  it("offers Run without timeout when the host passes it", async () => {
+    const onRunNoTimeout = vi.fn();
+    render(<QueryPanel {...base} onRunNoTimeout={onRunNoTimeout} />);
+    await userEvent.click(screen.getByRole("button", { name: "More ways to run" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Run without timeout" }));
+    expect(onRunNoTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Run script there too, and closes after either choice", async () => {
+    const onRunScript = vi.fn();
+    render(<QueryPanel {...base} onRunNoTimeout={vi.fn()} onRunScript={onRunScript} />);
+    const opener = screen.getByRole("button", { name: "More ways to run" });
+    await userEvent.click(opener);
+    expect(opener).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(screen.getByRole("menuitem", { name: /Run script/ }));
+    expect(onRunScript).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("closes on Escape without running anything", async () => {
+    const onRunNoTimeout = vi.fn();
+    render(<QueryPanel {...base} onRunNoTimeout={onRunNoTimeout} />);
+    await userEvent.click(screen.getByRole("button", { name: "More ways to run" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(onRunNoTimeout).not.toHaveBeenCalled();
+  });
+
+  it("is disabled while a statement runs", () => {
+    render(<QueryPanel {...base} running onRunNoTimeout={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "More ways to run" })).toBeDisabled();
+  });
+
+  it("has no menu where there is no timeout to lift (SQLite, not connected)", () => {
+    render(<QueryPanel {...base} />);
+    expect(screen.queryByRole("button", { name: "More ways to run" })).not.toBeInTheDocument();
+  });
+});

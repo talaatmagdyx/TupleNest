@@ -503,6 +503,7 @@ a { color: var(--tn-accent); text-decoration: none; }
   border: 1px solid var(--tn-bh); border-radius: 10px; box-shadow: var(--tn-shadow);
   padding: 6px; animation: tnfade .12s ease;
 }
+.drop-menu.left { right: auto; left: 0; }
 .drop-menu .menu-label { font-size: 9.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--tn-tm); padding: 5px 8px; }
 .drop-menu button {
   width: 100%; display: flex; align-items: center; justify-content: space-between;
@@ -573,6 +574,10 @@ a { color: var(--tn-accent); text-decoration: none; }
 /* One block per logical line. min-height keeps a blank line a line high; a line
    that wraps grows and takes its number with it. */
 .eline { position: relative; min-height: 20px; }
+/* The statement Run just sent, for a moment, so it is plain which one went. */
+.eline.ran { background: color-mix(in srgb, var(--tn-accent) 16%, transparent); animation: tnran .9s ease-out forwards; }
+@keyframes tnran { from { background: color-mix(in srgb, var(--tn-accent) 28%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .eline.ran { animation: none; } }
 .lnum {
   position: absolute; left: -58px; width: 33px; text-align: right;
   color: var(--tn-tm); user-select: none;
@@ -705,6 +710,16 @@ a { color: var(--tn-accent); text-decoration: none; }
 
 /* ===== Messages / History ===== */
 .msg-pane { flex: 1; overflow: auto; padding: 16px 20px; font: 12px/1.9 var(--tn-mono); color: var(--tn-ts); }
+/* Run script's report: one line per statement, in the order they ran. */
+.script-steps { list-style: none; margin: 0; padding: 0; }
+.script-step { display: grid; grid-template-columns: 16px 28px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; }
+.script-step .ss-n { color: var(--tn-tm); text-align: right; }
+.script-step .ss-sql { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tn-tp); }
+.script-step .ss-out { white-space: pre-wrap; }
+.script-step.ok .ss-icon { color: var(--tn-success); }
+.script-step.error .ss-icon, .script-step.error .ss-out { color: var(--tn-danger); }
+.script-step.declined .ss-icon, .script-step.cancelled .ss-icon { color: var(--tn-warning); }
+.script-step.skipped, .script-step.pending { opacity: .7; }
 .hist-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .hist-bar { flex: none; display: flex; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--tn-bs); }
 .hist-bar .filter-box { flex: 1; margin: 0; }
@@ -2697,6 +2712,17 @@ h1, h2, h3, .modal-head .t, .dialog .d-title, .onboard .big, .about-name,
   padding: 5px 10px; border-radius: 8px; border: 1px solid var(--tn-bc); background: var(--tn-s1);
   font: 600 12px var(--tn-mono);
 }
+.set-check { display: flex; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; }
+.set-num {
+  width: 120px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--tn-bc); background: var(--tn-s1);
+  color: var(--tn-tp); font-size: 12px; text-align: right;
+}
+.set-num:focus { outline: none; border-color: var(--tn-accent); box-shadow: 0 0 0 3px var(--tn-as); }
+.set-num:disabled { opacity: .5; }
+.set-row-wrap { flex-wrap: wrap; }
+.set-timeouts { display: flex; flex-wrap: wrap; gap: 8px 14px; flex-basis: 100%; }
+.set-timeout { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.set-timeout .set-num { width: 70px; }
 .sc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
 
 /* — About: centred hero, facts, then the three actions. — */

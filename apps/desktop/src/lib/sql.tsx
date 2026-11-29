@@ -142,6 +142,77 @@ export function firstKeyword(sql: string): string | null {
   return m ? m[0].toLowerCase() : null;
 }
 
+/** Statements whose outcome is a count of rows written. */
+const ROW_WRITES = new Set(["insert", "update", "delete", "merge", "copy", "replace"]);
+
+/** Words between CREATE / ALTER / DROP and the kind of object. */
+const OBJECT_MODIFIERS = new Set([
+  "or", "replace", "temp", "temporary", "unlogged", "unique", "global", "local", "recursive", "trusted",
+  "procedural", "constraint",
+]);
+
+/** Kinds of object whose name is more than one word, by the word that
+ *  starts them and the words that may follow: `MATERIALIZED VIEW`, `FOREIGN
+ *  DATA WRAPPER`. `CREATE USER bob` is `CREATE USER`; `USER MAPPING` is two. */
+const LONG_OBJECTS: Record<string, string[]> = {
+  materialized: ["view"],
+  foreign: ["table", "data"],
+  data: ["wrapper"],
+  event: ["trigger"],
+  text: ["search"],
+  search: ["configuration", "dictionary", "parser", "template"],
+  access: ["method"],
+  user: ["mapping"],
+  default: ["privileges"],
+  operator: ["class", "family"],
+};
+
+/** Statements whose name is two words even without an object. */
+const TWO_WORD_VERBS: Record<string, Set<string>> = {
+  refresh: new Set(["materialized"]),
+  start: new Set(["transaction"]),
+  security: new Set(["label"]),
+  import: new Set(["foreign"]),
+  reassign: new Set(["owned"]),
+};
+
+/**
+ * What a statement without rows did, named the way PostgreSQL's command tag
+ * names it: `CREATE INDEX`, `ALTER TABLE`, `DROP MATERIALIZED VIEW`,
+ * `TRUNCATE`, `VACUUM`, `GRANT`. Null for a write of rows (INSERT, UPDATE,
+ * DELETE, MERGE, COPY, SQLite's REPLACE) — "N rows affected" is the answer
+ * there — and for a statement with no keyword.
+ *
+ * Read from the statement's own text, masked, so a leading comment does not
+ * name it. `CREATE UNIQUE INDEX` is `CREATE INDEX`, `CREATE OR REPLACE
+ * VIEW` is `CREATE VIEW`, as in PostgreSQL's tags; `IF EXISTS` and
+ * `CONCURRENTLY` come after the object and are not part of the name.
+ */
+export function commandVerb(sql: string): string | null {
+  const words = (maskLiterals(sql).match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []).slice(0, 8).map((w) => w.toLowerCase());
+  const verb = words[0];
+  if (!verb) return null;
+  if (ROW_WRITES.has(verb)) return null;
+  if (verb === "with") {
+    // A WITH without rows ends in a write: `WITH x AS (…) DELETE …`.
+    return /\b(insert|update|delete|merge)\b/i.test(maskLiterals(sql)) ? null : "WITH";
+  }
+  if (verb === "create" || verb === "alter" || verb === "drop") {
+    const rest = words.slice(1);
+    const at = rest.findIndex((w) => !OBJECT_MODIFIERS.has(w));
+    if (at === -1) return verb.toUpperCase();
+    const name = [rest[at]];
+    for (let i = at + 1; i < rest.length && LONG_OBJECTS[rest[i - 1]]?.includes(rest[i]); i++) name.push(rest[i]);
+    return `${verb} ${name.join(" ")}`.toUpperCase();
+  }
+  const second = words[1];
+  if (second && TWO_WORD_VERBS[verb]?.has(second)) {
+    const third = verb === "refresh" || verb === "import" ? words[2] : undefined;
+    return [verb, second, third].filter(Boolean).join(" ").toUpperCase();
+  }
+  return verb.toUpperCase();
+}
+
 /** Does this statement end the current transaction (`COMMIT`, `ROLLBACK`,
  *  `END`, `ABORT`)? `ends_transaction` in driver-postgres; change both. One
  *  word is enough: `pg_query` prepares the text, so it is one statement. */
