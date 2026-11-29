@@ -23,6 +23,7 @@ import {
   Cheatsheet,
   ConnLost,
   Guard,
+  HeavyQuery,
   Inspector,
   NamePrompt,
   Palette,
@@ -112,6 +113,9 @@ import {
   type ExportKind,
 } from "./lib/sql";
 import { stepTabName } from "./lib/locks";
+import { estimate, heavyCandidate, isHeavy, shouldPrecheck, type HeavyEstimate } from "./lib/heavy";
+import { useRunSettings } from "./hooks/useRunSettings";
+import RunSettingsGroup from "./settings/RunSettingsGroup";
 import type {
   AppInfo,
   ConnectionRecord,
@@ -148,6 +152,7 @@ type OverlayKind =
   | "search"
   | "parts"
   | "snippetName"
+  | "heavy"
   | "audit"
   | "dictionary";
 
@@ -315,6 +320,10 @@ export default function App() {
   const guardAsk = useRef<((run: boolean) => void) | null>(null);
   /** The same for the parameter prompt: the values, or null for Cancel. */
   const paramsAsk = useRef<((values: unknown[] | null) => void) | null>(null);
+  /** The heavy-query warning on screen, and the run waiting on its answer. */
+  const [heavy, setHeavy] = useState<HeavyEstimate | null>(null);
+  const heavyAsk = useRef<((run: boolean) => void) | null>(null);
+  const runSettings = useRunSettings();
   /** Reads the editor's selection, so Run takes the statement under the
    *  cursor or the selected text. Filled by SqlEditor. */
   const editorSelection = useRef<(() => { start: number; end: number }) | null>(null);
@@ -1107,6 +1116,33 @@ export default function App() {
     return `The open transaction belongs to ${tx.owner.tabName}. Switch to that tab to commit or roll it back.`;
   }, [tx.owner, tabs, activeTab]);
 
+  /**
+   * The heavy-query warning, asked after the guard and the parameters and
+   * before the statement is sent: prod, PostgreSQL, a SELECT or a write. A
+   * plain EXPLAIN (FORMAT JSON), detached so the grid's result is left alone,
+   * with the statement's own values bound. If the EXPLAIN fails, or says
+   * nothing of a sequential scan, the statement runs as normal: this never
+   * blocks a run.
+   */
+  const heavyCheck = useCallback(
+    async (sql: string, params: unknown[] | undefined): Promise<boolean> => {
+      const settings = { enabled: runSettings.settings.heavyWarn, rows: runSettings.settings.heavyRows };
+      if (!shouldPrecheck({ env: connectedEnv, engine: liveEngine, settings }) || !heavyCandidate(sql)) return true;
+      const est = await estimate(
+        (q, p) => invoke<QueryResult>("pg_query", { sql: q, params: p ?? null, detached: true, maxRows: 1 }),
+        sql,
+        params,
+      );
+      if (!isHeavy(est, settings)) return true;
+      return new Promise<boolean>((resolve) => {
+        heavyAsk.current = resolve;
+        setHeavy(est);
+        setOverlay("heavy");
+      });
+    },
+    [connectedEnv, liveEngine, runSettings.settings],
+  );
+
   const doRun = useCallback(
     async (force = false, boundParams?: unknown[], sqlOverride?: string, dryRun = false) => {
       if (exportingRef.current) {
@@ -1155,7 +1191,7 @@ export default function App() {
       // The hook decides what is needed and reports back; App owns the
       // overlays, so nothing here has to re-derive that from state. A dry run
       // really executes, so it meets the same guard and prompt as Run.
-      const out = await query.run(sql, { env: connectedEnv, force, params: boundParams, dryRun });
+      const out = await query.run(sql, { env: connectedEnv, force, params: boundParams, dryRun, precheck: heavyCheck });
       if (out.kind === "needs-guard") {
         setGuardSql(sql);
         setPendingDry(dryRun);
@@ -1206,7 +1242,7 @@ export default function App() {
       }
       void refreshHistory();
     },
-    [tabs, activeTab, connected, connectedEnv, connectedTo, liveEngine, query, setTabs, refreshHistory, showToast, noticeLost, notOwner, tx, flashStatement]
+    [tabs, activeTab, connected, connectedEnv, connectedTo, liveEngine, query, setTabs, refreshHistory, showToast, noticeLost, notOwner, tx, flashStatement, heavyCheck]
   );
 
   /** What the script loop reads between statements: the transaction and its
@@ -1249,6 +1285,11 @@ export default function App() {
     if (overlay !== "guard" && guardAsk.current) {
       const answer = guardAsk.current;
       guardAsk.current = null;
+      answer(false);
+    }
+    if (overlay !== "heavy" && heavyAsk.current) {
+      const answer = heavyAsk.current;
+      heavyAsk.current = null;
       answer(false);
     }
     if (overlay !== "params" && paramsAsk.current) {
@@ -1319,7 +1360,14 @@ export default function App() {
         flashStatement(st.span);
         // `force`: the guard was asked above, for this statement.
         // `quietEnd`: the script reports its end once, below, not per statement.
-        const out = await query.run(st.sql, { env, force: true, params, keepRows: true, quietEnd: true });
+        const out = await query.run(st.sql, {
+          env,
+          force: true,
+          params,
+          keepRows: true,
+          quietEnd: true,
+          precheck: heavyCheck,
+        });
         if (out.kind === "ok") {
           if (!shown || out.result.columns.length > 0 || shown.columns.length === 0) shown = out.result;
           st.status = "ok";
@@ -1355,7 +1403,7 @@ export default function App() {
       });
       void refreshHistory();
     }
-  }, [connected, running, tabs, activeTab, liveEngine, query, askGuard, askParams, flashStatement, noticeLost, refreshHistory, showToast, runEnded]);
+  }, [connected, running, tabs, activeTab, liveEngine, query, askGuard, askParams, flashStatement, noticeLost, refreshHistory, showToast, runEnded, heavyCheck]);
 
   /** Dry run: the statement runs and is rolled back, in one backend call. */
   const doDryRun = useCallback(() => doRun(false, undefined, undefined, true), [doRun]);
@@ -2850,6 +2898,25 @@ export default function App() {
           }}
         />
       )}
+      {overlay === "heavy" && heavy && (
+        <HeavyQuery
+          rows={heavy.rows}
+          relation={heavy.relation}
+          threshold={runSettings.settings.heavyRows}
+          onCancel={() => {
+            const answer = heavyAsk.current;
+            heavyAsk.current = null;
+            setOverlay(null);
+            answer?.(false);
+          }}
+          onRun={() => {
+            const answer = heavyAsk.current;
+            heavyAsk.current = null;
+            setOverlay(null);
+            answer?.(true);
+          }}
+        />
+      )}
       {overlay === "connLost" && (
         <ConnLost
           detail={connLostDetail}
@@ -2880,6 +2947,13 @@ export default function App() {
               onChange={notifier.setSettings}
               blocked={notifier.blocked}
               onRecheck={() => void notifier.recheck()}
+            />
+          }
+          run={
+            <RunSettingsGroup
+              key={runSettings.settings.heavyRows}
+              value={runSettings.settings}
+              onChange={(next) => void runSettings.save(next)}
             />
           }
           onClose={() => {

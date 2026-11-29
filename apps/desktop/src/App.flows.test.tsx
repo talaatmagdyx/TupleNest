@@ -5,6 +5,10 @@ import App from "./App";
 import { CONNECTION, LOST, RESULT, backend, type Backend } from "./test/backend";
 
 let be: Backend;
+
+/** The window's own runs. On prod the heavy-query check sends a detached
+ *  EXPLAIN first; it is not one of them. */
+const ranQ = () => be.sent("pg_query").filter((q) => !q.detached);
 beforeEach(() => {
   be = backend();
 });
@@ -72,7 +76,7 @@ describe("App — the write guard", () => {
     expect(run).toBeDisabled();
     await user.type(screen.getByRole("textbox", { name: "Type users to confirm" }), "users");
     await user.click(run);
-    await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
+    await waitFor(() => expect(ranQ()).toHaveLength(1));
   });
 
   it("sends nothing when the user backs out", async () => {
@@ -87,7 +91,7 @@ describe("App — the write guard", () => {
   it("lets a qualified DELETE straight through", async () => {
     const user = await connectedProd();
     await run(user, "delete from users where id = 1");
-    expect(be.sent("pg_query")[0]).toMatchObject({ sql: "delete from users where id = 1" });
+    expect(ranQ()[0]).toMatchObject({ sql: "delete from users where id = 1" });
   });
 
   it("asks about a DELETE with no WHERE on dev too (TN-034)", async () => {

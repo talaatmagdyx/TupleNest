@@ -127,6 +127,28 @@ Screenshots are from the app, taken on the demo data described in
   script reaches it, with the statements before it already run. *Don't run
   it* (or <kbd>Esc</kbd>) stops the script there; *Run anyway* runs that
   statement and carries on.
+- **Heavy queries** (PostgreSQL, `prod` only): before a `SELECT` (or
+  `WITH`, `VALUES`, `TABLE`) or an `INSERT`, `UPDATE`, `DELETE` or `MERGE`
+  runs, the app asks the planner with a plain `EXPLAIN (FORMAT JSON)` —
+  never `ANALYZE`, so nothing runs — and, if one sequential scan in the plan
+  is estimated to read more than **10,000,000 rows**, asks you to confirm,
+  naming the estimate and the table. Settings › General › Running queries
+  changes the number or turns the warning off.
+  - The measure is the largest sequential scan's estimated rows (a parallel
+    scan counts every worker). It is the planner's estimate of a table read
+    end to end, and names a table you can do something about. It is an
+    estimate: a scan that filters a huge table down to a few rows, or the
+    inner side of a nested loop that runs many times, reads more than it
+    says.
+  - DDL is not checked: the guard and the lock notes cover it. Nor are dev,
+    staging or SQLite connections.
+  - If the `EXPLAIN` itself fails, the statement runs as normal, without a
+    warning: the check never blocks a run. Inside an open transaction a
+    failing `EXPLAIN` fails the transaction just as the statement itself
+    would have.
+  - The `EXPLAIN` goes through the normal statement path, so on production
+    it is in the audit log and in history like any statement. In a script
+    the check runs for each statement; *Don't run it* stops the script.
 - **Locks** (PostgreSQL, `prod` and `staging`): for a schema change the
   dialog also says which lock the statement takes, what that lock blocks, and
   a safer way to write it. It is read from the SQL text alone; when the text

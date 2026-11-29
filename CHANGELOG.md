@@ -50,6 +50,14 @@ versions follow [Semantic Versioning](https://semver.org/).
   statement pauses the script to ask. Cancel stops the running statement and
   the rest. The status line shows progress, and the Messages tab every
   statement's outcome.
+- **Heavy-query warning on production.** On a `prod` PostgreSQL connection a
+  `SELECT` or DML statement is first planned with a plain
+  `EXPLAIN (FORMAT JSON)` (never `ANALYZE`), detached so the grid is left
+  alone. When the plan's largest sequential scan is estimated to read more
+  than 10,000,000 rows, a confirm names the estimate and the table. The
+  threshold and an off switch are in Settings › General › Running queries.
+  An `EXPLAIN` that fails is skipped silently and the statement runs as
+  normal. Applies to each statement of a script.
 - **Rename a tab** in place: double-click it, right-click › *Rename*, or
   <kbd>F2</kbd> in the tab bar or the editor. <kbd>Enter</kbd> and blur
   save, <kbd>Esc</kbd> cancels, `.sql` is added if missing, and empty names,

@@ -2711,6 +2711,13 @@ h1, h2, h3, .modal-head .t, .dialog .d-title, .onboard .big, .about-name,
   padding: 5px 10px; border-radius: 8px; border: 1px solid var(--tn-bc); background: var(--tn-s1);
   font: 600 12px var(--tn-mono);
 }
+.set-check { display: flex; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; }
+.set-num {
+  width: 120px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--tn-bc); background: var(--tn-s1);
+  color: var(--tn-tp); font-size: 12px; text-align: right;
+}
+.set-num:focus { outline: none; border-color: var(--tn-accent); box-shadow: 0 0 0 3px var(--tn-as); }
+.set-num:disabled { opacity: .5; }
 .sc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
 
 /* — About: centred hero, facts, then the three actions. — */
