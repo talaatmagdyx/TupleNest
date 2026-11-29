@@ -254,6 +254,26 @@ impl SqliteSession {
         self.read_only
     }
 
+    /// The structure of `names` in `schema` (`main` or an attached database),
+    /// for the data dictionary export. See `metadata::dictionary_tables`.
+    pub async fn dictionary_tables(
+        &self,
+        schema: &str,
+        names: &[String],
+    ) -> Result<Vec<DictTable>, Box<DriverError>> {
+        if names.len() > DICTIONARY_PAGE_MAX {
+            return Err(DriverError::new(
+                ErrorCategory::Internal,
+                format!("At most {DICTIONARY_PAGE_MAX} relations are described at a time"),
+            )
+            .into());
+        }
+        let schema = schema.to_string();
+        let names = names.to_vec();
+        self.with_conn(move |c| metadata::dictionary_tables(c, &schema, &names))
+            .await
+    }
+
     async fn with_conn<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Connection) -> Result<T, Box<DriverError>> + Send + 'static,

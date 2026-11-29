@@ -9,6 +9,7 @@
 //! - Passwords are not resolved from the keychain yet; local trust/peer auth.
 //! - Type conversion covers common types; the rest render as `Other`.
 
+mod dictionary;
 mod wire;
 
 use std::sync::Arc;

@@ -35,6 +35,18 @@ versions follow [Semantic Versioning](https://semver.org/).
   app opens with a fresh tab. Settings › General › *Reopen tabs after a
   restart* (on by default) turns it off and deletes what was kept. The text
   is stored as typed, not redacted; see PRIVACY.md.
+- **Export data dictionary…**, in the command palette and on a schema's (or
+  the database's) context menu in the explorer. It writes the connected
+  database's structure as Markdown or as one self-contained HTML file (inline
+  styles, no scripts, no external resources): a table of contents, then per
+  schema each table and view with its kind, comment, columns (type,
+  nullable, default, comment), primary key, unique constraints, foreign keys
+  linked to the tables they reference, check constraints, indexes, and the
+  estimated row count and size. Choose the whole database or one schema, and
+  whether to include views. Structure only: no rows are read. It is built
+  page by page with progress and Cancel, holds at most 5,000 objects and
+  64 MB, and says what was cut. Every name, comment and definition is
+  escaped for the format.
 
 ## [0.2.1] — 2026-11-29
 

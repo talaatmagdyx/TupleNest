@@ -6,6 +6,7 @@
 
 pub mod capabilities;
 pub mod config;
+pub mod dictionary;
 pub mod dry_run;
 pub mod error;
 pub mod ids;
@@ -14,6 +15,9 @@ pub mod request;
 pub use capabilities::{DriverCapabilities, DriverDescriptor, DriverMaturity};
 pub use config::{
     ConnectionConfig, ConnectionTestReport, Environment, TestStage, TestStageStatus, TlsMode,
+};
+pub use dictionary::{
+    DictCheck, DictColumn, DictForeignKey, DictIndex, DictKey, DictTable, DICTIONARY_PAGE_MAX,
 };
 pub use dry_run::{DmlVerb, DryRunRequest, DryRunRows, DryRunScope, DryRunSummary};
 pub use error::{DriverError, ErrorCategory, Retryability};

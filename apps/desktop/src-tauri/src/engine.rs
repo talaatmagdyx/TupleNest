@@ -166,6 +166,19 @@ impl Session {
         }
     }
 
+    /// Structure of some tables and views, for the data dictionary export.
+    /// Catalog reads only, on either engine.
+    pub async fn dictionary_tables(
+        &self,
+        schema: &str,
+        names: &[String],
+    ) -> Result<Vec<tuplenest_driver_api::DictTable>, Box<DriverError>> {
+        match self {
+            Self::Postgres(s) => s.dictionary_tables(schema, names).await,
+            Self::Sqlite(s) => s.dictionary_tables(schema, names).await,
+        }
+    }
+
     /// The users-and-roles page. SQLite has no roles or grants.
     pub async fn list_roles(&self) -> Result<serde_json::Value, Box<DriverError>> {
         match self {

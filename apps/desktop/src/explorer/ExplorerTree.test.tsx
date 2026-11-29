@@ -769,3 +769,43 @@ describe("ExplorerTree — windowing", () => {
     expect(screen.getByText("ck_a").closest(".tree-row")).toHaveAttribute("title", "CHECK");
   });
 });
+
+describe("ExplorerTree — data dictionary context menu", () => {
+  it("offers Export data dictionary on a schema, for that schema", async () => {
+    const onDictionary = vi.fn();
+    render(<ExplorerTree {...base} onDictionary={onDictionary} />);
+    fireEvent.contextMenu(screen.getByText("public"));
+    expect(screen.getByRole("menu", { name: "Schema public" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export data dictionary…" }));
+    expect(onDictionary).toHaveBeenCalledWith("public");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("offers it on the database from the Explorer header", async () => {
+    const onDictionary = vi.fn();
+    render(<ExplorerTree {...base} onDictionary={onDictionary} />);
+    fireEvent.contextMenu(screen.getByText("Explorer"));
+    expect(screen.getByRole("menu", { name: "Database" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export data dictionary…" }));
+    expect(onDictionary).toHaveBeenCalledWith(null);
+  });
+
+  it("opens from the keyboard and closes on Escape", () => {
+    const onDictionary = vi.fn();
+    render(<ExplorerTree {...base} onDictionary={onDictionary} />);
+    const row = screen.getByText("public").closest<HTMLElement>("[role=treeitem]")!;
+    row.focus();
+    fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+    const item = screen.getByRole("menuitem", { name: "Export data dictionary…" });
+    expect(item).toHaveFocus();
+    fireEvent.keyDown(item, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(onDictionary).not.toHaveBeenCalled();
+  });
+
+  it("has no menu without a live session to export", () => {
+    render(<ExplorerTree {...base} />);
+    fireEvent.contextMenu(screen.getByText("public"));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+});

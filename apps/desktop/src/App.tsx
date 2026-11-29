@@ -71,6 +71,7 @@ import {
   AuditModal,
   DetailsModal,
   DiagramModal,
+  DictionaryModal,
   EditReviewModal,
   ExplainModal,
   HealthModal,
@@ -141,7 +142,8 @@ type OverlayKind =
   | "search"
   | "parts"
   | "snippetName"
-  | "audit";
+  | "audit"
+  | "dictionary";
 
 /** What the editor says when an imported profile is opened to connect. */
 const PASSWORD_PROMPT =
@@ -265,6 +267,13 @@ export default function App() {
   /** Three palette commands share the SQL-intelligence modal; this is which of
    *  its panes the chosen command meant. */
   const [intelPane, setIntelPane] = useState<IntelPane>("usages");
+  /** The schema "Export data dictionary…" was opened on; null is the whole
+   *  database (the palette, or the explorer's database menu). */
+  const [dictSchema, setDictSchema] = useState<string | null>(null);
+  const openDictionary = useCallback((schema: string | null) => {
+    setDictSchema(schema);
+    setOverlay("dictionary");
+  }, []);
   const [paletteQ, setPaletteQ] = useState("");
   const [paletteIdx, setPaletteIdx] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1872,6 +1881,7 @@ export default function App() {
           ...(lacks("health") ? [] : [{ icon: "⏱", label: "Top queries…", type: "Action", exec: () => loadHealth("queries") } as PaletteItem]),
           ...(lacks("monitor") ? [] : [{ icon: "📊", label: "Server monitor (sessions & locks)", type: "Action", exec: () => setOverlay("monitor") } as PaletteItem]),
           { icon: "◫", label: "ER diagram (relationships)", type: "Action", exec: () => setOverlay("diagram") },
+          { icon: "▤", label: "Export data dictionary…", type: "Action", exec: () => openDictionary(null) },
           // The log only records statements run against prod and staging.
           ...(connectedEnv === "prod" || connectedEnv === "staging"
             ? [{ icon: "🛡", label: "Audit log", type: "Action", exec: () => setOverlay("audit") } as PaletteItem]
@@ -1930,7 +1940,7 @@ export default function App() {
       }));
 
     return [...items, ...pageCommands(setPage, lacks), ...live, ...connections, ...catalogItems, ...snippetItems, ...recent];
-  }, [doRun, doFormat, saveSnippet, newTab, doSave, doOpenFile, tabs, activeTab, applyTheme, theme, newProfile, runExplain, openIntel, connected, connectedEnv, liveEngine, inTx, doDisconnect, doBegin, doCommit, doRollback, saved, selectProfile, objects, insertSelect, describeObject, snippets, historyItems, setActiveSql, showToast, loadHealth]);
+  }, [doRun, doFormat, saveSnippet, newTab, doSave, doOpenFile, tabs, activeTab, applyTheme, theme, newProfile, runExplain, openIntel, connected, connectedEnv, liveEngine, inTx, doDisconnect, doBegin, doCommit, doRollback, saved, selectProfile, objects, insertSelect, describeObject, snippets, historyItems, setActiveSql, showToast, loadHealth, openDictionary]);
 
   /* ---------------- render ---------------- */
 
@@ -2115,6 +2125,7 @@ export default function App() {
             onDescribe={describeObject}
             onDetails={showDetails}
             onPartitions={showPartitions}
+            onDictionary={connected ? openDictionary : undefined}
             onConnect={saved.length ? () => setConnMenu(true) : newProfile}
           />
         </aside>
@@ -2668,6 +2679,17 @@ export default function App() {
         />
       )}
       {overlay === "audit" && <AuditModal onClose={() => setOverlay(null)} />}
+      {overlay === "dictionary" && (
+        <DictionaryModal
+          schemas={schemas ?? []}
+          initialSchema={dictSchema}
+          onDone={(m) => {
+            setOverlay(null);
+            showToast(m);
+          }}
+          onClose={() => setOverlay(null)}
+        />
+      )}
       {overlay === "snippetName" && (
         <NamePrompt
           title="Save snippet"
