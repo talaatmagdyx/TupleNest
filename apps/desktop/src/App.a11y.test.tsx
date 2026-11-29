@@ -120,7 +120,13 @@ describe("App — Compare with… from the keyboard", () => {
     be.on("pg_query", () => ({ ...PLAN_RESULT, rows: [[JSON.stringify(indexed)]] }));
     await user.click(screen.getByRole("button", { name: "Re-run" }));
     await screen.findAllByText(/Index Scan on pg_class/);
-    const sent = be.calls().length;
+    // Count only what would mean work was done: a query (Explain runs through
+    // pg_query too), a dry run, an export or an assistant request. Background
+    // reads the app makes on its own (settings, the model list, the explorer's
+    // pg_metadata) can land in this window, and a plain count of every call
+    // made this test flaky in CI.
+    const work = () => be.calls().filter((c) => /^(pg_query|pg_dry_run|export_|assistant_ask)$|^export_/.test(c));
+    const sent = work().length;
 
     const compare = screen.getByRole("button", { name: /compare with/i });
     compare.focus();
@@ -136,6 +142,6 @@ describe("App — Compare with… from the keyboard", () => {
     const table = screen.getByRole("table", { name: "Plans side by side" });
     expect(within(table).getAllByText("replaced").length).toBeGreaterThan(0);
     // Comparing is arithmetic on plans already in memory: no command sent.
-    expect(be.calls()).toHaveLength(sent);
+    expect(work().slice(sent)).toEqual([]);
   });
 });
