@@ -152,6 +152,72 @@ describe("heavy-query warning", () => {
     expect(explains()).toHaveLength(2);
   });
 
+  describe("inside an open transaction", () => {
+    /** The server's view of the transaction, following what was run. */
+    const trackTransaction = () => {
+      let open = false;
+      be.on("pg_in_transaction", () => open);
+      be.on("pg_query", (a) => {
+        if (a.detached) return planOf(planRows);
+        const sql = String(a.sql).trim().toLowerCase();
+        if (sql === "begin") open = true;
+        if (sql === "commit" || sql === "rollback") open = false;
+        return RESULT;
+      });
+    };
+
+    it("sends no EXPLAIN while the server has a transaction open", async () => {
+      be.on("pg_in_transaction", () => true);
+      const user = await connectTo("prod db");
+      await runSql(user, "select * from events");
+      await waitFor(() => expect(ran()).toEqual(["select * from events"]));
+      expect(explains()).toEqual([]);
+      expect(screen.queryByText(/may read a lot of rows/)).not.toBeInTheDocument();
+    });
+
+    it("sends none after a BEGIN typed in the editor, which the UI never hears of", async () => {
+      trackTransaction();
+      const user = await connectTo("prod db");
+      await runSql(user, "begin");
+      await waitFor(() => expect(ran()).toEqual(["begin"]));
+      await runSql(user, "select * from events");
+      await waitFor(() => expect(ran()).toEqual(["begin", "select * from events"]));
+      expect(explains()).toEqual([]);
+    });
+
+    it("sends none inside a script after its BEGIN, and checks again after its COMMIT", async () => {
+      trackTransaction();
+      planRows = 5;
+      const user = await connectTo("prod db");
+      const ta = screen.getByRole("textbox", { name: /sql editor/i }) as HTMLTextAreaElement;
+      fireEvent.change(ta, {
+        target: { value: "select 1 from a; begin; select * from events; commit; select 2 from b" },
+      });
+      ta.focus();
+      await user.keyboard("{Meta>}{Shift>}{Enter}{/Shift}{/Meta}");
+      await screen.findByText(/Script: 5 of 5/);
+      expect(explains()).toEqual(["EXPLAIN (FORMAT JSON)\nselect 1 from a", "EXPLAIN (FORMAT JSON)\nselect 2 from b"]);
+    });
+
+    it("sends none when the transaction check itself fails", async () => {
+      be.on("pg_in_transaction", () => {
+        throw new Error("Connection busy");
+      });
+      const user = await connectTo("prod db");
+      await runSql(user, "select * from events");
+      await waitFor(() => expect(ran()).toEqual(["select * from events"]));
+      expect(explains()).toEqual([]);
+    });
+
+    it("still checks outside a transaction, having asked the server", async () => {
+      const user = await connectTo("prod db");
+      await runSql(user, "select * from events");
+      await screen.findByText(/may read a lot of rows/);
+      expect(be.sent("pg_in_transaction").length).toBeGreaterThan(0);
+      expect(explains()).toHaveLength(1);
+    });
+  });
+
   it("is changed in Settings › General", async () => {
     const user = await connectTo("prod db");
     await user.keyboard("{Meta>}k{/Meta}");

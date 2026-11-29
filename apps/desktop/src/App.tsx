@@ -1130,6 +1130,12 @@ export default function App() {
     async (sql: string, params: unknown[] | undefined): Promise<boolean> => {
       const settings = { enabled: runSettings.settings.heavyWarn, rows: runSettings.settings.heavyRows };
       if (!shouldPrecheck({ env: connectedEnv, engine: liveEngine, settings }) || !heavyCandidate(sql)) return true;
+      // Never inside an open transaction: an EXPLAIN that fails there aborts
+      // the whole transaction (25P02), even when the statement itself would
+      // have run. The server is asked, so a typed BEGIN counts too; a failed
+      // check reads as "open" (serverInTransaction), and the EXPLAIN is
+      // skipped rather than risk the user's transaction.
+      if (inTx || (await serverInTransaction())) return true;
       const est = await estimate(
         (q, p) => invoke<QueryResult>("pg_query", { sql: q, params: p ?? null, detached: true, maxRows: 1 }),
         sql,
@@ -1142,7 +1148,7 @@ export default function App() {
         setOverlay("heavy");
       });
     },
-    [connectedEnv, liveEngine, runSettings.settings],
+    [connectedEnv, liveEngine, runSettings.settings, inTx],
   );
 
   const doRun = useCallback(

@@ -59,7 +59,8 @@ export default function RunSettingsGroup(p: { value: RunSettings; onChange: (nex
           <div className="st">Warn before a heavy query on production</div>
           <div className="sd">
             On a prod PostgreSQL connection, a SELECT or write is planned first with a plain EXPLAIN (it does not run)
-            and you are asked to confirm when one sequential scan would read more rows than this.
+            and you are asked to confirm when one sequential scan would read more rows than this. Not checked inside
+            an open transaction, where a failed EXPLAIN would abort it.
           </div>
         </div>
         <label className="set-check">

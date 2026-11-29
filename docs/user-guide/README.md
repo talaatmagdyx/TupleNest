@@ -161,10 +161,12 @@ Screenshots are from the app, taken on the demo data described in
     says.
   - DDL is not checked: the guard and the lock notes cover it. Nor are dev,
     staging or SQLite connections.
+  - **Not checked inside an open transaction** — one from *Begin
+    transaction*, a typed `BEGIN`, or a script's own `BEGIN`; the server is
+    asked, and if it can't say, the check is skipped. A failed `EXPLAIN`
+    there would abort the whole transaction.
   - If the `EXPLAIN` itself fails, the statement runs as normal, without a
-    warning: the check never blocks a run. Inside an open transaction a
-    failing `EXPLAIN` fails the transaction just as the statement itself
-    would have.
+    warning: the check never blocks a run.
   - The `EXPLAIN` goes through the normal statement path, so on production
     it is in the audit log and in history like any statement. In a script
     the check runs for each statement; *Don't run it* stops the script.

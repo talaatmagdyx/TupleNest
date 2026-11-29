@@ -57,7 +57,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   than 10,000,000 rows, a confirm names the estimate and the table. The
   threshold and an off switch are in Settings › General › Running queries.
   An `EXPLAIN` that fails is skipped silently and the statement runs as
-  normal. Applies to each statement of a script.
+  normal. Never inside an open transaction (asked of the server, so a typed
+  `BEGIN` counts), where a failed `EXPLAIN` would abort it. Applies to each
+  statement of a script.
 - **A default statement timeout per environment** (Settings › General ›
   Running queries) for PostgreSQL connections without one of their own:
   the connection's own timeout wins, then the environment's default, then
