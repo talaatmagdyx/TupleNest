@@ -113,10 +113,19 @@ describe("Run script", () => {
     expect(await screen.findByText("Script: 3 of 3 statements ran in 0 ms")).toBeInTheDocument();
   });
 
-  it("is on the toolbar and in the palette too", async () => {
+  it("is on the toolbar", async () => {
     const user = await connectTo("local dev");
     editor("select 1; select 2");
     await user.click(screen.getByRole("button", { name: "Run script" }));
+    await waitFor(() => expect(ran()).toEqual(["select 1", "select 2"]));
+  });
+
+  it("is in the palette", async () => {
+    const user = await connectTo("local dev");
+    editor("select 1; select 2");
+    await user.keyboard("{Meta>}k{/Meta}");
+    await user.type(await screen.findByPlaceholderText(/type a command/i), "Run script");
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(ran()).toEqual(["select 1", "select 2"]));
   });
 

@@ -97,6 +97,18 @@ describe("App — renaming a tab", () => {
 });
 
 describe("App — Save and Save As", () => {
+  it("saves from the palette as ⌘S does", async () => {
+    const user = await mount();
+    await type(user, "select 1");
+    await user.keyboard("{Meta>}k{/Meta}");
+    await user.type(await screen.findByPlaceholderText(/type a command/i), "Save");
+    // "Save" also finds "Save As…" and "Save current query as snippet".
+    const save = screen.getAllByRole("option").find((o) => o.querySelector(".plabel")?.textContent === "Save");
+    await user.click(save!);
+    await waitFor(() => expect(be.sent("sql_file_save_as")).toHaveLength(1));
+    expect(be.sent("sql_file_save_as")[0]).toEqual({ defaultName: "untitled-1.sql", contents: "select 1" });
+  });
+
   it("⌘S opens the panel the first time, then writes to the same file without it", async () => {
     const user = await mount();
     await type(user, "select 1");

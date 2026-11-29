@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { HEAVY_DEFAULT_ROWS } from "../lib/heavy";
 
@@ -55,11 +55,13 @@ export function readRunSettings(raw: unknown): RunSettings {
 /** The run settings, loaded once and saved on change. */
 export function useRunSettings() {
   const [settings, setSettings] = useState<RunSettings>(DEFAULT_RUN_SETTINGS);
+  /** A save made before the stored row came back: the load must not undo it. */
+  const saved = useRef(false);
   useEffect(() => {
     let live = true;
     invoke<unknown>("settings_get", { key: RUN_SETTINGS_KEY })
       .then((v) => {
-        if (live) setSettings(readRunSettings(v));
+        if (live && !saved.current) setSettings(readRunSettings(v));
       })
       .catch(() => {});
     return () => {
@@ -68,6 +70,7 @@ export function useRunSettings() {
   }, []);
   /** Save the whole row: the caller holds the current settings. */
   const save = useCallback(async (next: RunSettings) => {
+    saved.current = true;
     setSettings(next);
     await invoke("settings_set", { key: RUN_SETTINGS_KEY, value: next }).catch(() => {});
   }, []);

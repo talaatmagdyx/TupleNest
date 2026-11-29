@@ -124,6 +124,11 @@ describe("statementAtCursor", () => {
     expect(at(sql, 10)).toBe("select 2");
   });
 
+  it("takes the statement after when nothing before it is a statement", () => {
+    // A stray leading `;` leaves an empty first segment with the cursor in it.
+    expect(at(";\nselect 1; select 2", 0)).toBe("select 1");
+  });
+
   it("takes the one before when the cursor is in a trailing comment", () => {
     const sql = "select 1;\nselect 2;\n-- notes";
     expect(at(sql, sql.length)).toBe("select 2");
