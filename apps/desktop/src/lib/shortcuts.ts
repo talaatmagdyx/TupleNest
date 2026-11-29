@@ -16,6 +16,7 @@
 
 export type ShortcutId =
   | "run"
+  | "runScript"
   | "format"
   | "theme"
   | "openConnection"
@@ -59,7 +60,19 @@ const shiftLetter = (k: string) => (e: KeyboardEvent, mod: boolean) =>
   mod && e.shiftKey && e.key.toLowerCase() === k;
 
 export const SHORTCUTS: Shortcut[] = [
-  { id: "run", label: "Run query", keys: ["mod", "enter"], match: (e, mod) => mod && e.key === "Enter" },
+  {
+    id: "run",
+    label: "Run the statement at the cursor, or the selection",
+    keys: ["mod", "enter"],
+    match: (e, mod) => mod && !e.shiftKey && e.key === "Enter",
+  },
+  {
+    id: "runScript",
+    label: "Run every statement as a script",
+    keys: ["mod", "shift", "enter"],
+    note: "stops at the first error",
+    match: (e, mod) => mod && e.shiftKey && e.key === "Enter",
+  },
   { id: "palette", label: "Command palette", keys: ["mod", "K"], match: letter("k") },
   { id: "newTab", label: "New query tab", keys: ["mod", "T"], match: letter("t") },
   // ⌘S and ⇧⌘S work from inside the editor too: that is where people are

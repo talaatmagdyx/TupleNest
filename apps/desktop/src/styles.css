@@ -573,6 +573,10 @@ a { color: var(--tn-accent); text-decoration: none; }
 /* One block per logical line. min-height keeps a blank line a line high; a line
    that wraps grows and takes its number with it. */
 .eline { position: relative; min-height: 20px; }
+/* The statement Run just sent, for a moment, so it is plain which one went. */
+.eline.ran { background: color-mix(in srgb, var(--tn-accent) 16%, transparent); animation: tnran .9s ease-out forwards; }
+@keyframes tnran { from { background: color-mix(in srgb, var(--tn-accent) 28%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .eline.ran { animation: none; } }
 .lnum {
   position: absolute; left: -58px; width: 33px; text-align: right;
   color: var(--tn-tm); user-select: none;
@@ -705,6 +709,16 @@ a { color: var(--tn-accent); text-decoration: none; }
 
 /* ===== Messages / History ===== */
 .msg-pane { flex: 1; overflow: auto; padding: 16px 20px; font: 12px/1.9 var(--tn-mono); color: var(--tn-ts); }
+/* Run script's report: one line per statement, in the order they ran. */
+.script-steps { list-style: none; margin: 0; padding: 0; }
+.script-step { display: grid; grid-template-columns: 16px 28px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; }
+.script-step .ss-n { color: var(--tn-tm); text-align: right; }
+.script-step .ss-sql { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tn-tp); }
+.script-step .ss-out { white-space: pre-wrap; }
+.script-step.ok .ss-icon { color: var(--tn-success); }
+.script-step.error .ss-icon, .script-step.error .ss-out { color: var(--tn-danger); }
+.script-step.declined .ss-icon, .script-step.cancelled .ss-icon { color: var(--tn-warning); }
+.script-step.skipped, .script-step.pending { opacity: .7; }
 .hist-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .hist-bar { flex: none; display: flex; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--tn-bs); }
 .hist-bar .filter-box { flex: 1; margin: 0; }

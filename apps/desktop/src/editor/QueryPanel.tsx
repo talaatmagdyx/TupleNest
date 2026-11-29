@@ -15,6 +15,7 @@ import { PlayIcon } from "../lib/icons";
 import { Menu, MenuGroup, TabList, tabPanelProps } from "../lib/a11y";
 import { QUERY_PANEL_ID } from "./TabsBar";
 import { dryRunLabel, isFixableError } from "../hooks/useQuery";
+import type { ScriptReport, ScriptStep } from "../lib/script";
 
 export type ResultTab = "results" | "chart" | "messages" | "history";
 export type ChartDatum = { label: string; v: number };
@@ -34,6 +35,13 @@ type Props = {
   resultTab: ResultTab;
   onResultTab: (t: ResultTab) => void;
   onRun: () => void;
+  /** Run every statement in order (Run script). Absent, no button. */
+  onRunScript?: () => void;
+  /** The last Run script's progress and outcome, for Messages. */
+  script?: ScriptReport | null;
+  /** Passed to the editor: see SqlEditor. */
+  selectionRef?: React.MutableRefObject<(() => { start: number; end: number }) | null>;
+  flash?: { start: number; end: number } | null;
   /** Dry-run the editor's statement. Absent, no button: not a statement a
    *  dry run takes, not connected, or a read-only connection. */
   onDryRun?: () => void;
@@ -104,6 +112,48 @@ function dryRunRowsNote(r: QueryResult): string {
   return d.rows === "own" ? `What its own RETURNING returned${cap}.` : `${what}${cap}.`;
 }
 
+const STEP_ICON: Record<ScriptStep["status"], string> = {
+  pending: "·",
+  running: "▶",
+  ok: "✓",
+  error: "✕",
+  declined: "■",
+  cancelled: "■",
+  skipped: "·",
+};
+
+const STEP_WORD: Partial<Record<ScriptStep["status"], string>> = {
+  pending: "waiting",
+  running: "running…",
+  declined: "not run: you chose not to run it",
+  cancelled: "cancelled",
+  skipped: "not run: the script stopped before it",
+};
+
+/** Every statement of the last script and how it ended, in order. */
+function ScriptMessages({ report }: { report: ScriptReport }) {
+  return (
+    <ol className="script-steps" aria-label="Script statements">
+      {report.steps.map((st, i) => (
+        <li key={i} className={`script-step ${st.status}`}>
+          <span className="ss-icon" aria-hidden>
+            {STEP_ICON[st.status]}
+          </span>
+          <span className="ss-n">{i + 1}</span>
+          <code className="ss-sql mono">{st.sql.replace(/\s+/g, " ").slice(0, 120)}</code>
+          <span className="ss-out">
+            {st.status === "ok"
+              ? `${st.summary ?? ""} · ${st.ms ?? 0} ms`
+              : st.status === "error"
+                ? st.error
+                : (STEP_WORD[st.status] ?? "")}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export default function QueryPanel(p: Props) {
   const r = p.result;
   const [readingPlan, setReadingPlan] = useState(false);
@@ -156,6 +206,16 @@ export default function QueryPanel(p: Props) {
               {kbd("mod", "enter")}
             </span>
           </button>
+          {p.onRunScript && (
+            <button
+              className="btn"
+              onClick={p.onRunScript}
+              disabled={!p.connected || p.running}
+              title={`Run every statement in order, one at a time; stops at the first error (${kbd("mod", "shift", "enter")})`}
+            >
+              Run script
+            </button>
+          )}
           {p.onDryRun && (
             <button
               className="btn"
@@ -275,6 +335,8 @@ export default function QueryPanel(p: Props) {
             catalog={p.catalog}
             onPrefetchTables={p.onPrefetchTables}
             onPrefetchSchema={p.onPrefetchSchema}
+            selectionRef={p.selectionRef}
+            flash={p.flash}
           />
           {p.status && (
             <div className="run-status" style={{ color: p.status.color }}>
@@ -436,7 +498,8 @@ export default function QueryPanel(p: Props) {
           )}
           {p.resultTab === "messages" && (
             <div className="msg-pane">
-              {!r && !p.lastError && <div>no messages yet</div>}
+              {p.script && <ScriptMessages report={p.script} />}
+              {!p.script && !r && !p.lastError && <div>no messages yet</div>}
               {p.lastError && <div style={{ color: "var(--tn-danger)" }}>✕ {p.lastError}</div>}
               {r && (
                 <>

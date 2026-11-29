@@ -50,9 +50,40 @@ Screenshots are from the app, taken on the demo data described in
     <kbd>⌘S</kbd> asks where to save, suggesting that name.
 - **Parameters:** `$1…$n` are bound as real parameters, never pasted into
   the text.
-- **Run and cancel:** <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Windows and Linux) runs. Cancel stops the statement on the
-  server, not just in the window. Each connection can have a statement
-  timeout, enforced by the server.
+- **Run and cancel:** <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on
+  Windows and Linux) runs **the statement under the cursor**, or **the
+  selected text** if there is a selection. An editor holding one statement
+  sends its whole text, as it always has. The statement that ran is
+  highlighted for a moment. Cancel stops the statement on the server, not
+  just in the window. Each connection can have a statement timeout, enforced
+  by the server.
+  - Statements are split at the `;` that ends them, never at one inside a
+    string (`'…'`, `E'…'`), a dollar-quoted body (`$$ … $$`, `$tag$ … $tag$`),
+    a quoted name (`"…"`, and SQLite's `[…]` and `` `…` ``) or a comment
+    (`--`, and nested `/* … */`). A SQLite `CREATE TRIGGER … BEGIN … END`,
+    a PostgreSQL `CREATE FUNCTION … BEGIN ATOMIC … END` and a `CREATE RULE …
+    DO (…; …)` stay whole. A cursor in blank space or a trailing comment
+    takes the statement before it; a cursor just after a `;` on the same line
+    takes the statement that `;` ended.
+  - A selection holding several statements does not run with <kbd>⌘↵</kbd>;
+    the app points you at Run script.
+- **Run script:** <kbd>⇧⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>),
+  the *Run script* button or the palette runs every statement in the editor
+  (or in the selection) in order, **one statement per call**: the text is
+  split in the app, and several statements are never sent to the server as
+  one.
+  - It **stops at the first error**. Cancel stops the running statement and
+    every one after it.
+  - Each statement is treated exactly as if you ran it by itself: the guard
+    asks about a guarded one, and the script waits for the answer (*Don't run
+    it* stops the script, *Run anyway* carries on); `$1…$n` ask for values;
+    the audit log and history get one row per statement. `BEGIN`, `COMMIT`
+    and `ROLLBACK` in a script behave as if typed one by one, including the
+    rule that only the tab that began a transaction can end it.
+  - The status line shows progress ("Running statement 3 of 7…") and then
+    the outcome. The grid shows the last result that had rows; the
+    **Messages** tab lists every statement with its rows or rows affected,
+    its time, or its error.
 - **Transactions:** *Begin transaction* opens one owned by that tab. Another
   tab can't commit it, and closing a tab mid-transaction asks first.
 - **Dry run:** for one `INSERT`, `UPDATE`, `DELETE` or `MERGE`, *Dry run*
@@ -92,6 +123,10 @@ Screenshots are from the app, taken on the demo data described in
   `COPY … FROM`. For `DROP`,
   `TRUNCATE` and every-row writes there you type the object's name back.
   Elsewhere it asks only about those worst cases, and one click answers.
+- **In a script** the guard asks about each guarded statement when the
+  script reaches it, with the statements before it already run. *Don't run
+  it* (or <kbd>Esc</kbd>) stops the script there; *Run anyway* runs that
+  statement and carries on.
 - **Locks** (PostgreSQL, `prod` and `staging`): for a schema change the
   dialog also says which lock the statement takes, what that lock blocks, and
   a safer way to write it. It is read from the SQL text alone; when the text
@@ -461,7 +496,8 @@ app for the full list.
 
 | Keys | Action | Keys | Action |
 |---|---|---|---|
-| <kbd>⌘</kbd> <kbd>↵</kbd> | Run query | <kbd>⌘</kbd> <kbd>K</kbd> | Command palette |
+| <kbd>⌘</kbd> <kbd>↵</kbd> | Run the statement at the cursor, or the selection | <kbd>⌘</kbd> <kbd>K</kbd> | Command palette |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↵</kbd> | Run every statement as a script | | |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New query tab | <kbd>⌘</kbd> <kbd>P</kbd> | Search database objects |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Format SQL | <kbd>⌘</kbd> <kbd>O</kbd> | Open connection |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Find and replace (editor) | <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |

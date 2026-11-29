@@ -52,9 +52,10 @@ import { matchShortcut } from "./lib/shortcuts";
 import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPanel";
 import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
 import AssistantSettings from "./settings/AssistantSettings";
-import { isConnectionLost, isNotRolledBack, useQuery } from "./hooks/useQuery";
+import { isCancelled, isConnectionLost, isNotRolledBack, resultSummary, useQuery } from "./hooks/useQuery";
 import { useRunNotifier } from "./hooks/useRunNotifier";
 import { NotifySettings } from "./settings/NotifySettings";
+import { runTarget, scriptLine, scriptStatements, type ScriptReport, type ScriptStep } from "./lib/script";
 import { defaultSearchPath } from "./lib/nodes";
 import { useTransaction } from "./hooks/useTransaction";
 import { serverInTransaction } from "./lib/tx";
@@ -105,6 +106,8 @@ import {
   endsTransaction,
   EXPORT_CAPS,
   formatSQL,
+  needsGuard,
+  paramCount,
   rowCountNote,
   type ExportKind,
 } from "./lib/sql";
@@ -116,6 +119,7 @@ import type {
   MetadataOut,
   PartitionOverview,
   PgParams,
+  QueryResult,
   SearchHit,
   SshParams,
 } from "./ipc/types";
@@ -188,7 +192,8 @@ export default function App() {
   // A long run that ends while the window is in the background gets a
   // system notification (timing and counts only).
   const notifier = useRunNotifier();
-  const query = useQuery(notifier.runEnded);
+  const { runEnded } = notifier;
+  const query = useQuery(runEnded);
   const { running, result, lastError, ranSql, ranParams } = query;
   const queryEpoch = query.epoch;
   /** Recent EXPLAIN summaries, oldest first — Phase 3 plan comparison. */
@@ -305,6 +310,23 @@ export default function App() {
   const [inspectText, setInspectText] = useState("");
   const copyable = useRef<string | null>(null);
   const [guardSql, setGuardSql] = useState<string | null>(null);
+  /** Set while a script waits on the guard: answering it resolves this
+   *  instead of re-running through `doRun`. */
+  const guardAsk = useRef<((run: boolean) => void) | null>(null);
+  /** The same for the parameter prompt: the values, or null for Cancel. */
+  const paramsAsk = useRef<((values: unknown[] | null) => void) | null>(null);
+  /** Reads the editor's selection, so Run takes the statement under the
+   *  cursor or the selected text. Filled by SqlEditor. */
+  const editorSelection = useRef<(() => { start: number; end: number }) | null>(null);
+  /** The statement just sent, highlighted in the editor for a moment. */
+  const [flash, setFlash] = useState<{ start: number; end: number } | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Run script's progress and outcome; null when the last run was a Run. */
+  const [script, setScript] = useState<ScriptReport | null>(null);
+  /** True from a script's start to its end, guard questions included. */
+  const scriptBusy = useRef(false);
+  /** Cancel was pressed during a script: no further statement starts. */
+  const scriptCancel = useRef(false);
   const [paramValues, setParamValues] = useState<string[]>([]);
   /** The statement the parameter prompt is binding values for. */
   const [paramSql, setParamSql] = useState<string | null>(null);
@@ -388,6 +410,7 @@ export default function App() {
   useEffect(
     () => () => {
       if (toastTimer.current) clearTimeout(toastTimer.current);
+      if (flashTimer.current) clearTimeout(flashTimer.current);
     },
     []
   );
@@ -400,6 +423,14 @@ export default function App() {
     flushTabsRef.current = tabRestore.flush;
     restoreOnRef.current = tabRestore.enabled;
   }, [tabRestore.flush, tabRestore.enabled]);
+
+  /** Highlight a statement that has just been sent, for a moment. */
+  const flashStatement = useCallback((span: { start: number; end: number } | null) => {
+    if (!span) return;
+    setFlash(span);
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlash(null), 900);
+  }, []);
 
   /* ---------------- bootstrap ---------------- */
 
@@ -1086,11 +1117,29 @@ export default function App() {
         showToast("Wait — the app is writing in its own transaction, and this would run inside it");
         return;
       }
+      if (scriptBusy.current) {
+        showToast("A script is running — wait for it, or cancel it");
+        return;
+      }
       // `sqlOverride` runs a specific statement (the guarded one, or the one
       // behind the grid) instead of whatever the editor holds right now.
       const editorSql = tabs[activeTab]?.sql ?? "";
-      const sql = sqlOverride ?? editorSql;
+      let sql = sqlOverride ?? editorSql;
       if (!connected) return;
+      // Run takes the statement under the cursor, or the selection. An
+      // editor of one statement still sends its whole text, as it always
+      // has; only text with several is split, and then one statement goes
+      // (TN-032: one prepared statement per call). A dry run judges the
+      // editor's text, as its button does.
+      if (sqlOverride === undefined && !dryRun) {
+        const sel = editorSelection.current?.() ?? { start: editorSql.length, end: editorSql.length };
+        const target = runTarget(editorSql, sel.start, sel.end, liveEngine);
+        if (target.kind === "many") {
+          showToast(`The selection holds ${target.count} statements — Run script (${kbd("mod", "shift", "enter")}) runs them in order`);
+          return;
+        }
+        if (target.kind !== "empty") sql = target.sql;
+      }
       if (dryRun) {
         // The server would refuse the write; the button is not offered.
         if (connectedTo?.readOnly) return showToast("Dry run is not offered on a read-only connection");
@@ -1120,7 +1169,10 @@ export default function App() {
         setOverlay("params");
         return;
       }
-      if (out.kind === "blocked") return;
+      if (out.kind === "blocked" || out.kind === "declined") return;
+      setScript(null);
+      const at = editorSql.indexOf(sql);
+      flashStatement(at === -1 ? null : { start: at, end: at + sql.length });
       // A COMMIT or ROLLBACK typed in the owning tab ends the transaction
       // without the hook hearing of it; left alone, the stale owner would
       // keep refusing the other tabs (TN-035). The server says which.
@@ -1154,8 +1206,156 @@ export default function App() {
       }
       void refreshHistory();
     },
-    [tabs, activeTab, connected, connectedEnv, connectedTo, query, setTabs, refreshHistory, showToast, noticeLost, notOwner, tx]
+    [tabs, activeTab, connected, connectedEnv, connectedTo, liveEngine, query, setTabs, refreshHistory, showToast, noticeLost, notOwner, tx, flashStatement]
   );
+
+  /** What the script loop reads between statements: the transaction and its
+   *  owner change while it runs (a COMMIT in the script), and a closure
+   *  taken at its start would keep judging by the old ones. */
+  const live = useRef({ tx, notOwner, connectedEnv });
+  useEffect(() => {
+    live.current = { tx, notOwner, connectedEnv };
+  });
+
+  /** The guard, asked by a script: resolves true for "Run anyway". */
+  const askGuard = useCallback(
+    (sql: string) =>
+      new Promise<boolean>((resolve) => {
+        guardAsk.current = resolve;
+        setGuardSql(sql);
+        setPendingDry(false);
+        setOverlay("guard");
+      }),
+    [],
+  );
+
+  /** The parameter prompt, asked by a script: the values, or null. */
+  const askParams = useCallback(
+    (sql: string, count: number) =>
+      new Promise<unknown[] | null>((resolve) => {
+        paramsAsk.current = resolve;
+        setParamSql(sql);
+        setPendingDry(false);
+        setParamValues(Array(count).fill(""));
+        setOverlay("params");
+      }),
+    [],
+  );
+
+  /* A question a script is waiting on that went away some other way — the
+     dialog closed by Escape from outside it, a connection lost over it — is a
+     "don't run it", never a script left waiting for ever. */
+  useEffect(() => {
+    if (overlay !== "guard" && guardAsk.current) {
+      const answer = guardAsk.current;
+      guardAsk.current = null;
+      answer(false);
+    }
+    if (overlay !== "params" && paramsAsk.current) {
+      const answer = paramsAsk.current;
+      paramsAsk.current = null;
+      answer(null);
+    }
+  }, [overlay]);
+
+  /**
+   * Run script: every statement of the editor (or of the selection), in
+   * order, each one sent on its own — never the text as one (TN-032).
+   *
+   * Each statement meets exactly what a Run meets: the guard (asked, and
+   * "Don't run it" ends the script), the parameter prompt, the transaction
+   * owner rule (TN-035), the audit row and history (the backend's, per call).
+   * It stops at the first error, and Cancel stops the running statement and
+   * everything after it.
+   */
+  const runScript = useCallback(async () => {
+    if (exportingRef.current) return showToast("Wait for the export to finish — it is still reading this result");
+    if (writingRef.current) return showToast("Wait — the app is writing in its own transaction, and this would run inside it");
+    if (!connected || running || scriptBusy.current) return;
+    const editorSql = tabs[activeTab]?.sql ?? "";
+    const sel = editorSelection.current?.() ?? { start: 0, end: 0 };
+    const stmts = scriptStatements(editorSql, sel.start, sel.end, liveEngine);
+    if (stmts.length === 0) return;
+    scriptBusy.current = true;
+    scriptCancel.current = false;
+    const steps: ScriptStep[] = stmts.map((st) => ({ sql: st.text, span: { start: st.start, end: st.end }, status: "pending" }));
+    const publish = (at: number, done: boolean) => setScript({ steps: steps.map((x) => ({ ...x })), at, done });
+    setResultTab("results");
+    setChart(null);
+    const t0 = Date.now();
+    /** The last result with rows, else the last result: what the long-run
+     *  notification counts. */
+    let shown: QueryResult | undefined;
+    try {
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i];
+        if (scriptCancel.current) {
+          st.status = "cancelled";
+          break;
+        }
+        st.status = "running";
+        publish(i, false);
+        const { notOwner: owner, connectedEnv: env } = live.current;
+        const wrong = endsTransaction(st.sql) ? owner() : null;
+        if (wrong) {
+          st.status = "error";
+          st.error = wrong;
+          break;
+        }
+        if (needsGuard(st.sql, env) && !(await askGuard(st.sql))) {
+          st.status = "declined";
+          break;
+        }
+        const pc = paramCount(st.sql);
+        const params = pc > 0 ? await askParams(st.sql, pc) : undefined;
+        if (params === null) {
+          st.status = "declined";
+          break;
+        }
+        if (scriptCancel.current) {
+          st.status = "cancelled";
+          break;
+        }
+        flashStatement(st.span);
+        // `force`: the guard was asked above, for this statement.
+        // `quietEnd`: the script reports its end once, below, not per statement.
+        const out = await query.run(st.sql, { env, force: true, params, keepRows: true, quietEnd: true });
+        if (out.kind === "ok") {
+          if (!shown || out.result.columns.length > 0 || shown.columns.length === 0) shown = out.result;
+          st.status = "ok";
+          st.ms = out.result.elapsedMs;
+          st.summary = resultSummary(out.result);
+          const { tx: t } = live.current;
+          if (endsTransaction(st.sql) && t.inTx && !(await serverInTransaction())) t.forget();
+          continue;
+        }
+        if (out.kind === "error") {
+          st.status = isCancelled(out.message) ? "cancelled" : "error";
+          st.error = out.message;
+          if (out.connectionLost) noticeLost(out.message);
+          break;
+        }
+        // Blocked (a reset under it) or declined: nothing was sent.
+        st.status = out.kind === "declined" ? "declined" : "cancelled";
+        break;
+      }
+      for (const st of steps) if (st.status === "pending") st.status = "skipped";
+      publish(-1, true);
+    } finally {
+      scriptBusy.current = false;
+      // Once, for the whole script: a long one notifies once when it ends.
+      // Stopped by the user (Cancel, Don't run it) is "cancelled".
+      const failed = steps.some((s) => s.status === "error");
+      const stopped = steps.some((s) => s.status === "cancelled" || s.status === "declined");
+      void runEnded({
+        kind: "script",
+        ms: Date.now() - t0,
+        outcome: failed ? "failed" : stopped ? "cancelled" : "ok",
+        result: failed || stopped ? undefined : shown,
+      });
+      void refreshHistory();
+    }
+  }, [connected, running, tabs, activeTab, liveEngine, query, askGuard, askParams, flashStatement, noticeLost, refreshHistory, showToast, runEnded]);
 
   /** Dry run: the statement runs and is rolled back, in one backend call. */
   const doDryRun = useCallback(() => doRun(false, undefined, undefined, true), [doRun]);
@@ -1220,6 +1420,9 @@ export default function App() {
   }, [applyRowEdits, editTarget, inTx, doRun, ranSql, ranParams, refreshHistory, showToast, noticeLost]);
 
   const doCancel = useCallback(async () => {
+    // A script stops here too: the statement running now is cancelled, and
+    // none after it starts.
+    if (scriptBusy.current) scriptCancel.current = true;
     try {
       await invoke("pg_cancel");
       showToast("Cancel requested");
@@ -1732,6 +1935,10 @@ export default function App() {
           e.preventDefault();
           void doRun();
           break;
+        case "runScript":
+          e.preventDefault();
+          void runScript();
+          break;
         case "format":
           e.preventDefault();
           doFormat();
@@ -1832,7 +2039,7 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [doRun, newTab, overlay, page, running, doCancel, showToast, doFormat, applyTheme, theme, connected, search, doSave, doOpenFile, tabs, activeTab]);
+  }, [doRun, runScript, newTab, overlay, page, running, doCancel, showToast, doFormat, applyTheme, theme, connected, search, doSave, doOpenFile, tabs, activeTab]);
 
   /**
    * Everything the palette can do.
@@ -1850,6 +2057,7 @@ export default function App() {
     const lacks = (f: Feature) => connected && unsupported(liveEngine, f) !== null;
     const items: PaletteItem[] = [
       { icon: "▶", label: "Run query", type: "Action", kbd: kbd("mod", "enter"), exec: () => doRun() },
+      { icon: "▶", label: "Run script (every statement, in order)", type: "Action", kbd: kbd("mod", "shift", "enter"), exec: () => void runScript() },
       { icon: "⧉", label: "Format SQL", type: "Action", kbd: kbd("mod", "shift", "F"), exec: doFormat },
       { icon: "✎", label: "Save current query as snippet", type: "Action", exec: saveSnippet },
       { icon: "＋", label: "New query tab", type: "Action", kbd: kbd("mod", "T"), exec: newTab },
@@ -1945,7 +2153,7 @@ export default function App() {
       }));
 
     return [...items, ...pageCommands(setPage, lacks), ...live, ...connections, ...catalogItems, ...snippetItems, ...recent];
-  }, [doRun, doFormat, saveSnippet, newTab, doSave, doOpenFile, tabs, activeTab, applyTheme, theme, newProfile, runExplain, openIntel, connected, connectedEnv, liveEngine, inTx, doDisconnect, doBegin, doCommit, doRollback, saved, selectProfile, objects, insertSelect, describeObject, snippets, historyItems, setActiveSql, showToast, loadHealth, openDictionary]);
+  }, [doRun, runScript, doFormat, saveSnippet, newTab, doSave, doOpenFile, tabs, activeTab, applyTheme, theme, newProfile, runExplain, openIntel, connected, connectedEnv, liveEngine, inTx, doDisconnect, doBegin, doCommit, doRollback, saved, selectProfile, objects, insertSelect, describeObject, snippets, historyItems, setActiveSql, showToast, loadHealth, openDictionary]);
 
   /* ---------------- render ---------------- */
 
@@ -2196,11 +2404,15 @@ export default function App() {
               sql={currentSql}
               onSqlChange={(s) => setActiveSql(s)}
               connected={connected}
-              running={running}
+              running={running || (!!script && !script.done)}
               inTx={inTx}
               editorH={editorH}
               onSplitStart={onSplitStart}
-              status={query.status}
+              status={script ? scriptLine(script) : query.status}
+              script={script}
+              selectionRef={editorSelection}
+              flash={flash}
+              onRunScript={() => void runScript()}
               result={result}
               lastError={lastError}
               onFix={fixWithAssistant}
@@ -2586,6 +2798,11 @@ export default function App() {
           engine={liveEngine}
           onUseSafer={(form) => {
             const guarded = guardSql;
+            // A script asking about this statement stops: the safer form is
+            // text in the editor, to be run when the user chooses.
+            const answer = guardAsk.current;
+            guardAsk.current = null;
+            answer?.(false);
             setGuardSql(null);
             setOverlay(null);
             // Nothing is sent either way. The editor runs one statement per
@@ -2613,13 +2830,20 @@ export default function App() {
             showToast("Safer form in the editor — nothing was run");
           }}
           onCancel={() => {
+            const answer = guardAsk.current;
+            guardAsk.current = null;
             setGuardSql(null);
             setOverlay(null);
+            answer?.(false);
           }}
           onRun={() => {
             const confirmed = guardSql;
+            const answer = guardAsk.current;
+            guardAsk.current = null;
             setGuardSql(null);
             setOverlay(null);
+            // A script's question: it carries on with this statement.
+            if (answer) return answer(true);
             // Run exactly what the user confirmed, not the editor's text, and
             // as what was asked for: a dry run stays a dry run.
             void doRun(true, undefined, confirmed, pendingDry);
@@ -2672,12 +2896,20 @@ export default function App() {
           values={paramValues}
           onChange={(i, v) => setParamValues((vs) => vs.map((x, j) => (j === i ? v : x)))}
           onRun={() => {
+            const answer = paramsAsk.current;
+            paramsAsk.current = null;
             setOverlay(null);
+            if (answer) return answer(paramValues.map(coerceParam));
             // Bind to the statement the prompt was opened for. The guard has
             // already been answered for it, which is why `force` is safe here.
             void doRun(true, paramValues.map(coerceParam), paramSql ?? undefined, pendingDry);
           }}
-          onCancel={() => setOverlay(null)}
+          onCancel={() => {
+            const answer = paramsAsk.current;
+            paramsAsk.current = null;
+            setOverlay(null);
+            answer?.(null);
+          }}
         />
       )}
       {overlay === "monitor" && (

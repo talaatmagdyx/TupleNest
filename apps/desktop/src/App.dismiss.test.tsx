@@ -200,7 +200,7 @@ describe("App — dismissing the rest", () => {
     be.on("pg_query", () => ({ ...RESULT, columns: [{ name: "doc", dbType: "jsonb" }], totalRows: 1, storedRows: 1 }));
     be.on("pg_rows", () => [[{ a: 1 }]]);
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
     await user.click(await screen.findByText(/"a"/));
     await waitFor(() => expect(document.querySelector(".modal")).toBeInTheDocument());
@@ -229,7 +229,7 @@ describe("App — the write guard", () => {
     await user.click(ta);
     await user.clear(ta);
     await user.type(ta, "delete from users");
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByText(/no WHERE clause/i);
     const modal = document.querySelector(".modal.dialog") as HTMLElement;
     await user.click(within(modal).getByRole("button", { name: /^Don't run it$/ }));

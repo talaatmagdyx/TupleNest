@@ -33,6 +33,13 @@ type Props = {
   onPrefetchTables?: (tables: { schema: string; name: string }[]) => void;
   /** Asked to load the object list for a schema the user just qualified. */
   onPrefetchSchema?: (schema: string) => void;
+  /** Filled with a reader of the textarea's selection, so Run can run the
+   *  statement under the cursor or the selected text. The textarea keeps its
+   *  selection while focus is elsewhere (the Run button), so it is read live. */
+  selectionRef?: React.MutableRefObject<(() => { start: number; end: number }) | null>;
+  /** A statement that has just been sent: its lines are highlighted while
+   *  this is set. The host sets it per run and clears it a moment later. */
+  flash?: { start: number; end: number } | null;
 };
 
 type FindState = {
@@ -85,15 +92,15 @@ function sameTokens(a: React.ReactNode[], b: React.ReactNode[]): boolean {
  *  keystroke in a script of thousands of lines touches the DOM of the lines it
  *  actually changed. */
 const EditorLine = memo(
-  function EditorLine({ n, nodes }: { n: number; nodes: React.ReactNode[] }) {
+  function EditorLine({ n, nodes, ran }: { n: number; nodes: React.ReactNode[]; ran?: boolean }) {
     return (
-      <div className="eline">
+      <div className={ran ? "eline ran" : "eline"}>
         <span className="lnum">{n}</span>
         {nodes}
       </div>
     );
   },
-  (prev, next) => prev.n === next.n && sameTokens(prev.nodes, next.nodes),
+  (prev, next) => prev.n === next.n && prev.ran === next.ran && sameTokens(prev.nodes, next.nodes),
 );
 
 /** Overlay editor from the HUD design: highlighted <pre> under a
@@ -112,6 +119,27 @@ export default function SqlEditor(p: Props) {
    *  it, taking Tab for indentation traps keyboard users in the text box. */
   const tabEscapes = useRef(false);
   const lines = useMemo(() => tokenizeLines(p.sql), [p.sql]);
+
+  const { selectionRef } = p;
+  useEffect(() => {
+    if (!selectionRef) return;
+    selectionRef.current = () => {
+      const ta = taRef.current;
+      return ta ? { start: ta.selectionStart, end: ta.selectionEnd } : { start: 0, end: 0 };
+    };
+    return () => {
+      selectionRef.current = null;
+    };
+  }, [selectionRef]);
+
+  /** The lines (0-based, inclusive) of the statement that just ran. The
+   *  host clears `flash` after a moment, which ends the highlight. */
+  const { flash } = p;
+  const ranLines = useMemo((): [number, number] | null => {
+    if (!flash) return null;
+    const lineOf = (at: number) => p.sql.slice(0, at).split("\n").length - 1;
+    return [lineOf(flash.start), lineOf(Math.max(flash.start, flash.end - 1))];
+  }, [flash, p.sql]);
 
   /** The textarea is the only scroller; the highlight layer is overflow:hidden
    *  and follows it. Without this it stays pinned and the text simply stops
@@ -567,7 +595,7 @@ export default function SqlEditor(p: Props) {
         )}
         <pre className="editor-pre" ref={preRef} aria-hidden="true">
           {lines.map((nodes, i) => (
-            <EditorLine key={i} n={i + 1} nodes={nodes} />
+            <EditorLine key={i} n={i + 1} nodes={nodes} ran={!!ranLines && i >= ranLines[0] && i <= ranLines[1]} />
           ))}
         </pre>
         <textarea

@@ -81,7 +81,7 @@ const withGrid = async (profile = CONNECTION.name) => {
   await user.click(ta);
   await user.clear(ta);
   await user.type(ta, "select id, email from users");
-  await user.click(screen.getByRole("button", { name: /^Run/ }));
+  await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
   await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
   return user;
 };
@@ -318,7 +318,7 @@ describe("App — nothing follows you to another connection", () => {
     await palette(user, "Connect to prod db");
     await waitFor(() => expect(be.sent("pg_connect")).toHaveLength(2));
 
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await screen.findByRole("grid");
     // The row is there again, as prod returned it, with nothing staged on it.
     expect(await screen.findByTitle(/a@b\.c — double-click to edit/)).toBeInTheDocument();

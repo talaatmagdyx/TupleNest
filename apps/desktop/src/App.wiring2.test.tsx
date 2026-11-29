@@ -331,7 +331,7 @@ describe("App — inspecting a JSON cell", () => {
     }));
     be.on("pg_rows", () => [[{ a: 1 }, "hello"]]);
     const user = await connected();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
 
     await user.click(await screen.findByText("hello"));
@@ -359,7 +359,7 @@ describe("App — copying the selected cell", () => {
   it("copies with ⌘C when nothing else is selected", async () => {
     const user = await connected();
     const writeText = watchClipboard();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
     await user.click(await screen.findByText("4132"));
     await user.keyboard("{Meta>}c{/Meta}");
@@ -372,7 +372,7 @@ describe("App — copying the selected cell", () => {
     // silently replace what the user actually selected.
     const user = await connected();
     const writeText = watchClipboard();
-    await user.click(screen.getByRole("button", { name: /^Run/ }));
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
     await waitFor(() => expect(be.sent("pg_query")).toHaveLength(1));
     await user.click(await screen.findByText("4132"));
 

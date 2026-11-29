@@ -11,6 +11,7 @@ const hit = (key: string, over: Partial<KeyboardEvent> = {}, typing = false) =>
 describe("matchShortcut", () => {
   const cases: [string, string, Partial<KeyboardEvent>, ShortcutId][] = [
     ["run", "Enter", { metaKey: true }, "run"],
+    ["run script", "Enter", { metaKey: true, shiftKey: true }, "runScript"],
     ["palette", "k", { metaKey: true }, "palette"],
     ["new tab", "t", { metaKey: true }, "newTab"],
     ["format", "f", { metaKey: true, shiftKey: true }, "format"],
@@ -81,6 +82,13 @@ describe("matchShortcut", () => {
     // Escape and Run still have to work from inside the editor.
     expect(hit("Escape", {}, true)).toBe("escape");
     expect(hit("Enter", { metaKey: true }, true)).toBe("run");
+    expect(hit("Enter", { metaKey: true, shiftKey: true }, true)).toBe("runScript");
+  });
+
+  it("keeps Run and Run script one Shift apart", () => {
+    expect(hit("Enter", { ctrlKey: true })).toBe("run");
+    expect(hit("Enter", { ctrlKey: true, shiftKey: true })).toBe("runScript");
+    expect(hit("Enter", { shiftKey: true })).toBeNull();
   });
 });
 
@@ -103,6 +111,8 @@ describe("the shortcut table itself", () => {
     // separate keys.
     for (const [key, mods] of [
       ["Enter", { metaKey: true }],
+      ["Enter", { metaKey: true, shiftKey: true }],
+      ["Enter", { ctrlKey: true, shiftKey: true }],
       ["k", { metaKey: true }],
       ["f", { metaKey: true, shiftKey: true }],
       ["Escape", {}],

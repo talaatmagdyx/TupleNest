@@ -35,6 +35,21 @@ versions follow [Semantic Versioning](https://semver.org/).
   `"table_name"` placeholder you can change in the menu) and quote per engine:
   identifiers, text, NULL, booleans, unquoted numbers, and bytea or BLOB as hex
   literals.
+- **Run the statement at the cursor.** <kbd>⌘↵</kbd> runs the statement
+  under the cursor, or the selection, instead of the whole editor, and
+  highlights it for a moment. An editor of one statement is sent exactly as
+  before. Statements are found by one splitter that respects strings, `E''`
+  strings, dollar-quoting, quoted names (SQLite's `[…]` and `` `…` ``
+  included), `--` and nested `/* */` comments, and keeps SQLite trigger
+  bodies, `BEGIN ATOMIC` function bodies and `CREATE RULE` action lists whole.
+- **Run script** (<kbd>⇧⌘↵</kbd>, a toolbar button, the palette) runs every
+  statement in order, one prepared statement per call (TN-032 unchanged:
+  several statements are never sent as one). It stops at the first error;
+  each statement meets the guard, the parameter prompt, the audit log and
+  the transaction-owner rule (TN-035) as a single Run does, and a guarded
+  statement pauses the script to ask. Cancel stops the running statement and
+  the rest. The status line shows progress, and the Messages tab every
+  statement's outcome.
 - **Rename a tab** in place: double-click it, right-click › *Rename*, or
   <kbd>F2</kbd> in the tab bar or the editor. <kbd>Enter</kbd> and blur
   save, <kbd>Esc</kbd> cancels, `.sql` is added if missing, and empty names,
