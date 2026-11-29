@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import TabsBar, { QUERY_PANEL_ID, queryTabId } from "./TabsBar";
 // The hint tracks the keyboard; this test is about the button, not the glyph.
@@ -120,5 +121,109 @@ describe("TabsBar — tab semantics", () => {
     await userEvent.keyboard("q");
     expect(onClose).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe("TabsBar — renaming in place", () => {
+  /** TabsBar with the rename state held the way App holds it. */
+  function Harness(props: { onRename?: (i: number, name: string) => void; onClose?: (i: number) => void }) {
+    const [renaming, setRenaming] = useState<string | null>(null);
+    return (
+      <TabsBar
+        {...base}
+        onClose={props.onClose ?? vi.fn()}
+        renaming={renaming}
+        onRenameStart={(i) => setRenaming(tabs[i].id)}
+        onRename={props.onRename ?? vi.fn()}
+        onRenameEnd={() => setRenaming(null)}
+      />
+    );
+  }
+
+  it("edits on double-click, with a labelled field holding the name", async () => {
+    render(<Harness />);
+    await userEvent.dblClick(screen.getByRole("tab", { name: "a.sql" }));
+    const input = screen.getByRole("textbox", { name: "Rename tab a.sql" });
+    expect(input).toHaveValue("a.sql");
+    expect(input).toHaveFocus();
+  });
+
+  it("saves on Enter, adding .sql, and announces the new name", async () => {
+    const onRename = vi.fn();
+    render(<Harness onRename={onRename} />);
+    await userEvent.dblClick(screen.getByRole("tab", { name: "a.sql" }));
+    const input = screen.getByRole("textbox", { name: /Rename tab/ });
+    await userEvent.clear(input);
+    await userEvent.type(input, "totals{Enter}");
+    expect(onRename).toHaveBeenCalledWith(0, "totals.sql");
+    expect(screen.getByRole("status")).toHaveTextContent("Renamed to totals.sql");
+    expect(screen.queryByRole("textbox", { name: /Rename tab/ })).not.toBeInTheDocument();
+  });
+
+  it("cancels on Escape", async () => {
+    const onRename = vi.fn();
+    render(<Harness onRename={onRename} />);
+    await userEvent.dblClick(screen.getByRole("tab", { name: "a.sql" }));
+    await userEvent.type(screen.getByRole("textbox", { name: /Rename tab/ }), "zzz{Escape}");
+    expect(onRename).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: "a.sql" })).toHaveFocus();
+  });
+
+  it("saves on blur", async () => {
+    const onRename = vi.fn();
+    render(<Harness onRename={onRename} />);
+    await userEvent.dblClick(screen.getByRole("tab", { name: "a.sql" }));
+    const input = screen.getByRole("textbox", { name: /Rename tab/ });
+    await userEvent.clear(input);
+    await userEvent.type(input, "blurred");
+    await userEvent.click(document.body);
+    expect(onRename).toHaveBeenCalledWith(0, "blurred.sql");
+  });
+
+  it("refuses an invalid name on Enter and says why, and keeps editing", async () => {
+    const onRename = vi.fn();
+    render(<Harness onRename={onRename} />);
+    await userEvent.dblClick(screen.getByRole("tab", { name: "a.sql" }));
+    const input = screen.getByRole("textbox", { name: /Rename tab/ });
+    for (const bad of ["   ", "a/b", "a\\b"]) {
+      await userEvent.clear(input);
+      await userEvent.type(input, `${bad}{Enter}`);
+      expect(onRename).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(input).toHaveAccessibleDescription(/name/i);
+    }
+  });
+
+  it("drops an invalid name on blur rather than keeping it", async () => {
+    const onRename = vi.fn();
+    render(<Harness onRename={onRename} />);
+    await userEvent.dblClick(screen.getByRole("tab", { name: "a.sql" }));
+    await userEvent.clear(screen.getByRole("textbox", { name: /Rename tab/ }));
+    await userEvent.click(document.body);
+    expect(onRename).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: "a.sql" })).toBeInTheDocument();
+  });
+
+  it("offers Rename and Close on right-click", async () => {
+    const onClose = vi.fn();
+    render(<Harness onClose={onClose} />);
+    await userEvent.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: /b\.sql/ }) });
+    const menu = screen.getByRole("menu");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /Rename/ }));
+    expect(screen.getByRole("textbox", { name: "Rename tab b.sql" })).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: /b\.sql/ }) });
+    await userEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledWith(1);
+  });
+
+  it("closes the menu on Escape", async () => {
+    render(<Harness />);
+    await userEvent.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "a.sql" }) });
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });

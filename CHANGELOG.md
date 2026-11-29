@@ -5,6 +5,26 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Rename a tab** in place: double-click it, right-click › *Rename*, or
+  <kbd>F2</kbd> in the tab bar or the editor. <kbd>Enter</kbd> and blur
+  save, <kbd>Esc</kbd> cancels, `.sql` is added if missing, and empty names,
+  `/`, `\`, control characters and names over 120 characters are refused.
+  The new name is announced to screen readers.
+- **Save and open `.sql` files.** <kbd>⌘S</kbd> saves the tab (asking where
+  the first time, then saving to the same file) and names the tab after the
+  file; <kbd>⇧⌘S</kbd> is *Save As…*; <kbd>⇧⌘O</kbd> or *Open SQL file…* in
+  the palette opens a `.sql` or `.txt` file into a linked tab, or switches to
+  it if it is already open. Dropping a `.sql` file on the window opens it
+  too. A dot marks a tab whose text differs from its file; closing it, or an
+  unsaved tab with text, asks first, and quitting with unsaved files asks.
+  As with exports (TAURI-01), the window never names a path: the core shows
+  the panels and keeps each chosen path behind a random in-memory handle, so
+  a handle can only ever write to the file it was given for, and none survive
+  a restart. Writes are atomic (a temporary file, then a rename), keep the
+  file's permissions and refuse a symbolic link. Files are capped at 10 MB
+  and must be UTF-8.
+
 ## [0.2.1] — 2026-11-29
 
 The first release offered as an in-app update. It makes writes and schema

@@ -9,6 +9,29 @@ Screenshots are from the app, taken on the demo data described in
   and `alias.` columns.
 - **Editing:** format (<kbd>⇧⌘F</kbd>), find and replace, comment toggling,
   and multiple tabs.
+- **Tab names:** double-click a tab, right-click it and choose *Rename*, or
+  press <kbd>F2</kbd> in the tab bar or the editor, to rename it in place.
+  <kbd>Enter</kbd> or clicking away saves, <kbd>Esc</kbd> cancels. `.sql` is
+  added if you leave it off. A name can't be empty, can't contain `/`, `\` or
+  control characters, and is at most 120 characters. Names last as long as
+  the tab; tabs are not restored after a restart.
+- **.sql files:** <kbd>⌘S</kbd> saves the tab to a file. The first time it
+  asks where, suggesting the tab's name; after that it saves to the same file
+  without asking, and the tab takes the file's name. <kbd>⇧⌘S</kbd> (*Save
+  As…*) always asks. <kbd>⇧⌘O</kbd> (*Open SQL file…* in the palette) opens a
+  `.sql` or `.txt` file into a new tab linked to it, so <kbd>⌘S</kbd> saves
+  back; opening a file that is already open switches to its tab. Dropping a
+  `.sql` file on the window opens it the same way.
+  - A dot on the tab means its text differs from the file. Closing such a
+    tab, or a tab with typed text that was never saved, asks first, and so
+    does quitting with unsaved files.
+  - Files are read and written by the app's core, not the window: the window
+    never sees or chooses a path. A save replaces the file in one step (a
+    temporary file beside it, then a rename), keeps its permissions, and
+    refuses a file that is a symbolic link. Files are limited to 10 MB, and a
+    file that is not UTF-8 is refused with a message.
+  - The link between a tab and its file lasts for the session. After a
+    restart, <kbd>⌘S</kbd> asks where to save again.
 - **Parameters:** `$1…$n` are bound as real parameters, never pasted into
   the text.
 - **Run and cancel:** <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Windows and Linux) runs. Cancel stops the statement on the
@@ -357,4 +380,6 @@ app for the full list.
 | <kbd>⌘</kbd> <kbd>F</kbd> | Find and replace (editor) | <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⌘</kbd> <kbd>/</kbd> | Comment lines (editor) | <kbd>⌘</kbd> <kbd>J</kbd> | Show or hide the assistant |
 | <kbd>⌘</kbd> <kbd>C</kbd> | Copy the selected cell | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>L</kbd> | Switch light / dark |
+| <kbd>⌘</kbd> <kbd>S</kbd> | Save the tab to a .sql file | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Save As a new .sql file |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> | Open a .sql file | <kbd>F2</kbd> | Rename the tab (tab bar or editor) |
 | <kbd>Esc</kbd> | Close overlay or page, else cancel the query | <kbd>?</kbd> | Shortcut cheatsheet |

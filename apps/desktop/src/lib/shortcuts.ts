@@ -23,6 +23,10 @@ export type ShortcutId =
   | "palette"
   | "search"
   | "newTab"
+  | "save"
+  | "saveAs"
+  | "openFile"
+  | "renameTab"
   | "copyCell"
   | "cheatsheet"
   | "toggleComment"
@@ -58,6 +62,19 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "run", label: "Run query", keys: ["mod", "enter"], match: (e, mod) => mod && e.key === "Enter" },
   { id: "palette", label: "Command palette", keys: ["mod", "K"], match: letter("k") },
   { id: "newTab", label: "New query tab", keys: ["mod", "T"], match: letter("t") },
+  // ⌘S and ⇧⌘S work from inside the editor too: that is where people are
+  // when they reach for them. The editor binds neither itself.
+  { id: "save", label: "Save the tab to a .sql file", keys: ["mod", "S"], match: letter("s") },
+  { id: "saveAs", label: "Save the tab as a new .sql file", keys: ["mod", "shift", "S"], match: shiftLetter("s") },
+  // ⇧⌘O, because ⌘O is Open connection.
+  { id: "openFile", label: "Open a .sql file", keys: ["mod", "shift", "O"], match: shiftLetter("o") },
+  {
+    id: "renameTab",
+    label: "Rename the tab",
+    keys: ["F2"],
+    note: "in the tab bar or the editor",
+    match: (e, mod) => !mod && !e.shiftKey && e.key === "F2",
+  },
   { id: "format", label: "Format SQL", keys: ["mod", "shift", "F"], match: shiftLetter("f") },
   {
     id: "search",

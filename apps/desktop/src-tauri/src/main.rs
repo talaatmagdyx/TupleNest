@@ -22,6 +22,7 @@ mod notebooks;
 mod pg;
 mod share;
 mod sort;
+mod sql_files;
 mod trim;
 
 struct AppState {
@@ -628,6 +629,14 @@ fn main() {
                 _ => {}
             }
         })
+        // A `.sql` file dropped on the window opens in a tab. The paths come
+        // from the OS to this process in the window event, so the WebView
+        // still chooses no file (TAURI-01); it gets the text and a handle.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                sql_files::on_drop(window.app_handle(), paths.clone());
+            }
+        })
         // Auto-update. Payloads are verified against the minisign public key in
         // tauri.conf.json — an update that isn't signed with our private key is
         // rejected, so a compromised release host still cannot ship code.
@@ -696,12 +705,17 @@ fn main() {
             app.manage(backup::BackupState::default());
             app.manage(share::ShareState::default());
             app.manage(assistant::AssistantState::default());
+            // Query files: chosen paths stay here, behind handles (TAURI-01).
+            app.manage(sql_files::SqlFiles::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_get_info,
             export_save,
             sqlite_choose_file,
+            sql_files::sql_file_save,
+            sql_files::sql_file_save_as,
+            sql_files::sql_file_open,
             export_begin,
             export_result_page,
             copy_result_text,
