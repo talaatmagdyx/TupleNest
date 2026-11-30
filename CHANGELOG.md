@@ -122,8 +122,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - **<kbd>⌘↵</kbd> runs even when the completion popup is open.** It used to
-  accept the highlighted suggestion instead, so `select 2` with the cursor
-  after `se` became `setlect 2`. <kbd>⌘↵</kbd> and <kbd>⇧⌘↵</kbd> now close
+  accept the highlighted suggestion instead, changing the SQL rather than
+  running it. <kbd>⌘↵</kbd> and <kbd>⇧⌘↵</kbd> now close
   the popup and run; plain <kbd>Enter</kbd> and <kbd>Tab</kbd> still accept.
 - **Run highlights the right copy of a repeated statement**, not the first
   one in the editor.
