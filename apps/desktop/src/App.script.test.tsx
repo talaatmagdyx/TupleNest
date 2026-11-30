@@ -98,7 +98,23 @@ describe("Run — the statement under the cursor", () => {
     await runKey(user);
     await waitFor(() => expect(lit.length).toBeGreaterThan(0));
     watch.disconnect();
-    expect(lit.every((t) => t.includes("select 2"))).toBe(true);
+    // Every line that was ever lit: a failure names the wrong ones.
+    expect(lit.filter((t) => !t.includes("select 2"))).toEqual([]);
+  });
+
+  it("lights the copy the cursor is in when the same statement appears twice", async () => {
+    const user = await connectTo("local dev");
+    editor("select 1;\nselect 1;", 13);
+    const lit: string[] = [];
+    const watch = new MutationObserver(() => {
+      document.querySelectorAll(".eline.ran .lnum").forEach((el) => lit.push(el.textContent ?? ""));
+    });
+    watch.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
+    await runKey(user);
+    await waitFor(() => expect(lit.length).toBeGreaterThan(0));
+    watch.disconnect();
+    // Line numbers, not text: both lines read the same.
+    expect([...new Set(lit)]).toEqual(["2"]);
   });
 });
 

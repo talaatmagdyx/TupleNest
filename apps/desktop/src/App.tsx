@@ -1169,6 +1169,8 @@ export default function App() {
       // behind the grid) instead of whatever the editor holds right now.
       const editorSql = tabs[activeTab]?.sql ?? "";
       let sql = sqlOverride ?? editorSql;
+      /** Where `sql` sits in the editor, when Run picked it from there. */
+      let span: { start: number; end: number } | null = null;
       if (!connected) return;
       // Run takes the statement under the cursor, or the selection. An
       // editor of one statement still sends its whole text, as it always
@@ -1182,7 +1184,10 @@ export default function App() {
           showToast(`The selection holds ${target.count} statements — Run script (${kbd("mod", "shift", "enter")}) runs them in order`);
           return;
         }
-        if (target.kind !== "empty") sql = target.sql;
+        if (target.kind === "one") {
+          sql = target.sql;
+          span = target.span;
+        } else if (target.kind === "all") sql = target.sql;
       }
       if (dryRun) {
         // The server would refuse the write; the button is not offered.
@@ -1224,8 +1229,10 @@ export default function App() {
       }
       if (out.kind === "blocked" || out.kind === "declined") return;
       setScript(null);
+      // The span Run picked, not a text search: with the same statement
+      // twice, indexOf lit the first copy while the cursor was on the second.
       const at = editorSql.indexOf(sql);
-      flashStatement(at === -1 ? null : { start: at, end: at + sql.length });
+      flashStatement(span ?? (at === -1 ? null : { start: at, end: at + sql.length }));
       // A COMMIT or ROLLBACK typed in the owning tab ends the transaction
       // without the hook hearing of it; left alone, the stale owner would
       // keep refusing the other tabs (TN-035). The server says which.
