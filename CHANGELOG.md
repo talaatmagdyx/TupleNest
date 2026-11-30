@@ -120,6 +120,26 @@ versions follow [Semantic Versioning](https://semver.org/).
   64 MB, and says what was cut. Every name, comment and definition is
   escaped for the format.
 
+### Fixed
+- **<kbd>⌘↵</kbd> runs even when the completion popup is open.** It used to
+  accept the highlighted suggestion instead, so `select 2` with the cursor
+  after `se` became `setlect 2`. <kbd>⌘↵</kbd> and <kbd>⇧⌘↵</kbd> now close
+  the popup and run; plain <kbd>Enter</kbd> and <kbd>Tab</kbd> still accept.
+- **Run highlights the right copy of a repeated statement**, not the first
+  one in the editor.
+- **Users and roles no longer fails when a table is dropped** while its
+  privileges load (PostgreSQL returns NULL for it); the table is left out.
+
+### Security
+- `curve25519-dalek` 5.0.0 → 5.1.0 (RUSTSEC-2026-0620, used by SSH tunnels).
+  The flaw needs an AVX-512 build, which TupleNest does not ship.
+
+### Docs
+- Install and run steps for macOS, Windows and Linux, including the
+  Gatekeeper and SmartScreen prompts, and how to uninstall.
+- Removed an unpublished launch-post draft (`docs/launch/`) that was
+  committed by mistake.
+
 ## [0.2.1] — 2026-11-29
 
 The first release offered as an in-app update. It makes writes and schema
