@@ -555,7 +555,19 @@ mod process {
             d.display()
         );
         let path = d.join("claude");
-        std::fs::write(&path, script).unwrap();
+        // Written by `cp`, not by this process. Tests run on parallel threads:
+        // if another thread forks while this one holds the script open for
+        // writing, the child inherits that fd until it execs, and running the
+        // script meanwhile fails with ETXTBSY ("Text file busy"), as it did on
+        // Linux CI. A file written in a child process is never open here.
+        let draft = d.join("claude.draft");
+        std::fs::write(&draft, script).unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg(&draft)
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(copied.success(), "cp of the fake claude failed");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let exe = vet(&path).unwrap();
         let ws = prepare(&d.join("ws")).unwrap();
