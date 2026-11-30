@@ -184,6 +184,27 @@ describe("SqlEditor — completion", () => {
     expect(await screen.findByText("users")).toBeInTheDocument();
   });
 
+  it("leaves ⌘↵ and ⇧⌘↵ to Run: the popup closes and the text is untouched", async () => {
+    for (const keys of ["{Meta>}{Enter}{/Meta}", "{Control>}{Enter}{/Control}", "{Meta>}{Shift>}{Enter}{/Shift}{/Meta}"]) {
+      const { onChange, unmount } = await type("select * from us");
+      await screen.findByText("users");
+      const before = onChange.mock.calls.length;
+      await userEvent.keyboard(keys);
+      // Alone, without App's window handler that takes ⌘↵, user-event types
+      // a newline; what must never arrive is the completion.
+      expect(onChange.mock.calls.slice(before).flat().join(" ")).not.toContain("users");
+      expect(screen.queryByText("users")).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("still accepts with a plain Enter", async () => {
+    const { onChange } = await type("select * from us");
+    await screen.findByText("users");
+    await userEvent.keyboard("{Enter}");
+    expect(onChange).toHaveBeenLastCalledWith(expect.stringContaining("users"));
+  });
+
   it("dismisses on Escape", async () => {
     await type("select * from us");
     await screen.findByText("users");

@@ -731,18 +731,25 @@ impl PostgresSession {
             )
             .await
             .map_err(normalize_error)?;
-        Ok(serde_json::json!({
-            "schema": schema,
-            "tables": rows.iter().map(|r| serde_json::json!({
-                "name": r.get::<_, String>(0),
-                "kind": r.get::<_, String>(1),
-                "select": r.get::<_, bool>(2),
-                "insert": r.get::<_, bool>(3),
-                "update": r.get::<_, bool>(4),
-                "delete": r.get::<_, bool>(5),
-                "truncate": r.get::<_, bool>(6),
-            })).collect::<Vec<_>>(),
-        }))
+        // has_table_privilege returns NULL for a table dropped after the scan
+        // saw it (a concurrent DROP). Read as a plain bool, that NULL panicked;
+        // the table is gone, so it is left out.
+        let tables = rows
+            .iter()
+            .filter_map(|r| {
+                let p = |i: usize| r.get::<_, Option<bool>>(i);
+                Some(serde_json::json!({
+                    "name": r.get::<_, String>(0),
+                    "kind": r.get::<_, String>(1),
+                    "select": p(2)?,
+                    "insert": p(3)?,
+                    "update": p(4)?,
+                    "delete": p(5)?,
+                    "truncate": p(6)?,
+                }))
+            })
+            .collect::<Vec<_>>();
+        Ok(serde_json::json!({ "schema": schema, "tables": tables }))
     }
 
     /// A future that resolves when this session's connection ends, saying

@@ -465,6 +465,11 @@ export default function SqlEditor(p: Props) {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setPop((s) => (s ? { ...s, sel: (s.sel - 1 + s.items.length) % s.items.length } : s));
+    } else if ((e.key === "Enter" || e.key === "Tab") && mod) {
+      // ⌘↵ and ⇧⌘↵ are Run and Run script, never "accept". Taken as accept,
+      // a popup that happened to be open edited the SQL (`se` → `set…`) in
+      // place of running it. Close it and let the key reach Run.
+      close();
     } else if (e.key === "Enter" || e.key === "Tab") {
       e.preventDefault();
       accept(pop.items[pop.sel]);

@@ -28,6 +28,11 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           command: check
+          # The action's image is rebuilt from a floating base, and its newer
+          # rustup no longer installs the toolchain rust-toolchain.toml names
+          # on first use ("override toolchain … is not installed"). This
+          # installs it up front.
+          rust-version: stable
 
   # Prose, comments and identifiers. Config and the list of deliberate
   # exceptions in _typos.toml.
