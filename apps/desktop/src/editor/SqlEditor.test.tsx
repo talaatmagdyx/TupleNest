@@ -184,6 +184,19 @@ describe("SqlEditor — completion", () => {
     expect(await screen.findByText("users")).toBeInTheDocument();
   });
 
+  it("⌘↵ straight after a keystroke: the pending completion check does not reopen the popup", async () => {
+    const { onChange } = await type("select * from us");
+    await screen.findByText("users");
+    // A keystroke queues a check for the next frame; ⌘↵ lands before it runs.
+    fireEvent.change(ta(), { target: { value: "select * from use" } });
+    fireEvent.keyDown(ta(), { key: "Enter", metaKey: true });
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
+    });
+    expect(screen.queryByText("users")).not.toBeInTheDocument();
+    expect(onChange).toHaveBeenLastCalledWith("select * from use");
+  });
+
   it("leaves ⌘↵ and ⇧⌘↵ to Run: the popup closes and the text is untouched", async () => {
     for (const keys of ["{Meta>}{Enter}{/Meta}", "{Control>}{Enter}{/Control}", "{Meta>}{Shift>}{Enter}{/Shift}{/Meta}"]) {
       const { onChange, unmount } = await type("select * from us");
