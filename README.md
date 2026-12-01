@@ -14,7 +14,7 @@ Local-first. Open source. Built for confidence.
 [![License: MIT](https://img.shields.io/github/license/talaatmagdyx/TupleNest?color=1A6DFF)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-0B1F5C)](docs/getting-started/README.md)
 
-**[Download](https://github.com/talaatmagdyx/TupleNest/releases)** ·
+**[Download](https://github.com/talaatmagdyx/TupleNest/releases/latest)** ·
 [Website](https://talaatmagdyx.github.io/TupleNest/) ·
 [Quick start](#quick-start) ·
 [Documentation](docs/README.md)
@@ -31,6 +31,15 @@ TupleNest is a desktop app for writing queries, exploring schemas and looking
 after PostgreSQL servers and SQLite files. It is built with Tauri 2, Rust and
 React, and runs entirely on your computer: there is no account and no hosted
 service.
+
+**Install:** download the installer for your OS from the
+[latest release](https://github.com/talaatmagdyx/TupleNest/releases/latest), or
+on macOS use Homebrew:
+
+```sh
+brew trust talaatmagdyx/tuplenest
+brew install --cask talaatmagdyx/tuplenest/tuplenest
+```
 
 > **First launch.** The installers are not yet signed by Apple or Microsoft,
 > so your OS warns the first time you open the app. The
