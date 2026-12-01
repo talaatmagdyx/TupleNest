@@ -47,7 +47,7 @@
 <section class="hero sm">
   <div class="glow g1"></div>
   <div class="wrap">
-    <span class="tagpill"><span class="dot"></span> v0.1.0-beta.11 · Public Beta · August 2026</span>
+    <span class="tagpill"><span class="dot"></span> v0.2.2 · Stable · December 2026</span>
     <h1>Download TupleNest.<br><em>Free forever.</em></h1>
     <p class="sub">macOS, Windows, and Linux. Your platform is highlighted below. Every asset lives on the GitHub Releases page next to its checksum and signature.</p>
     <div class="cta">
@@ -65,7 +65,7 @@
     <p class="lede">Downloads open the latest GitHub release, which lists the exact assets built for each platform in this release.</p>
     <div class="oscards">
       <div class="oscard hl"><div class="osico">🍎</div><h3>macOS</h3><div class="meta">Apple Silicon &amp; Intel · macOS 10.15+</div>
-        <ul><li>aarch64.dmg (Apple Silicon) or x64.dmg (Intel)</li><li>Not notarized yet</li><li>One extra click on first launch — see below</li></ul>
+        <ul><li>aarch64.dmg (Apple Silicon) or x64.dmg (Intel)</li><li>Or with Homebrew — see below</li><li>Not notarized yet</li><li>One extra click on first launch — see below</li></ul>
         <a class="btn primary" data-download data-download-label="Download for %OS%" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for macOS</a></div>
       <div class="oscard"><div class="osico">🪟</div><h3>Windows</h3><div class="meta">64-bit · Windows 10/11 · WebView2</div>
         <ul><li>.msi and .exe (NSIS)</li><li>Unsigned — SmartScreen warns once</li><li>“More info” → “Run anyway”</li></ul>
@@ -74,6 +74,12 @@
         <ul><li>.deb, .rpm &amp; AppImage</li><li><code class="inline">sudo apt install ./</code> the .deb</li><li>Or <code class="inline">chmod +x</code> the AppImage to run</li></ul>
         <a class="btn ghost" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for Linux</a></div>
     </div>
+    <h3 style="margin:30px 0 10px">macOS with Homebrew</h3>
+    <div class="term"><div class="tb"><i></i><i></i><i></i></div>
+<pre><span class="c"># once: Homebrew asks you to trust a tap before it loads casks from it</span>
+brew trust talaatmagdyx/tuplenest
+brew install --cask talaatmagdyx/tuplenest/tuplenest</pre></div>
+    <p style="color:var(--dim);margin-top:10px">It picks the right build for your Mac. First launch still needs <b>Open Anyway</b>, and TupleNest updates itself, so <code class="inline">brew upgrade</code> leaves it alone unless you pass <code class="inline">--greedy</code>.</p>
     <div class="callout warn" style="margin-top:26px"><b>Why the warnings?</b> macOS notarization and a Windows code-signing certificate are a funding matter, not a trust matter. Until then, first launch needs one extra click on macOS and Windows — and every file is checksummed, and every one except the macOS <code class="inline">.dmg</code> is signed with minisign, so you can verify it yourself.</div>
   </div>
 </section>
@@ -182,7 +188,7 @@ npm run build:app -- --bundles app</pre></div>
       <tr><td>Stable</td><td class="how">Full releases marked “latest”. The updater targets these.</td><td class="how">Yes</td></tr>
       <tr><td>Beta</td><td class="how">Pre-releases (a hyphen in the tag, e.g. <code class="inline">v0.1.0-beta.11</code>). Not “latest”, so stable users are never pushed a beta.</td><td class="how">Manual — download &amp; reinstall</td></tr>
     </table>
-    <div class="callout" style="margin-top:20px">The app refuses an update advertised below a compiled-in minimum version (anti-rollback). During the beta, updates are delivered by downloading the newer build; the auto-updater targets stable “latest” releases only.</div>
+    <div class="callout" style="margin-top:20px">The app refuses an update advertised below a compiled-in minimum version (anti-rollback). From 0.2.0 on, the app checks for the latest stable release and installs it after verifying its signature. Betas never see in-app updates; to leave one, download the latest release once.</div>
   </div>
 </section>
 
@@ -193,6 +199,9 @@ npm run build:app -- --bundles app</pre></div>
     <h2>Previous releases</h2>
     <table style="margin-top:20px">
       <tr><th>Version</th><th>Date</th><th>Notes</th><th>Downloads</th></tr>
+      <tr><td>v0.2.2</td><td class="how">Dec 2026</td><td class="how">Run the statement at the cursor or a script; quicker results grid; tabs and .sql files that stay</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.2">Release ↗</a></td></tr>
+      <tr><td>v0.2.1</td><td class="how">Nov 2026</td><td class="how">First in-app update: dry run for writes, lock warnings, compare two plans</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.1">Release ↗</a></td></tr>
+      <tr><td>v0.2.0</td><td class="how">Nov 2026</td><td class="how">First stable release</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.0">Release ↗</a></td></tr>
       <tr><td>v0.1.0-beta.11</td><td class="how">Aug 2026</td><td class="how">Streamed export with progress and cancel; the editor wraps and indents</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.0-beta.11">Release ↗</a></td></tr>
       <tr><td>v0.1.0-beta.10</td><td class="how">Jul 2026</td><td class="how">Plan reader: four false claims removed from the insights panel</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.0-beta.10">Release ↗</a></td></tr>
       <tr><td>v0.1.0-beta.9</td><td class="how">Jul 2026</td><td class="how">Streaming CSV import, node-by-node plan diff, generated migration DDL</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.0-beta.9">Release ↗</a></td></tr>
