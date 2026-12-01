@@ -225,6 +225,11 @@ export default function SqlEditor(p: Props) {
   );
 
   const close = useCallback(() => setPop(null), []);
+  const openRaf = useRef<number | null>(null);
+  const cancelOpen = () => {
+    if (openRaf.current !== null) cancelAnimationFrame(openRaf.current);
+    openRaf.current = null;
+  };
 
   /**
    * The blur close is deferred so that clicking an item in the popup lands
@@ -469,6 +474,7 @@ export default function SqlEditor(p: Props) {
       // ⌘↵ and ⇧⌘↵ are Run and Run script, never "accept". Taken as accept,
       // a popup that happened to be open edited the SQL (`se` → `set…`) in
       // place of running it. Close it and let the key reach Run.
+      cancelOpen();
       close();
     } else if (e.key === "Enter" || e.key === "Tab") {
       e.preventDefault();
@@ -616,7 +622,13 @@ export default function SqlEditor(p: Props) {
           disabled={p.disabled}
           onChange={(e) => {
             p.onChange(e.target.value);
-            requestAnimationFrame(() => openAt(false));
+            // One pending check at a time: a stale one landing after ⌘↵ closed
+            // the popup would open it again.
+            cancelOpen();
+            openRaf.current = requestAnimationFrame(() => {
+              openRaf.current = null;
+              openAt(false);
+            });
           }}
           onKeyDown={onKeyDown}
           onMouseDown={onMouseDown}
