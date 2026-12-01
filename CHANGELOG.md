@@ -5,6 +5,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.2] — 2026-12-01
+
+Runs the statement at the cursor or a whole script, makes the results grid
+quicker to work with, keeps tabs and `.sql` files across restarts, and adds
+guard rails for heavy and long-running queries on production.
+
 ### Added
 - **A notification when a long query finishes.** A query or script that
   runs at least 10 seconds (Settings › General › Notifications, 1 to 3,600)
