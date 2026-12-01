@@ -252,6 +252,7 @@ and how to delete it.
 1. **Download** the installer for your OS from the
    [latest release](https://github.com/talaatmagdyx/TupleNest/releases/latest):
    - macOS, Apple Silicon: `…_aarch64.dmg` · macOS, Intel: `…_x64.dmg`
+     (or `brew install --cask talaatmagdyx/tuplenest/tuplenest`)
    - Windows 10+: `…_x64-setup.exe` or `….msi`
    - Linux (glibc 2.35+): `.deb`, `.rpm` or `.AppImage`
 2. **Install and launch** it. The

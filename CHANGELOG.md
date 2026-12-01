@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Docs
+
+- Install on macOS with Homebrew: `brew install --cask talaatmagdyx/tuplenest/tuplenest` (tap: [talaatmagdyx/homebrew-tuplenest](https://github.com/talaatmagdyx/homebrew-tuplenest)).
+
 ## [0.2.2] — 2026-12-01
 
 Runs the statement at the cursor or a whole script, makes the results grid
