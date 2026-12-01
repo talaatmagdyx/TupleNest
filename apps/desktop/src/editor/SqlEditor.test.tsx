@@ -198,16 +198,31 @@ describe("SqlEditor — completion", () => {
   });
 
   it("leaves ⌘↵ and ⇧⌘↵ to Run: the popup closes and the text is untouched", async () => {
-    for (const keys of ["{Meta>}{Enter}{/Meta}", "{Control>}{Enter}{/Control}", "{Meta>}{Shift>}{Enter}{/Shift}{/Meta}"]) {
-      const { onChange, unmount } = await type("select * from us");
-      await screen.findByText("users");
-      const before = onChange.mock.calls.length;
-      await userEvent.keyboard(keys);
-      // Alone, without App's window handler that takes ⌘↵, user-event types
-      // a newline; what must never arrive is the completion.
-      expect(onChange.mock.calls.slice(before).flat().join(" ")).not.toContain("users");
-      expect(screen.queryByText("users")).not.toBeInTheDocument();
-      unmount();
+    // Stand in for App, which takes ⌘↵ on the document and prevents its
+    // default. Without it user-event types a newline the test never feeds
+    // back, React restores "…from us", and the next frame's completion check
+    // reopens the popup: a test artifact that failed only where timers are
+    // coarse enough for that frame to land first (Windows).
+    const takeRun = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.preventDefault();
+    };
+    document.addEventListener("keydown", takeRun);
+    try {
+      for (const keys of ["{Meta>}{Enter}{/Meta}", "{Control>}{Enter}{/Control}", "{Meta>}{Shift>}{Enter}{/Shift}{/Meta}"]) {
+        const { onChange, unmount } = await type("select * from us");
+        await screen.findByText("users");
+        const before = onChange.mock.calls.length;
+        await userEvent.keyboard(keys);
+        // Let any queued completion check run before asserting, on every OS.
+        await act(async () => {
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
+        });
+        expect(onChange.mock.calls.length).toBe(before);
+        expect(screen.queryByText("users")).not.toBeInTheDocument();
+        unmount();
+      }
+    } finally {
+      document.removeEventListener("keydown", takeRun);
     }
   });
 
