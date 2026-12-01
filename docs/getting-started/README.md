@@ -25,12 +25,10 @@ file, you can [verify the download](#verify-a-download) yourself first.
 With [Homebrew](https://brew.sh), instead of steps 1–3:
 
 ```sh
-brew trust talaatmagdyx/tuplenest
 brew install --cask talaatmagdyx/tuplenest/tuplenest
 ```
 
-The first line is needed once: Homebrew asks you to trust a tap before it
-loads casks from it. The first launch still needs step 4. TupleNest updates
+The first launch still needs step 4. TupleNest updates
 itself, so `brew upgrade` leaves it alone unless you pass `--greedy`.
 
 1. Download the `.dmg` for your Mac (see the table above).

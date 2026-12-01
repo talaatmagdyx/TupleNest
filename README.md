@@ -37,7 +37,6 @@ service.
 on macOS use Homebrew:
 
 ```sh
-brew trust talaatmagdyx/tuplenest
 brew install --cask talaatmagdyx/tuplenest/tuplenest
 ```
 

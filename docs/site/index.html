@@ -19,7 +19,7 @@
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/SpaceGrotesk-latin-var.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="site.css?v=3">
 <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
@@ -61,8 +61,8 @@
     <h1>The safety-first database workspace<br><em>for PostgreSQL and SQLite.</em></h1>
     <p class="sub">Local-first. Open source. Built for confidence. Production is treated as production, passwords stay in your OS keychain, and there is no account or hosted service between you and your data.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/talaatmagdyx/TupleNest/releases">Download from GitHub Releases</a>
-      <a class="btn ghost" href="https://github.com/talaatmagdyx/TupleNest">View the source</a>
+      <a class="btn primary" data-download href="download.html">Download</a>
+      <a class="btn ghost" href="download.html#platforms">All downloads</a>
     </div>
     <div class="trustline">
       <span><b>✓</b> No account</span><span><b>✓</b> No telemetry</span><span><b>✓</b> OS keychain</span>
@@ -239,10 +239,10 @@
     <div class="ctabanner reveal">
       <div class="glow g3" aria-hidden="true"></div>
       <h2>Install TupleNest</h2>
-      <p>macOS (<code class="inline">.dmg</code>), Windows (<code class="inline">.exe</code>, <code class="inline">.msi</code>) and Linux (<code class="inline">.AppImage</code>, <code class="inline">.deb</code>, <code class="inline">.rpm</code>). On a Mac you can also install with Homebrew; the <a href="download.html">Download page</a> has the two commands. Not notarized yet: on macOS, allow it once under System Settings → Privacy &amp; Security → Open Anyway.</p>
+      <p>macOS (<code class="inline">.dmg</code>), Windows (<code class="inline">.exe</code>, <code class="inline">.msi</code>) and Linux (<code class="inline">.AppImage</code>, <code class="inline">.deb</code>, <code class="inline">.rpm</code>). On a Mac you can also use Homebrew: <code class="inline">brew install --cask talaatmagdyx/tuplenest/tuplenest</code>. Not notarized yet: on macOS, allow it once under System Settings → Privacy &amp; Security → Open Anyway.</p>
       <div class="cta" style="justify-content:center;margin-top:26px">
-        <a class="btn primary" href="https://github.com/talaatmagdyx/TupleNest/releases">Get it on GitHub Releases</a>
-        <a class="btn ghost" href="download.html">Install notes and verification</a>
+        <a class="btn primary" data-download href="download.html">Download</a>
+        <a class="btn ghost" href="download.html#platforms">All downloads</a>
       </div>
     </div>
   </div>
@@ -281,6 +281,6 @@
   </div>
 </footer>
 
-<script src="site.js" defer></script>
+<script src="site.js?v=3" defer></script>
 </body>
 </html>
