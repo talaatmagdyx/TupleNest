@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { kbd } from "./lib/platform";
+import { isMac, kbd } from "./lib/platform";
 import { errText } from "./lib/text";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -167,6 +167,9 @@ const PASSWORD_PROMPT =
  *  the window. Ten thousand rows is already far more than anyone pastes
  *  anywhere; the count in the toast says when it capped. */
 const COPY_ROW_CAP = 10_000;
+
+/** How long after start-up the update check waits. Tests check at once. */
+const UPDATE_CHECK_DELAY_MS = import.meta.env.MODE === "test" ? 0 : 8000;
 
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -1645,11 +1648,17 @@ export default function App() {
       // what is on screen now is what reopens. A pending debounced write
       // would otherwise die with the window.
       await flushTabsRef.current();
+      // On a Mac the red X hides the window and the app keeps running, as Mac
+      // apps do, so clicking the Dock icon brings it back at once instead of
+      // starting cold. Nothing is lost by hiding, so unsaved files need no
+      // prompt; ⌘Q still quits. An open transaction is still settled first:
+      // it must not sit holding locks in a window nobody can see.
+      const keepRunning = isMac();
       // Unsaved .sql files next, in the same prompt-before-quitting path
       // rather than a second one: losing a file's edits is decided before
       // the transaction is.
       const unsaved = dirtyFilesRef.current;
-      if (unsaved.length > 0) {
+      if (!keepRunning && unsaved.length > 0) {
         const list = unsaved.length === 1 ? unsaved[0] : `${unsaved.length} files (${unsaved.slice(0, 3).join(", ")}${unsaved.length > 3 ? ", …" : ""})`;
         // With tabs reopening, the text is not lost, only not in the file.
         const question = restoreOnRef.current
@@ -1671,7 +1680,13 @@ export default function App() {
       const open =
         inTxRef.current ||
         (connectedRef.current && (await invoke<boolean>("pg_in_transaction").catch(() => false)));
-      if (!open) return;
+      if (!open) {
+        if (keepRunning) {
+          e.preventDefault();
+          await getCurrentWindow().hide();
+        }
+        return;
+      }
       e.preventDefault();
       setClosing(true);
       setOverlay("txPrompt");
@@ -1685,7 +1700,10 @@ export default function App() {
    *  onCloseRequested again and we would prompt about a transaction the user
    *  has just finished deciding. */
   const finishClose = useCallback(async () => {
-    await getCurrentWindow().destroy();
+    setClosing(false);
+    setOverlay(null);
+    if (isMac()) await getCurrentWindow().hide();
+    else await getCurrentWindow().destroy();
   }, []);
 
   const commitAndDisconnect = useCallback(async () => {
@@ -2274,7 +2292,9 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    // Not during start-up: the check is a TLS round trip to GitHub, and the
+    // window has better things to do in its first seconds than wait on it.
+    const timer = setTimeout(() => void (async () => {
       try {
         const up = await check();
         if (!up || cancelled) return;
@@ -2288,9 +2308,10 @@ export default function App() {
         // No endpoint configured, offline, or a dev build — never bother the
         // user about a failed update check.
       }
-    })();
+    })(), UPDATE_CHECK_DELAY_MS);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, []);
 

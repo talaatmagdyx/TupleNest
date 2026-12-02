@@ -25,6 +25,7 @@ const win = {
   setTitle: vi.fn(async () => {}),
   onCloseRequested: vi.fn(async () => () => {}),
   destroy: vi.fn(async () => {}),
+  hide: vi.fn(async () => {}),
 };
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn(), ask: vi.fn() }));

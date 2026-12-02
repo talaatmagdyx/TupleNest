@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster start-up.** The app is ready about a third sooner (968 ms instead of 1.49 s from launch until start-up work settles, median of 10 launches on an M4 Pro). Opening the window maximized ran the macOS zoom animation before the page could load; the window is now sized to the screen directly. The update check waits 8 seconds instead of competing with start-up.
+- **On macOS, closing the window keeps TupleNest running**, as Mac apps do. Clicking the Dock icon brings the window back in about 0.2 s with your tabs as you left them; ⌘Q quits. An open transaction is still settled before the window closes, and the prompt says "close" rather than "quit".
+
 ### Docs
 
 - Install on macOS with Homebrew: `brew install --cask talaatmagdyx/tuplenest/tuplenest` (tap: [talaatmagdyx/homebrew-tuplenest](https://github.com/talaatmagdyx/homebrew-tuplenest)).
