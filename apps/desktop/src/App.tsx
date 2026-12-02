@@ -14,7 +14,6 @@ import StatusBar from "./app-shell/StatusBar";
 import ActivityRail, { type RailView } from "./app-shell/ActivityRail";
 import Welcome from "./app-shell/Welcome";
 import SavedList from "./connections/SavedList";
-import ConnectionForm from "./connections/ConnectionForm";
 import ExplorerTree from "./explorer/ExplorerTree";
 import TabsBar, { queryTabId } from "./editor/TabsBar";
 import QueryPanel, { type ChartDatum, type ResultTab } from "./editor/QueryPanel";
@@ -42,17 +41,14 @@ import { MAX_BARS, chartSubtitle, chartTitle, pickChartColumns } from "./lib/cha
 import type { Pane as IntelPane } from "./overlays/IntelModal";
 import type { ObjectDetails } from "./overlays/DetailsModal";
 import { HAS_STRUCTURE, loadStructure, type TableStructure } from "./lib/structure";
-import HistoryPage from "./pages/HistoryPage";
-import SavedPage from "./pages/SavedPage";
 import { FIRST_TAB, useQueryTabs } from "./hooks/useQueryTabs";
 import { useTabRestore } from "./hooks/useTabRestore";
 import { useSearch } from "./hooks/useSearch";
 import { useHealth } from "./hooks/useHealth";
 import { useConnectionForm, timeoutMs, parseSsh } from "./hooks/useConnectionForm";
 import { matchShortcut } from "./lib/shortcuts";
-import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPanel";
+import type { AssistantRequest } from "./assistant/AssistantPanel";
 import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
-import AssistantSettings from "./settings/AssistantSettings";
 import { isCancelled, isConnectionLost, isNotRolledBack, resultSummary, useQuery } from "./hooks/useQuery";
 import { useRunNotifier } from "./hooks/useRunNotifier";
 import { NotifySettings } from "./settings/NotifySettings";
@@ -81,6 +77,7 @@ import {
   HealthModal,
   ImportModal,
   IntelModal,
+  lazyModal,
   MonitorModal,
   PartitionsModal,
   PastePlanModal,
@@ -88,8 +85,6 @@ import {
   SearchModal,
 } from "./overlays/lazy";
 import { UpdateToast } from "./overlays/Overlays";
-import { McpSection } from "./settings/McpSection";
-import { ShareSection } from "./settings/ShareSection";
 import { needsPassword } from "./lib/share";
 import { ParamPrompt } from "./overlays/Overlays";
 import {
@@ -115,7 +110,6 @@ import {
 import { stepTabName } from "./lib/locks";
 import { estimate, heavyCandidate, isHeavy, shouldPrecheck, type HeavyEstimate } from "./lib/heavy";
 import { useRunSettings } from "./hooks/useRunSettings";
-import RunSettingsGroup from "./settings/RunSettingsGroup";
 import type {
   AppInfo,
   ConnectionRecord,
@@ -167,6 +161,34 @@ const PASSWORD_PROMPT =
  *  the window. Ten thousand rows is already far more than anyone pastes
  *  anywhere; the count in the toast says when it capped. */
 const COPY_ROW_CAP = 10_000;
+
+/* Not on the first screen, so not in the start-up bundle: each loads the
+   first time it is shown. See overlays/lazy.tsx for why not React.lazy. */
+const ConnectionForm = lazyModal(() => import("./connections/ConnectionForm"));
+const HistoryPage = lazyModal(() => import("./pages/HistoryPage"));
+const SavedPage = lazyModal(() => import("./pages/SavedPage"));
+const AssistantPanel = lazyModal(() => import("./assistant/AssistantPanel"));
+const AssistantSettings = lazyModal(() => import("./settings/AssistantSettings"));
+const McpSection = lazyModal(async () => ({ default: (await import("./settings/McpSection")).McpSection }));
+const ShareSection = lazyModal(async () => ({ default: (await import("./settings/ShareSection")).ShareSection }));
+const RunSettingsGroup = lazyModal(() => import("./settings/RunSettingsGroup"));
+
+/**
+ * Hide the window, keeping the app running (macOS).
+ *
+ * The page stops being drawn first. A hidden WKWebView keeps its rendered
+ * layers, and they grew from about 43 MB to 64–85 MB once the window was
+ * ordered out; with `#root` not displayed there is nothing to keep. React and
+ * every piece of state stay as they are, and the page is drawn again when the
+ * window becomes visible (see the `visibilitychange` effect in App).
+ */
+async function hideWindow() {
+  document.documentElement.classList.add("tn-asleep");
+  // Let WebKit draw that empty frame first: once the window is hidden it
+  // draws nothing more, and would keep the last frame's layers.
+  await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  await getCurrentWindow().hide();
+}
 
 /** How long after start-up the update check waits. Tests check at once. */
 const UPDATE_CHECK_DELAY_MS = import.meta.env.MODE === "test" ? 0 : 8000;
@@ -1641,6 +1663,19 @@ export default function App() {
   }, [inTx]);
   const [closing, setClosing] = useState(false);
 
+  // Draw the page again when the hidden window comes back (see hideWindow).
+  useEffect(() => {
+    const wake = () => {
+      if (!document.hidden) document.documentElement.classList.remove("tn-asleep");
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
+  }, []);
+
   useEffect(() => {
     const win = getCurrentWindow();
     const stop = win.onCloseRequested(async (e) => {
@@ -1683,7 +1718,7 @@ export default function App() {
       if (!open) {
         if (keepRunning) {
           e.preventDefault();
-          await getCurrentWindow().hide();
+          await hideWindow();
         }
         return;
       }
@@ -1702,7 +1737,7 @@ export default function App() {
   const finishClose = useCallback(async () => {
     setClosing(false);
     setOverlay(null);
-    if (isMac()) await getCurrentWindow().hide();
+    if (isMac()) await hideWindow();
     else await getCurrentWindow().destroy();
   }, []);
 

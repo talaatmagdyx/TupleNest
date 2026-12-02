@@ -312,8 +312,13 @@ describe("App — closing the window on a Mac keeps the app running", () => {
     await connected();
     const { e, w } = await closeRequest();
     expect(e.preventDefault).toHaveBeenCalled();
-    expect(w.hide).toHaveBeenCalled();
+    // The page stops being drawn first, then the window hides a frame later.
+    expect(document.documentElement).toHaveClass("tn-asleep");
+    await waitFor(() => expect(w.hide).toHaveBeenCalled());
     expect(w.destroy).not.toHaveBeenCalled();
+    // Shown again: drawn again.
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(document.documentElement).not.toHaveClass("tn-asleep");
   });
 
   it("still settles an open transaction first, and says close, not quit", async () => {
