@@ -205,7 +205,7 @@ export default function ConnectionForm(p: Props) {
                 min={0}
                 step={1}
                 value={p.statementTimeoutSec || ""}
-                placeholder="none"
+                placeholder="default"
                 onChange={(e) => p.onStatementTimeoutSec(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
               />
             </div>
@@ -223,8 +223,8 @@ export default function ConnectionForm(p: Props) {
                   </>
                 ) : (
                   <>
-                    Seconds. Empty or 0 means no limit — a query that is <em>meant</em> to take an
-                    hour is a normal thing to run from an IDE. Worth setting on production.
+                    Seconds, for this database. Empty uses the default for its environment
+                    (Settings › General): 60 s on prod and staging, 5 min elsewhere.
                   </>
                 )}
               </div>

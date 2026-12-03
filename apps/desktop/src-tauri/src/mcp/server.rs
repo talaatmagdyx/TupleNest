@@ -570,7 +570,15 @@ impl McpServer {
             self.sessions.remove(&profile.id);
         }
         if !self.sessions.contains_key(&profile.id) {
-            let config = Self::config_for(profile, access)?;
+            let mut config = Self::config_for(profile, access)?;
+            // The same limit the window applies: the connection's own, else
+            // the environment default, else the built-in one.
+            config.default_statement_timeout_ms = crate::run_settings::resolve(
+                Some(profile.statement_timeout_ms),
+                profile.environment.as_deref(),
+                &crate::run_settings::RunSettings::load(&self.store).timeouts,
+            )
+            .ms;
             let sqlite = engine_of(profile) == Engine::Sqlite;
             let password = if sqlite {
                 None

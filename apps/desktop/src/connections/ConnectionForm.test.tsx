@@ -313,7 +313,7 @@ describe("ConnectionForm — query timeout", () => {
     // "none" placeholder reads like the absence of one.
     render(<ConnectionForm {...base} statementTimeoutSec={0} />);
     expect((box() as HTMLInputElement).value).toBe("");
-    expect(screen.getByText(/means no limit/i)).toBeInTheDocument();
+    expect(screen.getByText(/uses the default for its environment/i)).toBeInTheDocument();
   });
 
   it("says what the server will do once a limit is set", () => {

@@ -23,6 +23,14 @@ export type RunSettings = {
 
 /** Every timeout starts off: upgrading must not start cancelling statements
  *  that ran yesterday. Settings suggests 60 s for prod. */
+/** What applies when Settings leaves an environment empty (run_settings.rs BUILTIN_TIMEOUTS). */
+export const BUILTIN_TIMEOUTS: Record<TimeoutEnv, number> = {
+  prod: 60_000,
+  staging: 60_000,
+  test: 300_000,
+  dev: 300_000,
+  untagged: 300_000,
+};
 export const DEFAULT_TIMEOUTS: Record<TimeoutEnv, number> = { prod: 0, staging: 0, test: 0, dev: 0, untagged: 0 };
 
 export const DEFAULT_RUN_SETTINGS: RunSettings = {

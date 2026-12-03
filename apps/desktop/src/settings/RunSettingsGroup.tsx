@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { MAX_TIMEOUT_MS, TIMEOUT_ENVS, type RunSettings, type TimeoutEnv } from "../hooks/useRunSettings";
+import { BUILTIN_TIMEOUTS, MAX_TIMEOUT_MS, TIMEOUT_ENVS, type RunSettings, type TimeoutEnv } from "../hooks/useRunSettings";
 
 const ENV_LABEL: Record<TimeoutEnv, string> = {
   prod: "prod",
@@ -9,7 +9,7 @@ const ENV_LABEL: Record<TimeoutEnv, string> = {
   untagged: "No tag",
 };
 
-/** One environment's default timeout, typed in seconds; empty or 0 is none. */
+/** One environment's default timeout, typed in seconds; empty or 0 is the built-in default. */
 function TimeoutBox(p: { env: TimeoutEnv; ms: number; onCommit: (ms: number) => void }) {
   const [text, setText] = useState(p.ms > 0 ? String(p.ms / 1000) : "");
   const commit = () => {
@@ -25,7 +25,7 @@ function TimeoutBox(p: { env: TimeoutEnv; ms: number; onCommit: (ms: number) => 
         className="mono set-num"
         aria-label={`Default statement timeout for ${ENV_LABEL[p.env]}, in seconds`}
         inputMode="decimal"
-        placeholder="off"
+        placeholder={String(BUILTIN_TIMEOUTS[p.env] / 1000)}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
@@ -94,10 +94,10 @@ export default function RunSettingsGroup(p: { value: RunSettings; onChange: (nex
         <div className="set-text">
           <div className="st">Default statement timeout</div>
           <div className="sd">
-            For PostgreSQL connections without a timeout of their own, by environment. The server cancels a statement
-            that runs longer. Empty is no limit, which is where every environment starts; 60 s is a common choice for
-            prod. A connection&apos;s own timeout always wins. Takes effect at the next connect. Run ▾ › Run without
-            timeout lifts it for one statement.
+            For connections without a timeout of their own, by environment. Every query has a limit: an empty box
+            uses the built-in default shown in it (60 s on prod and staging, 5 min elsewhere). A connection&apos;s own
+            timeout always wins. Takes effect at the next connect. Run ▾ › Run without timeout lifts it for one
+            PostgreSQL statement.
           </div>
         </div>
         <div className="set-timeouts">

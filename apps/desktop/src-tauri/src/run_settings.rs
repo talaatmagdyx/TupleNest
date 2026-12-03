@@ -10,19 +10,26 @@
 //! timer then cancels a runaway statement whatever the window is doing.
 //!
 //! Precedence: the connection's own timeout, when it has one (non-zero),
-//! wins; then the default for its environment; then none. PostgreSQL only —
-//! SQLite has no server to enforce one, and keeps its connection's own.
-//!
-//! Every default is off (0), so upgrading changes nothing: a statement that
-//! ran for an hour yesterday is not cancelled today without anyone having
-//! asked for it. Settings suggests 60 s for prod.
+//! wins; then the default for its environment; then the built-in default
+//! ([`BUILTIN_TIMEOUTS`]: 60 s on prod and staging, 5 min elsewhere). So
+//! every query has a limit; Run ▾ › Run without timeout lifts it for one
+//! statement on PostgreSQL. On SQLite the driver's own timer enforces it.
 
 use crate::connections::MAX_STATEMENT_TIMEOUT_MS;
 
 /// The settings row's key, shared with the WebView (`RUN_SETTINGS_KEY`).
 pub const SETTINGS_KEY: &str = "run_settings";
 
-/// Default statement timeouts, in milliseconds; 0 is none.
+/// Applied when neither the connection nor Settings sets a timeout.
+pub const BUILTIN_TIMEOUTS: EnvTimeouts = EnvTimeouts {
+    prod: 60_000,
+    staging: 60_000,
+    test: 300_000,
+    dev: 300_000,
+    untagged: 300_000,
+};
+
+/// Default statement timeouts, in milliseconds; 0 is the built-in default.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EnvTimeouts {
@@ -36,13 +43,19 @@ pub struct EnvTimeouts {
 
 impl EnvTimeouts {
     /// The default for an environment tag.
+    /// A value left at 0 (not set) takes the built-in default, so every
+    /// query has a limit.
     pub fn for_env(&self, env: Option<&str>) -> u64 {
-        match env.map(str::trim) {
-            Some("prod") => self.prod,
-            Some("staging") => self.staging,
-            Some("test") => self.test,
-            Some("dev") => self.dev,
-            _ => self.untagged,
+        let pick = |t: &EnvTimeouts| match env.map(str::trim) {
+            Some("prod") => t.prod,
+            Some("staging") => t.staging,
+            Some("test") => t.test,
+            Some("dev") => t.dev,
+            _ => t.untagged,
+        };
+        match pick(self) {
+            0 => pick(&BUILTIN_TIMEOUTS),
+            ms => ms,
         }
     }
 }
@@ -89,6 +102,8 @@ pub struct SessionTimeout {
     pub source: TimeoutSource,
     /// The environment tag, for saying which default applied.
     pub env: Option<String>,
+    /// SQLite: the driver's own timer, with no "Run without timeout".
+    pub sqlite: bool,
 }
 
 /// Connection setting > environment default > none. The environment default
@@ -104,17 +119,20 @@ pub fn resolve(
             ms,
             source: TimeoutSource::Connection,
             env: env_owned,
+            sqlite: false,
         },
         None => match defaults.for_env(env).min(MAX_STATEMENT_TIMEOUT_MS) {
             0 => SessionTimeout {
                 ms: 0,
                 source: TimeoutSource::None,
                 env: env_owned,
+                sqlite: false,
             },
             ms => SessionTimeout {
                 ms,
                 source: TimeoutSource::Environment,
                 env: env_owned,
+                sqlite: false,
             },
         },
     }
@@ -145,10 +163,12 @@ pub fn timeout_note(t: &SessionTimeout) -> Option<String> {
                 .unwrap_or("untagged")
         ),
     };
-    Some(format!(
-        "It ran longer than {} — {whence}. To run it with no limit, use Run ▾ › Run without timeout.",
-        human(t.ms)
-    ))
+    let way_round = if t.sqlite {
+        "To allow longer, raise this connection's Query timeout."
+    } else {
+        "To run it with no limit, use Run ▾ › Run without timeout."
+    };
+    Some(format!("It ran longer than {} — {whence}. {way_round}", human(t.ms)))
 }
 
 #[cfg(test)]
@@ -185,10 +205,10 @@ mod tests {
     }
 
     #[test]
-    fn then_none() {
+    fn then_the_built_in_default() {
         let t = resolve(None, Some("dev"), &defaults());
-        assert_eq!((t.ms, t.source), (0, TimeoutSource::None));
-        assert_eq!(resolve(None, Some("prod"), &EnvTimeouts::default()).ms, 0);
+        assert_eq!((t.ms, t.source), (300_000, TimeoutSource::Environment));
+        assert_eq!(resolve(None, Some("prod"), &EnvTimeouts::default()).ms, 60_000);
     }
 
     #[test]
@@ -204,10 +224,9 @@ mod tests {
     }
 
     #[test]
-    fn every_default_is_off() {
-        assert_eq!(RunSettings::default().timeouts, EnvTimeouts::default());
-        for env in ["prod", "staging", "test", "dev"] {
-            assert_eq!(EnvTimeouts::default().for_env(Some(env)), 0);
+    fn every_query_has_a_limit() {
+        for env in [Some("prod"), Some("staging"), Some("test"), Some("dev"), None] {
+            assert!(EnvTimeouts::default().for_env(env) > 0);
         }
     }
 
@@ -244,6 +263,6 @@ mod tests {
             .starts_with("It ran longer than 1.5 s — this connection's own statement timeout."));
         let short = resolve(Some(250), None, &defaults());
         assert!(timeout_note(&short).unwrap().contains("250 ms"));
-        assert_eq!(timeout_note(&resolve(None, Some("dev"), &defaults())), None);
+        assert!(timeout_note(&resolve(None, Some("dev"), &defaults())).unwrap().contains("300 s"));
     }
 }
