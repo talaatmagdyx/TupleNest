@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
-import { enterKey, kbd } from "../lib/platform";
+import { enterKey, isMac, kbd } from "../lib/platform";
 import { SHORTCUTS } from "../lib/shortcuts";
 import { BrandMark, OfflineIcon, WarnIcon } from "../lib/icons";
 import { prettyJson } from "../lib/text";
@@ -344,7 +344,10 @@ export function TxPrompt(p: {
   onRollback: () => void;
   onStay: () => void;
 }) {
-  const verb = p.closing ? "quit" : "disconnect";
+  // On a Mac the window hides and the app keeps running, so it is the
+  // session that ends, not the app.
+  const hides = p.closing && isMac();
+  const verb = p.closing ? (hides ? "close" : "quit") : "disconnect";
   return (
     <Overlay onClose={p.onStay} center alert>
       <div className="modal dialog">
@@ -355,7 +358,9 @@ export function TxPrompt(p: {
           You have an open transaction
         </DialogTitle>
         <p>
-          {p.closing
+          {hides
+            ? "Closing the window ends this session. Left alone, the server rolls the transaction back. Choose what happens to your work."
+            : p.closing
             ? "Quitting now will not automatically commit or roll back — the server decides, and it will roll back. Choose what happens to your work."
             : "Disconnecting now will not automatically commit or roll back. Choose how to close the session."}
         </p>
@@ -367,7 +372,7 @@ export function TxPrompt(p: {
             Rollback &amp; {verb}
           </button>
           <button className="btn" onClick={p.onStay}>
-            {p.closing ? "Don't quit" : "Stay connected"}
+            {p.closing ? (hides ? "Keep open" : "Don't quit") : "Stay connected"}
           </button>
         </div>
       </div>

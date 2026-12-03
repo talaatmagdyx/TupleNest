@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterEach, vi } from "vitest";
+import { afterEach, beforeAll, vi } from "vitest";
 import { preloadOverlays } from "../overlays/lazy";
 
 afterEach(() => {
@@ -25,6 +25,7 @@ const win = {
   setTitle: vi.fn(async () => {}),
   onCloseRequested: vi.fn(async () => () => {}),
   destroy: vi.fn(async () => {}),
+  hide: vi.fn(async () => {}),
 };
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn(), ask: vi.fn() }));
@@ -123,3 +124,10 @@ if (!File.prototype.text) {
    them, exactly as before the split, so tests can query a modal right after
    the click that opens it. The on-demand path is covered in lazy.test.tsx. */
 await preloadOverlays();
+/* Again once the test file is imported, before its tests: pages and panels
+   that App.tsx and the page registry split out register their loaders only
+   when those modules are imported, which is after this file runs. Not before
+   each test: lazy.test.tsx registers loaders that fail on purpose. */
+beforeAll(async () => {
+  await preloadOverlays();
+});
