@@ -23,7 +23,11 @@ const mount = async () => {
 
 const palette = async (user: ReturnType<typeof userEvent.setup>, term: string) => {
   await user.keyboard("{Meta>}k{/Meta}");
-  await user.type(await screen.findByPlaceholderText(/type a command/i), term);
+  // Pasted, not typed key by key: each keystroke re-renders the whole app,
+  // and one test here opens six pages, which came within a second of the
+  // 5 s limit on the Windows runner.
+  await user.click(await screen.findByPlaceholderText(/type a command/i));
+  await user.paste(term);
   await user.keyboard("{Enter}");
 };
 

@@ -36,7 +36,12 @@ const mount = async () => {
 
 const openPalette = async (user: ReturnType<typeof userEvent.setup>, term: string) => {
   await user.keyboard("{Meta>}k{/Meta}");
-  await user.type(await screen.findByPlaceholderText(/type a command/i), term);
+  // Pasted, not typed key by key: each keystroke re-renders the whole app,
+  // and one test here searches eight times, which ran past the 5 s limit on
+  // the Windows runner. These tests are about what the palette offers, not
+  // about typing into it.
+  await user.click(await screen.findByPlaceholderText(/type a command/i));
+  await user.paste(term);
 };
 
 const palette = async (user: ReturnType<typeof userEvent.setup>, term: string) => {
