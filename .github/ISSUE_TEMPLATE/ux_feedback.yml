@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        This is the feedback no test suite can produce, and it is the entire
-        reason this beta exists. "I couldn't find X", "Y took too many clicks",
+        This is the feedback no test suite can produce, and it shapes what
+        gets fixed next. "I couldn't find X", "Y took too many clicks",
         "I expected Z to happen" — all of it is valuable. No rigor required.
   - type: dropdown
     id: area

@@ -5,14 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks — bug reports are exactly what this beta is for. Rough edges
-        included: if something merely *felt* wrong, that counts.
+        Thanks for reporting it. If something merely *felt* wrong, the
+        UX feedback form fits better.
   - type: input
     id: version
     attributes:
       label: TupleNest version
       description: Menu bar → TupleNest → About TupleNest
-      placeholder: 0.2.1
+      placeholder: 0.2.2
     validations:
       required: true
   - type: dropdown
