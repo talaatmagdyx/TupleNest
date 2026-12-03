@@ -10,7 +10,7 @@
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="site.css?v=4">
+<link rel="stylesheet" href="site.css?v=7">
 <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
@@ -159,22 +159,79 @@ minisign -Vm &lt;artifact&gt; -P &lt;public-key&gt;</pre></div>
   <div class="wrap">
     <div class="kicker">Installation</div>
     <h2>Install &amp; first launch</h2>
-    <div class="grid3" style="margin-top:22px">
-      <div class="card"><h3 class="oshead"><svg class="osico" aria-hidden="true"><use href="os.svg#apple"/></svg> macOS</h3>
-        <ul>
-          <li>Pick the right file: <code class="inline">aarch64.dmg</code> for Apple Silicon (M1 and later), <code class="inline">x64.dmg</code> for Intel. Apple menu → About This Mac shows which you have.</li>
-          <li>Double-click the .dmg (or <code class="inline">open</code> it in Terminal), then drag TupleNest to Applications</li>
-          <li>Or with Homebrew, instead of the steps above: <code class="inline">brew install --cask talaatmagdyx/tuplenest/tuplenest</code></li>
-          <li>Open it. macOS says it <b>“could not verify TupleNest is free of malware”</b>, because the app is not notarized. Click <b>Done</b>, not Move to Trash.</li>
-          <li>System Settings → Privacy &amp; Security → scroll down → <b>Open Anyway</b>, and confirm. From then on it opens normally.</li>
-          <li>Or, in one step (also fixes a “damaged” message):<br><code class="inline">xattr -dr com.apple.quarantine /Applications/TupleNest.app</code></li>
-          <li>Already moved it to the Trash? Right-click it there → <b>Put Back</b>.</li>
-          <li>Uninstall: move the app to Trash, or <code class="inline">brew uninstall --cask tuplenest</code></li>
-        </ul></div>
-      <div class="card"><h3 class="oshead"><svg class="osico" aria-hidden="true"><use href="os.svg#windows"/></svg> Windows</h3>
-        <ul><li>Run the .msi or .exe installer</li><li>SmartScreen: <b>More info</b> → <b>Run anyway</b></li><li>Requires WebView2 — bundled on Win 11; on Win 10 the installer downloads it, so that machine needs internet during install</li><li>Uninstall: Apps &amp; features</li></ul></div>
-      <div class="card"><h3 class="oshead"><svg class="osico" aria-hidden="true"><use href="os.svg#linux"/></svg> Linux</h3>
-        <ul><li>.deb: <code class="inline">sudo apt install ./TupleNest_*_amd64.deb</code></li><li>.rpm: <code class="inline">sudo dnf install ./TupleNest-*.x86_64.rpm</code></li><li>AppImage: <code class="inline">chmod +x</code> then run it; needs <code class="inline">libfuse2</code></li><li>Start it from the app menu, or run <code class="inline">tuplenest-desktop</code></li><li>Uninstall: <code class="inline">sudo apt remove tuple-nest</code> (or <code class="inline">dnf remove</code>)</li></ul></div>
+    <div class="gtabs" role="tablist" aria-label="Your system" hidden>
+      <button type="button" role="tab" data-os="macOS"><svg class="osico" aria-hidden="true"><use href="os.svg#apple"/></svg>macOS</button>
+      <button type="button" role="tab" data-os="Windows"><svg class="osico" aria-hidden="true"><use href="os.svg#windows"/></svg>Windows</button>
+      <button type="button" role="tab" data-os="Linux"><svg class="osico" aria-hidden="true"><use href="os.svg#linux"/></svg>Linux</button>
+    </div>
+    <div class="guides">
+      <article class="guide" role="tabpanel" data-os="macOS">
+        <header class="ghead"><svg class="osico" aria-hidden="true"><use href="os.svg#apple"/></svg><div><h3>macOS</h3><span class="gmeta">10.15+ · Apple Silicon and Intel</span></div></header>
+        <div class="fast">
+          <div class="fast-t"><span class="tag">Fastest</span> Install with Homebrew</div>
+          <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>brew install --cask talaatmagdyx/tuplenest/tuplenest</code><button class="copy" type="button" data-copy="brew install --cask talaatmagdyx/tuplenest/tuplenest" aria-label="Copy command">Copy</button></div>
+          <p>Picks the right build for your Mac. Then skip to step 3.</p>
+        </div>
+        <ol class="steps">
+          <li><b>Download the right file.</b> <code class="inline">aarch64.dmg</code> for Apple Silicon (M1 and later), <code class="inline">x64.dmg</code> for Intel. Apple menu → About This Mac shows which you have.</li>
+          <li><b>Open the .dmg</b> and drag TupleNest to Applications.</li>
+          <li><b>Open TupleNest.</b> macOS says it “could not verify TupleNest is free of malware”, because the app is not notarized yet. Click <b>Done</b>, not Move to Trash.</li>
+          <li><b>Allow it once.</b> System Settings → Privacy &amp; Security → scroll down → <b>Open Anyway</b>, and confirm. From then on it opens normally.</li>
+        </ol>
+        <div class="gsub">
+          <h4>If something goes wrong</h4>
+          <p>Says the app is “damaged”, or you prefer one step instead of 3–4:</p>
+          <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>xattr -dr com.apple.quarantine /Applications/TupleNest.app</code><button class="copy" type="button" data-copy="xattr -dr com.apple.quarantine /Applications/TupleNest.app" aria-label="Copy command">Copy</button></div>
+          <p>Moved it to the Trash by mistake? Right-click it there → <b>Put Back</b>.</p>
+        </div>
+        <div class="gsub">
+          <h4>Uninstall</h4>
+          <p>Move TupleNest to the Trash, or:</p>
+          <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>brew uninstall --cask tuplenest</code><button class="copy" type="button" data-copy="brew uninstall --cask tuplenest" aria-label="Copy command">Copy</button></div>
+        </div>
+      </article>
+
+      <article class="guide" role="tabpanel" data-os="Windows">
+        <header class="ghead"><svg class="osico" aria-hidden="true"><use href="os.svg#windows"/></svg><div><h3>Windows</h3><span class="gmeta">10 and 11 · x64</span></div></header>
+        <ol class="steps">
+          <li><b>Download the installer.</b> The <code class="inline">.exe</code> for most people, the <code class="inline">.msi</code> for managed installs.</li>
+          <li><b>Run it.</b> SmartScreen shows “Windows protected your PC”, because the installer is not code-signed yet: choose <b>More info</b> → <b>Run anyway</b>.</li>
+          <li><b>Finish the installer.</b> It installs WebView2 if it is missing. Windows 11 has it; on Windows 10 the installer downloads it, so stay online.</li>
+          <li><b>Start TupleNest</b> from the Start menu.</li>
+        </ol>
+        <div class="gsub">
+          <h4>Uninstall</h4>
+          <p>Settings → Apps → Installed apps → TupleNest → <b>Uninstall</b>.</p>
+        </div>
+      </article>
+
+      <article class="guide" role="tabpanel" data-os="Linux">
+        <header class="ghead"><svg class="osico" aria-hidden="true"><use href="os.svg#linux"/></svg><div><h3>Linux</h3><span class="gmeta">x86-64 · glibc 2.35+</span></div></header>
+        <ol class="steps">
+          <li><b>Install the package for your distribution</b>, from the folder you downloaded it to.
+            <span class="for">Debian, Ubuntu</span>
+            <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>sudo apt install ./TupleNest_*_amd64.deb</code><button class="copy" type="button" data-copy="sudo apt install ./TupleNest_*_amd64.deb" aria-label="Copy command">Copy</button></div>
+            <span class="for">Fedora, RHEL</span>
+            <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>sudo dnf install ./TupleNest-*.x86_64.rpm</code><button class="copy" type="button" data-copy="sudo dnf install ./TupleNest-*.x86_64.rpm" aria-label="Copy command">Copy</button></div>
+            <span class="for">Any distribution (AppImage, nothing to install)</span>
+            <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>chmod +x TupleNest_*_amd64.AppImage &amp;&amp; ./TupleNest_*_amd64.AppImage</code><button class="copy" type="button" data-copy="chmod +x TupleNest_*_amd64.AppImage &amp;&amp; ./TupleNest_*_amd64.AppImage" aria-label="Copy command">Copy</button></div>
+          </li>
+          <li><b>Start TupleNest</b> from your app menu, or:
+            <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>tuplenest-desktop</code><button class="copy" type="button" data-copy="tuplenest-desktop" aria-label="Copy command">Copy</button></div>
+          </li>
+        </ol>
+        <div class="gsub">
+          <h4>If something goes wrong</h4>
+          <p>The AppImage says FUSE is missing: install <code class="inline">libfuse2</code> (<code class="inline">libfuse2t64</code> on Ubuntu 24.04 and later). The packages install <code class="inline">webkit2gtk-4.1</code> for you.</p>
+        </div>
+        <div class="gsub">
+          <h4>Uninstall</h4>
+          <span class="for">Debian, Ubuntu</span>
+          <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>sudo apt remove tuple-nest</code><button class="copy" type="button" data-copy="sudo apt remove tuple-nest" aria-label="Copy command">Copy</button></div>
+          <span class="for">Fedora, RHEL</span>
+          <div class="shcmd"><code><span class="c" aria-hidden="true">$</span>sudo dnf remove tuple-nest</code><button class="copy" type="button" data-copy="sudo dnf remove tuple-nest" aria-label="Copy command">Copy</button></div>
+        </div>
+      </article>
     </div>
   </div>
 </section>
@@ -277,6 +334,6 @@ npm run build:app -- --bundles app</pre></div>
   </div>
 </footer>
 
-<script src="site.js?v=4" defer></script>
+<script src="site.js?v=6" defer></script>
 </body>
 </html>
