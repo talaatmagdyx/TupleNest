@@ -22,6 +22,15 @@ file, you can [verify the download](#verify-a-download) yourself first.
 
 ### macOS
 
+With [Homebrew](https://brew.sh), instead of steps 1–3:
+
+```sh
+brew install --cask talaatmagdyx/tuplenest/tuplenest
+```
+
+The first launch still needs step 4. TupleNest updates
+itself, so `brew upgrade` leaves it alone unless you pass `--greedy`.
+
 1. Download the `.dmg` for your Mac (see the table above).
 2. Open it: double-click it in Finder, or run
    `open ~/Downloads/TupleNest_<version>_aarch64.dmg`. Typing the file's path

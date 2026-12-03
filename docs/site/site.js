@@ -1,15 +1,12 @@
 /* ============================================================================
    TupleNest site — shared behaviour
-   Nav (solid-on-scroll, mobile menu), live GitHub stars, OS detection for the
-   primary download button, FAQ accordion, scroll reveal, footer year.
+   Nav (solid-on-scroll, mobile menu), live GitHub stars, direct downloads for
+   the visitor's computer, copy buttons, FAQ accordion, scroll reveal, footer year.
    No third-party scripts, no analytics — the site ships nothing the app won't.
    ========================================================================== */
 (function () {
   "use strict";
   var REPO = "talaatmagdyx/TupleNest";
-  // The releases list, not /releases/latest: "latest" skips pre-releases, and
-  // every release so far is one.
-  var LATEST = "https://github.com/" + REPO + "/releases";
 
   /* ---- sticky nav: transparent over hero, solid after scroll ---- */
   var nav = document.querySelector("header.nav");
@@ -55,23 +52,83 @@
       .catch(function () {});
   }
 
-  /* ---- OS detection: label the primary download buttons ---- */
+  /* ---- downloads: detect the computer, link straight to its file ---- */
+  // Asset names carry the version, so the links come from the latest release.
+  // Without the API (offline, rate-limited) the download page keeps its static
+  // links and other pages' buttons go to the download page.
+  var SUFFIX = { "macOS arm": "_aarch64.dmg", "macOS x86": "_x64.dmg", "Windows x86": "_x64-setup.exe" };
   function detectOS() {
-    var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
-    var ua = navigator.userAgent || "";
-    p = p.toLowerCase(); ua = ua.toLowerCase();
+    var p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "").toLowerCase();
+    var ua = (navigator.userAgent || "").toLowerCase();
+    if (/iphone|ipad|android/.test(ua) || navigator.maxTouchPoints > 1 && p.indexOf("mac") > -1) return null;
     if (p.indexOf("mac") > -1 || ua.indexOf("mac os") > -1) return "macOS";
     if (p.indexOf("win") > -1 || ua.indexOf("windows") > -1) return "Windows";
     if (p.indexOf("linux") > -1 || ua.indexOf("linux") > -1) return "Linux";
-    return "macOS";
+    return null;
+  }
+  // ponytail: only Chromium reports the CPU; Safari and Firefox get Apple Silicon, the common case.
+  function detectArch() {
+    var d = navigator.userAgentData;
+    if (!d || !d.getHighEntropyValues) return Promise.resolve("arm");
+    return d.getHighEntropyValues(["architecture"]).then(function (v) { return v.architecture === "x86" ? "x86" : "arm"; }, function () { return "arm"; });
   }
   var os = detectOS();
-  document.querySelectorAll("[data-download]").forEach(function (el) {
-    var label = el.getAttribute("data-download-label");
-    el.textContent = label ? label.replace("%OS%", os) : "Download for " + os;
-    // Every OS points at the same GitHub Releases page — the assets live there,
-    // and it is the honest source of truth for what actually exists per platform.
-    if (!el.getAttribute("href")) el.setAttribute("href", LATEST);
+  var assets = null; // suffix -> {url, name, size}
+  var latest = fetch("https://api.github.com/repos/" + REPO + "/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (rel) {
+      if (!rel || !rel.assets) return;
+      assets = {};
+      document.querySelectorAll("[data-version]").forEach(function (el) { el.textContent = rel.tag_name; });
+      document.querySelectorAll("[data-asset]").forEach(function (a) {
+        var suf = a.getAttribute("data-asset");
+        var hit = rel.assets.filter(function (x) { return x.name.slice(-suf.length) === suf; })[0];
+        if (!hit) return;
+        assets[suf] = hit;
+        a.href = hit.browser_download_url;
+        var row = a.closest(".dlrow");
+        if (!row) return;
+        var n = row.querySelector("[data-name]"), z = row.querySelector("[data-size]");
+        if (n) n.textContent = hit.name;
+        if (z) z.textContent = Math.max(1, Math.round(hit.size / 1048576)) + " MB";
+      });
+      rel.assets.forEach(function (x) {
+        Object.keys(SUFFIX).forEach(function (k) { var suf = SUFFIX[k]; if (!assets[suf] && x.name.slice(-suf.length) === suf) assets[suf] = x; });
+      });
+    })
+    .catch(function () {});
+
+  detectArch().then(function (arch) {
+    var key = os + " " + (os === "macOS" ? arch : "x86");
+    var label = !os ? "All downloads" : os === "macOS" ? (arch === "arm" ? "macOS · Apple Silicon" : "macOS · Intel") : os;
+    document.querySelectorAll("[data-detected]").forEach(function (el) { el.textContent = os ? label : "not detected"; });
+    var block = os && document.querySelector('.dlos[data-os="' + os + '"]');
+    if (block) {
+      block.classList.add("mine");
+      var row = os === "macOS" ? block.querySelector('.dlrow[data-arch="' + arch + '"]') : block.querySelector(".dlrow");
+      if (row) row.classList.add("mine");
+    }
+    var buttons = document.querySelectorAll("[data-download]");
+    buttons.forEach(function (el) {
+      el.textContent = os ? "Download for " + os : "All downloads";
+      if (!SUFFIX[key]) el.setAttribute("href", "download.html#" + (os ? os.toLowerCase() : "platforms"));
+    });
+    if (!SUFFIX[key]) return;
+    latest.then(function () {
+      var hit = assets && assets[SUFFIX[key]];
+      buttons.forEach(function (el) { el.setAttribute("href", hit ? hit.browser_download_url : el.getAttribute("href") || "download.html#platforms"); });
+    });
+  });
+
+  /* ---- copy buttons ---- */
+  document.querySelectorAll("[data-copy]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      if (!navigator.clipboard) return;
+      navigator.clipboard.writeText(b.getAttribute("data-copy")).then(function () {
+        b.textContent = "Copied";
+        setTimeout(function () { b.textContent = "Copy"; }, 1500);
+      });
+    });
   });
 
   /* ---- FAQ accordion ---- */
