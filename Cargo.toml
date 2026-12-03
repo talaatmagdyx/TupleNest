@@ -25,7 +25,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 # The oldest Rust that compiles this. Cargo turns "too old" into one clear
 # line instead of a page of errors from a dependency nobody has heard of.
