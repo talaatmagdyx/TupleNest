@@ -3,7 +3,7 @@ import { enterKey, isMac, kbd } from "../lib/platform";
 import { SHORTCUTS } from "../lib/shortcuts";
 import { BrandMark, OfflineIcon, WarnIcon } from "../lib/icons";
 import { prettyJson } from "../lib/text";
-import { guardReason, guardTarget } from "../lib/sql";
+import { guardReason, guardTarget, writeReason } from "../lib/sql";
 import { lockWarning, type LockInfo, type SaferForm } from "../lib/locks";
 import type { Engine } from "../lib/engine";
 import { BUILD_SHA } from "../lib/build";
@@ -500,7 +500,7 @@ export function Guard(p: {
   // No env given means production, as it always has for this dialog.
   const env = p.env === undefined ? "prod" : p.env;
   const where = env === "prod" ? "production" : env ? env : "this";
-  const reason = guardReason(p.sql, env) ?? {
+  const reason = guardReason(p.sql, env) ?? writeReason(p.sql, env) ?? {
     verb: "statement",
     why: "It was flagged as one to confirm.",
   };

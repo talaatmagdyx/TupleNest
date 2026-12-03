@@ -99,6 +99,7 @@ import {
 import {
   coerceParam,
   dryRunVerb,
+  writeReason,
   endsTransaction,
   EXPORT_CAPS,
   formatSQL,
@@ -1393,7 +1394,7 @@ export default function App() {
           st.error = wrong;
           break;
         }
-        if (needsGuard(st.sql, env) && !(await askGuard(st.sql))) {
+        if ((needsGuard(st.sql, env) || writeReason(st.sql, env)) && !(await askGuard(st.sql))) {
           st.status = "declined";
           break;
         }

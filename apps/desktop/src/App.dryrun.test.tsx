@@ -160,6 +160,20 @@ describe("App — dry run: the result", () => {
     expect(ranQ()).toHaveLength(0);
   });
 
+  it("on prod a bounded dry run does not ask, but Run for real does", async () => {
+    const user = await connectTo("prod db");
+    await type(user, "delete from users where id < 4");
+    await user.click(dryRunButton()!);
+    await waitFor(() => expect(be.sent("pg_dry_run")).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: /^Run anyway$/ })).not.toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: "Run for real" }));
+    expect(await screen.findByText(/On production every write asks first/)).toBeInTheDocument();
+    expect(ranQ()).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: /^Run anyway$/ }));
+    await waitFor(() => expect(ranQ()).toHaveLength(1));
+  });
+
   it("is refused from a tab that does not own the open transaction", async () => {
     const user = await connectTo("local dev");
     await user.click(await screen.findByRole("button", { name: /Begin transaction/ }));
