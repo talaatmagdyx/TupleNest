@@ -68,7 +68,7 @@ describe("SavedList", () => {
   it("colours a prod pill differently — the point of the pill", () => {
     const { container } = render(<SavedList {...base} saved={[conn({ environment: "prod" })]} />);
     // The theme's danger token, so the badge follows light and dark.
-    expect(container.querySelector(".env-pill")).toHaveStyle({ color: "var(--tn-danger)" });
+    expect((container.querySelector(".env-pill") as HTMLElement).style.color).toBe("var(--tn-danger)");
   });
 
   it("marks the active card", () => {

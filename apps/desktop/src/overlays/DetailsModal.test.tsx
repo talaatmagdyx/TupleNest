@@ -73,12 +73,12 @@ describe("DetailsModal", () => {
         details={{ ...details, sections: [{ label: "Usage", rows: [{ k: "Scans", v: "0 — never used" }] }] }}
       />,
     );
-    expect(screen.getByText("0 — never used")).toHaveStyle({ color: "var(--tn-danger)" });
+    expect((screen.getByText("0 — never used") as HTMLElement).style.color).toBe("var(--tn-danger)");
   });
 
   it("leaves an ordinary value unstyled", () => {
     render(<DetailsModal {...base} />);
-    expect(screen.getByText("appuser")).not.toHaveStyle({ color: "var(--tn-danger)" });
+    expect((screen.getByText("appuser") as HTMLElement).style.color).not.toBe("var(--tn-danger)");
   });
 
   it.each(["sequence", "index", "view", "matview", "wat"])("titles a %s", (kind) => {
