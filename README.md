@@ -174,8 +174,11 @@ worst of them (an `UPDATE` or `DELETE` without a real `WHERE`, a `DROP` or a
 
 Other checks in the app:
 
-- **Type the name on prod and staging.** For the worst cases you must type
-  the target's name.
+- **Every write asks on prod and staging.** Any `INSERT`, `UPDATE` or
+  `DELETE` asks first, with one click. For the worst cases you must type the
+  target's name.
+- **A time limit on every query.** Set per connection, or per environment in
+  Settings; otherwise 60 s on prod and staging and 5 minutes elsewhere.
 - **Audit log on prod and staging.** Each statement is written to the audit log before it
   runs, and it isn't sent if that write fails.
 - **One owner per transaction.** A transaction belongs to the tab that opened

@@ -1674,7 +1674,9 @@ async fn sqlite_on_prod_is_read_only_and_audited_before_it_runs() {
 fn a_cancel_notification_names_its_request() {
     let line = |s: &str| cancelled_request(s);
     assert_eq!(
-        line(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"x"}}"#),
+        line(
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"x"}}"#
+        ),
         Some(json!(7))
     );
     assert_eq!(
@@ -1682,8 +1684,16 @@ fn a_cancel_notification_names_its_request() {
         Some(json!("a"))
     );
     // A request (it has an id), another notification, or junk: not a cancel.
-    assert_eq!(line(r#"{"jsonrpc":"2.0","id":3,"method":"notifications/cancelled","params":{"requestId":7}}"#), None);
-    assert_eq!(line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None);
+    assert_eq!(
+        line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"notifications/cancelled","params":{"requestId":7}}"#
+        ),
+        None
+    );
+    assert_eq!(
+        line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+        None
+    );
     assert_eq!(line("not json"), None);
 }
 
@@ -1694,7 +1704,8 @@ async fn requests_sent_while_one_runs_are_answered_in_order() {
     c.initialize().await;
     // Three lines at once: each still gets its own reply, in order.
     c.send(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).await;
-    c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}"#).await;
+    c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}"#)
+        .await;
     c.send(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#).await;
     assert_eq!(c.recv().await["id"], 2);
     assert_eq!(c.recv().await["id"], 3);
@@ -1730,7 +1741,11 @@ async fn live_a_cancel_from_the_client_stops_the_running_statement() {
         s.connection_upsert(&rec).unwrap();
         s.mcp_access_set("ro", McpAccess::ReadOnly).unwrap();
     }
-    let server = McpServer::new(store, Arc::new(MemoryStore::new()), Arc::new(super::backend::DriverConnector));
+    let server = McpServer::new(
+        store,
+        Arc::new(MemoryStore::new()),
+        Arc::new(super::backend::DriverConnector),
+    );
     let mut c = Client::start(server);
     c.initialize().await;
     c.send(
@@ -1741,7 +1756,8 @@ async fn live_a_cancel_from_the_client_stops_the_running_statement() {
     .await;
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     let started = std::time::Instant::now();
-    c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#).await;
+    c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#)
+        .await;
     let reply = tokio::time::timeout(std::time::Duration::from_secs(10), c.recv())
         .await
         .expect("the statement stopped soon after the cancel");

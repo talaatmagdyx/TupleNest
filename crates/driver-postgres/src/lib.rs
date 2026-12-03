@@ -998,7 +998,9 @@ impl PostgresSession {
         // ends with the rollback (to the savepoint, too). The statement
         // itself is held to the session's statement timeout.
         self.client
-            .batch_execute(&format!("{open}; SET LOCAL lock_timeout = '{DRY_RUN_LOCK_TIMEOUT}'"))
+            .batch_execute(&format!(
+                "{open}; SET LOCAL lock_timeout = '{DRY_RUN_LOCK_TIMEOUT}'"
+            ))
             .await
             .map_err(normalize_error)?;
         let ran = self
@@ -1018,7 +1020,11 @@ impl PostgresSession {
         // user's, it would also judge their earlier deferred work.
         let ran = match ran {
             Ok(done) if scope == DryRunScope::Transaction => {
-                match self.client.batch_execute("SET CONSTRAINTS ALL IMMEDIATE").await {
+                match self
+                    .client
+                    .batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
+                    .await
+                {
                     Ok(()) => Ok(done),
                     Err(e) => {
                         let mut e = normalize_error(e);

@@ -168,7 +168,10 @@ pub fn timeout_note(t: &SessionTimeout) -> Option<String> {
     } else {
         "To run it with no limit, use Run ▾ › Run without timeout."
     };
-    Some(format!("It ran longer than {} — {whence}. {way_round}", human(t.ms)))
+    Some(format!(
+        "It ran longer than {} — {whence}. {way_round}",
+        human(t.ms)
+    ))
 }
 
 #[cfg(test)]
@@ -208,7 +211,10 @@ mod tests {
     fn then_the_built_in_default() {
         let t = resolve(None, Some("dev"), &defaults());
         assert_eq!((t.ms, t.source), (300_000, TimeoutSource::Environment));
-        assert_eq!(resolve(None, Some("prod"), &EnvTimeouts::default()).ms, 60_000);
+        assert_eq!(
+            resolve(None, Some("prod"), &EnvTimeouts::default()).ms,
+            60_000
+        );
     }
 
     #[test]
@@ -225,7 +231,13 @@ mod tests {
 
     #[test]
     fn every_query_has_a_limit() {
-        for env in [Some("prod"), Some("staging"), Some("test"), Some("dev"), None] {
+        for env in [
+            Some("prod"),
+            Some("staging"),
+            Some("test"),
+            Some("dev"),
+            None,
+        ] {
             assert!(EnvTimeouts::default().for_env(env) > 0);
         }
     }
@@ -263,6 +275,8 @@ mod tests {
             .starts_with("It ran longer than 1.5 s — this connection's own statement timeout."));
         let short = resolve(Some(250), None, &defaults());
         assert!(timeout_note(&short).unwrap().contains("250 ms"));
-        assert!(timeout_note(&resolve(None, Some("dev"), &defaults())).unwrap().contains("300 s"));
+        assert!(timeout_note(&resolve(None, Some("dev"), &defaults()))
+            .unwrap()
+            .contains("300 s"));
     }
 }

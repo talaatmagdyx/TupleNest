@@ -1276,7 +1276,10 @@ mod tests {
         };
         for env in [Some("dev"), Some("test")] {
             assert!(!McpAccess::read_write_refused(&with(env, false)), "{env:?}");
-            assert!(McpAccess::read_write_refused(&with(env, true)), "{env:?} read-only");
+            assert!(
+                McpAccess::read_write_refused(&with(env, true)),
+                "{env:?} read-only"
+            );
         }
         // Untagged may well be production nobody tagged.
         for env in [Some("prod"), Some("staging"), None, Some(""), Some("qa")] {
