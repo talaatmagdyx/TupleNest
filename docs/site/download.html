@@ -10,7 +10,7 @@
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="site.css?v=4">
 <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
@@ -47,34 +47,65 @@
 <section class="hero sm">
   <div class="glow g1"></div>
   <div class="wrap">
-    <span class="tagpill"><span class="dot"></span> v0.1.0-beta.11 · Public Beta · August 2026</span>
+    <span class="tagpill"><span class="dot"></span> <span data-version>v0.2.2</span> · Stable · Free and open source</span>
     <h1>Download TupleNest.<br><em>Free forever.</em></h1>
-    <p class="sub">macOS, Windows, and Linux. Your platform is highlighted below. Every asset lives on the GitHub Releases page next to its checksum and signature.</p>
+    <p class="sub">One app for macOS, Windows and Linux. The button below starts the download for your computer straight away.</p>
     <div class="cta">
-      <a class="btn primary" data-download href="https://github.com/talaatmagdyx/TupleNest/releases">Download</a>
-      <a class="btn ghost" href="changelog.html">Release notes</a>
+      <a class="btn primary" data-download href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_aarch64.dmg">Download for macOS</a>
+      <a class="btn ghost" href="#platforms">Other computers</a>
     </div>
+    <p class="detected"><span class="dot"></span> For your computer: <b data-detected>macOS · Apple Silicon</b>. Not right? <a href="#platforms">Pick yours below</a>.</p>
   </div>
 </section>
 
 <!-- PLATFORM DOWNLOADS -->
-<section>
+<section id="platforms">
   <div class="wrap">
     <div class="kicker">Platform downloads</div>
-    <h2>Pick your platform</h2>
-    <p class="lede">Downloads open the latest GitHub release, which lists the exact assets built for each platform in this release.</p>
-    <div class="oscards">
-      <div class="oscard hl"><div class="osico">🍎</div><h3>macOS</h3><div class="meta">Apple Silicon &amp; Intel · macOS 10.15+</div>
-        <ul><li>aarch64.dmg (Apple Silicon) or x64.dmg (Intel)</li><li>Not notarized yet</li><li>One extra click on first launch — see below</li></ul>
-        <a class="btn primary" data-download data-download-label="Download for %OS%" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for macOS</a></div>
-      <div class="oscard"><div class="osico">🪟</div><h3>Windows</h3><div class="meta">64-bit · Windows 10/11 · WebView2</div>
-        <ul><li>.msi and .exe (NSIS)</li><li>Unsigned — SmartScreen warns once</li><li>“More info” → “Run anyway”</li></ul>
-        <a class="btn ghost" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for Windows</a></div>
-      <div class="oscard"><div class="osico">🐧</div><h3>Linux</h3><div class="meta">x86_64 · webkit2gtk · Ubuntu 22.04+</div>
-        <ul><li>.deb, .rpm &amp; AppImage</li><li><code class="inline">sudo apt install ./</code> the .deb</li><li>Or <code class="inline">chmod +x</code> the AppImage to run</li></ul>
-        <a class="btn ghost" href="https://github.com/talaatmagdyx/TupleNest/releases">Download for Linux</a></div>
+    <h2>Pick your computer</h2>
+    <p class="lede">Each button downloads the file directly. Yours is marked.</p>
+
+    <div class="dl">
+      <div class="dlos" id="macos" data-os="macOS">
+        <div class="dlhead">
+          <h3><svg class="osico" aria-hidden="true"><use href="os.svg#apple"/></svg> macOS <span class="pill this">This computer</span></h3>
+          <p>macOS 10.15 or later, Apple Silicon and Intel. A disk image: open it and drag TupleNest to Applications.</p>
+          <p class="note">Not notarized yet. On first launch click <b>Done</b>, then <b>System Settings › Privacy &amp; Security › Open Anyway</b>.</p>
+        </div>
+        <div class="dlrows">
+          <div class="dlrow" data-arch="arm"><div class="what"><b>Apple Silicon</b><span>M1 and later</span></div><code data-name>TupleNest_0.2.2_aarch64.dmg</code><span class="size" data-size>10 MB</span><a class="btn sm primary" data-asset="_aarch64.dmg" href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_aarch64.dmg">Download</a></div>
+          <div class="dlrow" data-arch="x86"><div class="what"><b>Intel</b><span>Intel Macs</span></div><code data-name>TupleNest_0.2.2_x64.dmg</code><span class="size" data-size>11 MB</span><a class="btn sm ghost" data-asset="_x64.dmg" href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_x64.dmg">Download</a></div>
+          <div class="dlrow brew"><div class="what"><b>Homebrew</b><span>Picks the right build for your Mac</span></div><code class="cmd"><span class="c">$</span> brew install --cask talaatmagdyx/tuplenest/tuplenest</code><button class="btn sm ghost" type="button" data-copy="brew install --cask talaatmagdyx/tuplenest/tuplenest">Copy</button></div>
+        </div>
+      </div>
+
+      <div class="dlos" id="windows" data-os="Windows">
+        <div class="dlhead">
+          <h3><svg class="osico" aria-hidden="true"><use href="os.svg#windows"/></svg> Windows <span class="pill this">This computer</span></h3>
+          <p>Windows 10 or 11, 64-bit. WebView2 is installed if it is missing.</p>
+          <p class="note">Not code-signed yet. If SmartScreen warns, click <b>More info › Run anyway</b>.</p>
+        </div>
+        <div class="dlrows">
+          <div class="dlrow"><div class="what"><b>Installer</b><span>Recommended</span></div><code data-name>TupleNest_0.2.2_x64-setup.exe</code><span class="size" data-size>8 MB</span><a class="btn sm primary" data-asset="_x64-setup.exe" href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_x64-setup.exe">Download</a></div>
+          <div class="dlrow"><div class="what"><b>MSI</b><span>For managed installs</span></div><code data-name>TupleNest_0.2.2_x64_en-US.msi</code><span class="size" data-size>11 MB</span><a class="btn sm ghost" data-asset="_x64_en-US.msi" href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_x64_en-US.msi">Download</a></div>
+        </div>
+      </div>
+
+      <div class="dlos" id="linux" data-os="Linux">
+        <div class="dlhead">
+          <h3><svg class="osico" aria-hidden="true"><use href="os.svg#linux"/></svg> Linux <span class="pill this">This computer</span></h3>
+          <p>x86-64 with glibc 2.35 or newer and <code class="inline">webkit2gtk-4.1</code>: Ubuntu 22.04+, Debian 12+, Fedora 36+.</p>
+          <p class="note">Saving passwords needs a keyring such as GNOME Keyring or KWallet.</p>
+        </div>
+        <div class="dlrows">
+          <div class="dlrow"><div class="what"><b>.deb</b><span>Debian, Ubuntu</span></div><code data-name>TupleNest_0.2.2_amd64.deb</code><span class="size" data-size>12 MB</span><a class="btn sm primary" data-asset="_amd64.deb" href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_amd64.deb">Download</a></div>
+          <div class="dlrow"><div class="what"><b>.rpm</b><span>Fedora, RHEL, openSUSE</span></div><code data-name>TupleNest-0.2.2-1.x86_64.rpm</code><span class="size" data-size>12 MB</span><a class="btn sm ghost" data-asset=".x86_64.rpm" href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest-0.2.2-1.x86_64.rpm">Download</a></div>
+          <div class="dlrow"><div class="what"><b>AppImage</b><span>Any distribution</span></div><code data-name>TupleNest_0.2.2_amd64.AppImage</code><span class="size" data-size>86 MB</span><a class="btn sm ghost" data-asset="_amd64.AppImage" href="https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_amd64.AppImage">Download</a></div>
+        </div>
+      </div>
     </div>
-    <div class="callout warn" style="margin-top:26px"><b>Why the warnings?</b> macOS notarization and a Windows code-signing certificate are a funding matter, not a trust matter. Until then, first launch needs one extra click on macOS and Windows — and every file is checksummed, and every one except the macOS <code class="inline">.dmg</code> is signed with minisign, so you can verify it yourself.</div>
+
+    <p class="lede" style="margin-top:22px">Checksums, signatures and older versions are on the <a href="https://github.com/talaatmagdyx/TupleNest/releases/latest">GitHub release page</a>; <a href="#verify">verify a download</a> below.</p>
   </div>
 </section>
 
@@ -98,7 +129,7 @@
 </section>
 
 <!-- VERIFY -->
-<section>
+<section id="verify">
   <div class="wrap">
     <div class="kicker">Verify your download</div>
     <h2>Trust, then verify</h2>
@@ -129,19 +160,20 @@ minisign -Vm &lt;artifact&gt; -P &lt;public-key&gt;</pre></div>
     <div class="kicker">Installation</div>
     <h2>Install &amp; first launch</h2>
     <div class="grid3" style="margin-top:22px">
-      <div class="card"><h3>🍎 macOS</h3>
+      <div class="card"><h3 class="oshead"><svg class="osico" aria-hidden="true"><use href="os.svg#apple"/></svg> macOS</h3>
         <ul>
           <li>Pick the right file: <code class="inline">aarch64.dmg</code> for Apple Silicon (M1 and later), <code class="inline">x64.dmg</code> for Intel. Apple menu → About This Mac shows which you have.</li>
           <li>Double-click the .dmg (or <code class="inline">open</code> it in Terminal), then drag TupleNest to Applications</li>
+          <li>Or with Homebrew, instead of the steps above: <code class="inline">brew install --cask talaatmagdyx/tuplenest/tuplenest</code></li>
           <li>Open it. macOS says it <b>“could not verify TupleNest is free of malware”</b>, because the app is not notarized. Click <b>Done</b>, not Move to Trash.</li>
           <li>System Settings → Privacy &amp; Security → scroll down → <b>Open Anyway</b>, and confirm. From then on it opens normally.</li>
           <li>Or, in one step (also fixes a “damaged” message):<br><code class="inline">xattr -dr com.apple.quarantine /Applications/TupleNest.app</code></li>
           <li>Already moved it to the Trash? Right-click it there → <b>Put Back</b>.</li>
-          <li>Uninstall: move the app to Trash</li>
+          <li>Uninstall: move the app to Trash, or <code class="inline">brew uninstall --cask tuplenest</code></li>
         </ul></div>
-      <div class="card"><h3>🪟 Windows</h3>
+      <div class="card"><h3 class="oshead"><svg class="osico" aria-hidden="true"><use href="os.svg#windows"/></svg> Windows</h3>
         <ul><li>Run the .msi or .exe installer</li><li>SmartScreen: <b>More info</b> → <b>Run anyway</b></li><li>Requires WebView2 — bundled on Win 11; on Win 10 the installer downloads it, so that machine needs internet during install</li><li>Uninstall: Apps &amp; features</li></ul></div>
-      <div class="card"><h3>🐧 Linux</h3>
+      <div class="card"><h3 class="oshead"><svg class="osico" aria-hidden="true"><use href="os.svg#linux"/></svg> Linux</h3>
         <ul><li>.deb: <code class="inline">sudo apt install ./TupleNest_*_amd64.deb</code></li><li>.rpm: <code class="inline">sudo dnf install ./TupleNest-*.x86_64.rpm</code></li><li>AppImage: <code class="inline">chmod +x</code> then run it; needs <code class="inline">libfuse2</code></li><li>Start it from the app menu, or run <code class="inline">tuplenest-desktop</code></li><li>Uninstall: <code class="inline">sudo apt remove tuple-nest</code> (or <code class="inline">dnf remove</code>)</li></ul></div>
     </div>
   </div>
@@ -182,7 +214,7 @@ npm run build:app -- --bundles app</pre></div>
       <tr><td>Stable</td><td class="how">Full releases marked “latest”. The updater targets these.</td><td class="how">Yes</td></tr>
       <tr><td>Beta</td><td class="how">Pre-releases (a hyphen in the tag, e.g. <code class="inline">v0.1.0-beta.11</code>). Not “latest”, so stable users are never pushed a beta.</td><td class="how">Manual — download &amp; reinstall</td></tr>
     </table>
-    <div class="callout" style="margin-top:20px">The app refuses an update advertised below a compiled-in minimum version (anti-rollback). During the beta, updates are delivered by downloading the newer build; the auto-updater targets stable “latest” releases only.</div>
+    <div class="callout" style="margin-top:20px">The app refuses an update advertised below a compiled-in minimum version (anti-rollback). From 0.2.0 on, the app checks for the latest stable release and installs it after verifying its signature. Betas never see in-app updates; to leave one, download the latest release once.</div>
   </div>
 </section>
 
@@ -193,6 +225,9 @@ npm run build:app -- --bundles app</pre></div>
     <h2>Previous releases</h2>
     <table style="margin-top:20px">
       <tr><th>Version</th><th>Date</th><th>Notes</th><th>Downloads</th></tr>
+      <tr><td>v0.2.2</td><td class="how">Dec 2026</td><td class="how">Run the statement at the cursor or a script; quicker results grid; tabs and .sql files that stay</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.2">Release ↗</a></td></tr>
+      <tr><td>v0.2.1</td><td class="how">Nov 2026</td><td class="how">First in-app update: dry run for writes, lock warnings, compare two plans</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.1">Release ↗</a></td></tr>
+      <tr><td>v0.2.0</td><td class="how">Nov 2026</td><td class="how">First stable release</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.0">Release ↗</a></td></tr>
       <tr><td>v0.1.0-beta.11</td><td class="how">Aug 2026</td><td class="how">Streamed export with progress and cancel; the editor wraps and indents</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.0-beta.11">Release ↗</a></td></tr>
       <tr><td>v0.1.0-beta.10</td><td class="how">Jul 2026</td><td class="how">Plan reader: four false claims removed from the insights panel</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.0-beta.10">Release ↗</a></td></tr>
       <tr><td>v0.1.0-beta.9</td><td class="how">Jul 2026</td><td class="how">Streaming CSV import, node-by-node plan diff, generated migration DDL</td><td class="how"><a href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.0-beta.9">Release ↗</a></td></tr>
@@ -242,6 +277,6 @@ npm run build:app -- --bundles app</pre></div>
   </div>
 </footer>
 
-<script src="site.js" defer></script>
+<script src="site.js?v=4" defer></script>
 </body>
 </html>

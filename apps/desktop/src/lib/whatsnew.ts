@@ -9,6 +9,32 @@
 export type NewsItem = { icon: string; title: string; text: string; tone: "accent" | "info" | "success" | "warn" };
 
 export const RELEASE_NOTES: Record<string, NewsItem[]> = {
+  "0.2.2": [
+    {
+      icon: "▶",
+      title: "Run the statement at the cursor, or a script",
+      text: "⌘↵ runs the statement under the cursor; ⇧⌘↵ runs every statement in order and stops at the first error.",
+      tone: "accent",
+    },
+    {
+      icon: "▦",
+      title: "A faster results grid",
+      text: "Filter every loaded row, pin columns, and copy rows as CSV, Markdown or INSERT statements.",
+      tone: "info",
+    },
+    {
+      icon: "◇",
+      title: "Safer on production",
+      text: "A warning before a query that would scan a huge table, a default timeout per environment, and a notification when a long query finishes.",
+      tone: "success",
+    },
+    {
+      icon: "▤",
+      title: "Tabs and files that stay",
+      text: "Tabs reopen after a restart, can be renamed, and save to or open from .sql files. Export a data dictionary as Markdown or HTML.",
+      tone: "info",
+    },
+  ],
   "0.2.1": [
     {
       icon: "◇",

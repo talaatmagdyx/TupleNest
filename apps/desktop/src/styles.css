@@ -195,6 +195,9 @@
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body, #root { height: 100%; }
+/* The window is hidden (macOS keeps the app running): draw nothing, so WebKit
+   can drop the rendered layers. See hideWindow in App.tsx. */
+.tn-asleep #root { display: none; }
 body {
   font: 13px/1.45 var(--tn-sans);
   color: var(--tn-tp);
