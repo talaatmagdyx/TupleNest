@@ -936,10 +936,11 @@ impl McpAccess {
         Self::parse(s).unwrap_or(McpAccess::Off)
     }
 
-    /// Is read and write withheld from this profile? Prod and staging, and a
-    /// profile the user marked read-only.
+    /// Is read and write withheld from this profile? Everything but a dev or
+    /// test profile: prod, staging, an untagged one (which may well be a
+    /// production database nobody tagged), and one marked read-only.
     pub fn read_write_refused(profile: &ConnectionRecord) -> bool {
-        profile.read_only || matches!(profile.environment.as_deref(), Some("prod" | "staging"))
+        profile.read_only || !matches!(profile.environment.as_deref(), Some("dev" | "test"))
     }
 
     /// The access that applies now. A profile set to read and write and later
@@ -1264,6 +1265,27 @@ mod tests {
             "dark"
         );
         assert!(store.connection_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn read_write_for_ai_tools_is_only_for_dev_and_test() {
+        let with = |env: Option<&str>, read_only: bool| ConnectionRecord {
+            environment: env.map(str::to_owned),
+            read_only,
+            ..sample_connection("c", "c")
+        };
+        for env in [Some("dev"), Some("test")] {
+            assert!(!McpAccess::read_write_refused(&with(env, false)), "{env:?}");
+            assert!(McpAccess::read_write_refused(&with(env, true)), "{env:?} read-only");
+        }
+        // Untagged may well be production nobody tagged.
+        for env in [Some("prod"), Some("staging"), None, Some(""), Some("qa")] {
+            assert!(McpAccess::read_write_refused(&with(env, false)), "{env:?}");
+            assert_eq!(
+                McpAccess::effective(McpAccess::ReadWrite, &with(env, false)),
+                McpAccess::ReadOnly
+            );
+        }
     }
 
     fn sample_connection(id: &str, name: &str) -> ConnectionRecord {

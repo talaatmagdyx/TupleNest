@@ -29,6 +29,13 @@ pub trait Session: Send {
         request: QueryRequest,
         sink: &dyn BatchSink,
     ) -> Result<ExecutionSummary, Box<DriverError>>;
+
+    /// Stops this session's running statement without waiting for it: the
+    /// same handle the window's Cancel uses. None where there is nothing to
+    /// cancel through (a test fake).
+    fn cancel_handle(&self) -> Option<crate::engine::CancelHandle> {
+        None
+    }
 }
 
 #[async_trait]
@@ -54,6 +61,10 @@ impl Session for DriverSession {
         sink: &dyn BatchSink,
     ) -> Result<ExecutionSummary, Box<DriverError>> {
         DatabaseSession::execute(&mut self.session, request, sink).await
+    }
+
+    fn cancel_handle(&self) -> Option<crate::engine::CancelHandle> {
+        Some(self.session.cancel_handle())
     }
 }
 
