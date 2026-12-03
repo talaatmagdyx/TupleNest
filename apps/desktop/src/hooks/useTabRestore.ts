@@ -91,14 +91,22 @@ export function useTabRestore(p: {
 
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDropped = useRef(0);
+  /** What is on disk as far as this window knows: the snapshot last written,
+   *  or the one shown once restoring finished. A write of the same thing is
+   *  skipped, so a launch or a close with nothing changed writes nothing. */
+  const lastSaved = useRef<string | null>(null);
 
   const flush = useCallback(async () => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     const l = latest.current;
     if (!l.ready || !l.enabled) return;
+    const snapshot = toSnapshot(l.tabs, l.activeTab);
+    const key = JSON.stringify(snapshot);
+    if (key === lastSaved.current) return;
     try {
-      const r = await saveOpenTabs(toSnapshot(l.tabs, l.activeTab));
+      const r = await saveOpenTabs(snapshot);
+      lastSaved.current = key;
       // Said once when the caps start biting, not on every keystroke after.
       if (r.dropped > 0 && r.dropped !== lastDropped.current) {
         notify(`Only the ${plural(r.kept, "newest tab")} will reopen after a restart`);
@@ -111,6 +119,12 @@ export function useTabRestore(p: {
 
   useEffect(() => {
     if (!ready || !enabled) return;
+    // The first render after restoring shows what was just read: there is
+    // nothing to write yet.
+    if (lastSaved.current === null) {
+      lastSaved.current = JSON.stringify(toSnapshot(tabs, activeTab));
+      return;
+    }
     timer.current = setTimeout(() => void flush(), SAVE_DEBOUNCE_MS);
     return () => {
       if (timer.current) clearTimeout(timer.current);
