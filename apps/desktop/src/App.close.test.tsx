@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
@@ -277,5 +277,59 @@ describe("App — closing the window with an open transaction", () => {
     await connected();
     const e = await closeRequest();
     expect(e.preventDefault).not.toHaveBeenCalled();
+  });
+});
+
+describe("App — closing the window on a Mac keeps the app running", () => {
+  /* isMac() reads navigator.platform on every call, so pretending to be a Mac
+     for these tests only is a property swap. */
+  let platform: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    platform = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), "platform");
+    Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+  });
+  afterEach(() => {
+    delete (navigator as unknown as Record<string, unknown>).platform;
+    if (platform) Object.defineProperty(Object.getPrototypeOf(navigator), "platform", platform);
+  });
+
+  const closeRequest = async () => {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const w = getCurrentWindow() as unknown as {
+      onCloseRequested: { mock: { calls: [(e: { preventDefault: () => void }) => void][] } };
+      hide: ReturnType<typeof vi.fn>;
+      destroy: ReturnType<typeof vi.fn>;
+    };
+    const calls = w.onCloseRequested.mock.calls;
+    const handler = calls[calls.length - 1]?.[0];
+    expect(handler, "App never registered an onCloseRequested handler").toBeDefined();
+    const e = { preventDefault: vi.fn() };
+    await act(async () => void handler(e));
+    return { e, w };
+  };
+
+  it("hides the window instead of closing it when there is nothing to settle", async () => {
+    await connected();
+    const { e, w } = await closeRequest();
+    expect(e.preventDefault).toHaveBeenCalled();
+    // The page stops being drawn first, then the window hides a frame later.
+    expect(document.documentElement).toHaveClass("tn-asleep");
+    await waitFor(() => expect(w.hide).toHaveBeenCalled());
+    expect(w.destroy).not.toHaveBeenCalled();
+    // Shown again: drawn again.
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(document.documentElement).not.toHaveClass("tn-asleep");
+  });
+
+  it("still settles an open transaction first, and says close, not quit", async () => {
+    const user = await connected();
+    await user.click(await screen.findByRole("button", { name: /Begin transaction/ }));
+    await waitFor(() => expect(be.sent("pg_begin")).toHaveLength(1));
+    const { e, w } = await closeRequest();
+    expect(e.preventDefault).toHaveBeenCalled();
+    expect(w.hide).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /Rollback & close/ }));
+    await waitFor(() => expect(w.hide).toHaveBeenCalled());
+    expect(w.destroy).not.toHaveBeenCalled();
   });
 });
