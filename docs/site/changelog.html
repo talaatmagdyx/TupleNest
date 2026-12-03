@@ -10,7 +10,7 @@
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="site.css?v=4">
 <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
@@ -58,7 +58,72 @@
     <div class="kicker">Current release</div>
     <div class="release" style="border-color:var(--line2)">
       <div class="rhead">
-        <h3>v0.1.0-beta.11</h3><span class="pill beta">Public Beta</span><span class="date">August 2026</span>
+        <h3>v0.2.2</h3><span class="pill ok">Latest</span><span class="date">December 2026</span>
+      </div>
+      <p style="color:var(--dim);margin-bottom:6px">Runs the statement at the cursor or a whole script, makes the results grid quicker to work with, keeps tabs and <code class="inline">.sql</code> files across restarts, and adds guard rails for heavy and long-running queries on production.</p>
+      <h4 class="add">Highlights</h4>
+      <ul>
+        <li><b>Run the statement at the cursor</b> with ⌘↵ (Ctrl+Enter), or <b>Run script</b> with ⇧⌘↵: every statement in order, stopping at the first error, each one still guarded and audited.</li>
+        <li><b>Heavy-query warning on prod.</b> A query the planner expects to scan more than 10 million rows asks first, using plain <code class="inline">EXPLAIN</code>, never <code class="inline">ANALYZE</code>.</li>
+        <li><b>A default statement timeout per environment</b>, and a notification when a long query finishes in the background.</li>
+        <li><b>Results grid:</b> quick filter across every loaded row, pinned columns, and copy as CSV, Markdown or <code class="inline">INSERT</code>.</li>
+        <li><b>Tabs reopen after a restart</b>, can be renamed, and save and open <code class="inline">.sql</code> files.</li>
+        <li><b>Install with Homebrew</b> on macOS — see <a href="download.html">Download</a>.</li>
+      </ul>
+      <div class="cta" style="margin-top:20px">
+        <a class="btn sm primary" href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.2">GitHub release ↗</a>
+        <a class="btn sm ghost" href="download.html">Download</a>
+      </div>
+    </div>
+    </div>
+  </div>
+</section>
+
+<!-- HISTORY -->
+<section class="tight">
+  <div class="wrap">
+    <div class="kicker">History</div>
+
+    <div class="release">
+      <div class="rhead">
+        <h3>v0.2.1</h3><span class="pill ok">Stable</span><span class="date">November 2026</span>
+      </div>
+      <p style="color:var(--dim);margin-bottom:6px">The first release offered as an in-app update. It makes writes and schema changes safer to try, and lets the assistant read a plan or a result’s shape without ever seeing a row.</p>
+      <h4 class="add">Highlights</h4>
+      <ul>
+        <li><b>Dry run for writes:</b> run one <code class="inline">INSERT</code>, <code class="inline">UPDATE</code> or <code class="inline">DELETE</code> inside a transaction that is always rolled back.</li>
+        <li><b>Lock warnings for schema changes</b> on PostgreSQL prod and staging.</li>
+        <li><b>Compare two plans</b> in the Explain view, and ask the assistant about a plan or a result.</li>
+        <li><b>Assistant and MCP limits by environment</b>, and a preview of exactly what will be sent.</li>
+        <li><b>Export and import connection profiles</b>, without secrets.</li>
+      </ul>
+      <div class="cta" style="margin-top:20px">
+        <a class="btn sm primary" href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.1">GitHub release ↗</a>
+        
+      </div>
+    </div>
+
+    <div class="release">
+      <div class="rhead">
+        <h3>v0.2.0</h3><span class="pill ok">Stable</span><span class="date">November 2026</span>
+      </div>
+      <p style="color:var(--dim);margin-bottom:6px">The first stable release. Every earlier one was a pre-release; from here on, new versions arrive as signed in-app updates.</p>
+      <h4 class="add">Highlights</h4>
+      <ul>
+        <li><b>Read-only stays read-only</b>, even through a failed transaction’s <code class="inline">COMMIT</code>.</li>
+        <li><b>A transaction belongs to its tab</b>, typed <code class="inline">COMMIT</code> and <code class="inline">ROLLBACK</code> included.</li>
+        <li><b>CSV import never changes a value</b>: it stops at the first one it would alter.</li>
+        <li><b>The guard asks on every connection</b> before the worst statements, and staging is audited like prod.</li>
+      </ul>
+      <div class="cta" style="margin-top:20px">
+        <a class="btn sm primary" href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.0">GitHub release ↗</a>
+        
+      </div>
+    </div>
+
+    <div class="release">
+      <div class="rhead">
+        <h3>v0.1.0-beta.11</h3><span class="pill beta">Beta</span><span class="date">August 2026</span>
       </div>
       <p style="color:var(--dim);margin-bottom:6px">Exporting a large result no longer freezes the app, and the editor stops fighting long queries.</p>
 
@@ -86,14 +151,6 @@
         <a class="btn sm primary" href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.0-beta.11">GitHub release ↗</a>
         <a class="btn sm ghost" href="download.html">Download</a>
       </div>
-    </div>
-  </div>
-</section>
-
-<!-- HISTORY -->
-<section class="tight">
-  <div class="wrap">
-    <div class="kicker">History</div>
 
     <div class="release">
       <div class="rhead">
@@ -327,11 +384,11 @@
     <h2>What's supported</h2>
     <table style="margin-top:16px">
       <tr><th>Topic</th><th>Policy</th></tr>
-      <tr><td>Supported versions</td><td class="how">The current beta line receives fixes.</td></tr>
-      <tr><td>Security fixes</td><td class="how">Prioritized by severity and shipped as a new beta/patch.</td></tr>
-      <tr><td>Beta support</td><td class="how">Best-effort during the public beta; report issues on GitHub.</td></tr>
-      <tr><td>Upgrade expectations</td><td class="how">Betas are installed by downloading the newer build; the auto-updater targets stable “latest”.</td></tr>
-      <tr><td>Compatibility</td><td class="how">The app version stays numeric (0.1.0); the beta lives in the release tag.</td></tr>
+      <tr><td>Supported versions</td><td class="how">The latest 0.2.x release receives fixes.</td></tr>
+      <tr><td>Security fixes</td><td class="how">Prioritized by severity and shipped as a patch release.</td></tr>
+      <tr><td>Support</td><td class="how">Best-effort; report issues on GitHub.</td></tr>
+      <tr><td>Upgrade expectations</td><td class="how">From 0.2.0 on, the app offers each new release as a signed in-app update. Earlier betas need one manual download.</td></tr>
+      <tr><td>Compatibility</td><td class="how">Versions follow SemVer; 0.x minor releases may change behaviour, and the changelog says how.</td></tr>
     </table>
     <div class="callout info" style="margin-top:20px">Prefer to follow along automatically? Watch the repository or the <a href="https://github.com/talaatmagdyx/TupleNest/releases.atom">Releases RSS feed</a> — there's no marketing signup.</div>
   </div>
@@ -352,6 +409,6 @@
   </div>
 </footer>
 
-<script src="site.js" defer></script>
+<script src="site.js?v=4" defer></script>
 </body>
 </html>

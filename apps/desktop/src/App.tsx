@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { kbd } from "./lib/platform";
+import { isMac, kbd } from "./lib/platform";
 import { errText } from "./lib/text";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -14,7 +14,6 @@ import StatusBar from "./app-shell/StatusBar";
 import ActivityRail, { type RailView } from "./app-shell/ActivityRail";
 import Welcome from "./app-shell/Welcome";
 import SavedList from "./connections/SavedList";
-import ConnectionForm from "./connections/ConnectionForm";
 import ExplorerTree from "./explorer/ExplorerTree";
 import TabsBar, { queryTabId } from "./editor/TabsBar";
 import QueryPanel, { type ChartDatum, type ResultTab } from "./editor/QueryPanel";
@@ -42,17 +41,14 @@ import { MAX_BARS, chartSubtitle, chartTitle, pickChartColumns } from "./lib/cha
 import type { Pane as IntelPane } from "./overlays/IntelModal";
 import type { ObjectDetails } from "./overlays/DetailsModal";
 import { HAS_STRUCTURE, loadStructure, type TableStructure } from "./lib/structure";
-import HistoryPage from "./pages/HistoryPage";
-import SavedPage from "./pages/SavedPage";
 import { FIRST_TAB, useQueryTabs } from "./hooks/useQueryTabs";
 import { useTabRestore } from "./hooks/useTabRestore";
 import { useSearch } from "./hooks/useSearch";
 import { useHealth } from "./hooks/useHealth";
 import { useConnectionForm, timeoutMs, parseSsh } from "./hooks/useConnectionForm";
 import { matchShortcut } from "./lib/shortcuts";
-import AssistantPanel, { type AssistantRequest } from "./assistant/AssistantPanel";
+import type { AssistantRequest } from "./assistant/AssistantPanel";
 import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
-import AssistantSettings from "./settings/AssistantSettings";
 import { isCancelled, isConnectionLost, isNotRolledBack, resultSummary, useQuery } from "./hooks/useQuery";
 import { useRunNotifier } from "./hooks/useRunNotifier";
 import { NotifySettings } from "./settings/NotifySettings";
@@ -81,6 +77,7 @@ import {
   HealthModal,
   ImportModal,
   IntelModal,
+  lazyModal,
   MonitorModal,
   PartitionsModal,
   PastePlanModal,
@@ -88,8 +85,6 @@ import {
   SearchModal,
 } from "./overlays/lazy";
 import { UpdateToast } from "./overlays/Overlays";
-import { McpSection } from "./settings/McpSection";
-import { ShareSection } from "./settings/ShareSection";
 import { needsPassword } from "./lib/share";
 import { ParamPrompt } from "./overlays/Overlays";
 import {
@@ -115,7 +110,6 @@ import {
 import { stepTabName } from "./lib/locks";
 import { estimate, heavyCandidate, isHeavy, shouldPrecheck, type HeavyEstimate } from "./lib/heavy";
 import { useRunSettings } from "./hooks/useRunSettings";
-import RunSettingsGroup from "./settings/RunSettingsGroup";
 import type {
   AppInfo,
   ConnectionRecord,
@@ -167,6 +161,37 @@ const PASSWORD_PROMPT =
  *  the window. Ten thousand rows is already far more than anyone pastes
  *  anywhere; the count in the toast says when it capped. */
 const COPY_ROW_CAP = 10_000;
+
+/* Not on the first screen, so not in the start-up bundle: each loads the
+   first time it is shown. See overlays/lazy.tsx for why not React.lazy. */
+const ConnectionForm = lazyModal(() => import("./connections/ConnectionForm"));
+const HistoryPage = lazyModal(() => import("./pages/HistoryPage"));
+const SavedPage = lazyModal(() => import("./pages/SavedPage"));
+const AssistantPanel = lazyModal(() => import("./assistant/AssistantPanel"));
+const AssistantSettings = lazyModal(() => import("./settings/AssistantSettings"));
+const McpSection = lazyModal(async () => ({ default: (await import("./settings/McpSection")).McpSection }));
+const ShareSection = lazyModal(async () => ({ default: (await import("./settings/ShareSection")).ShareSection }));
+const RunSettingsGroup = lazyModal(() => import("./settings/RunSettingsGroup"));
+
+/**
+ * Hide the window, keeping the app running (macOS).
+ *
+ * The page stops being drawn first. A hidden WKWebView keeps its rendered
+ * layers, and they grew from about 43 MB to 64–85 MB once the window was
+ * ordered out; with `#root` not displayed there is nothing to keep. React and
+ * every piece of state stay as they are, and the page is drawn again when the
+ * window becomes visible (see the `visibilitychange` effect in App).
+ */
+async function hideWindow() {
+  document.documentElement.classList.add("tn-asleep");
+  // Let WebKit draw that empty frame first: once the window is hidden it
+  // draws nothing more, and would keep the last frame's layers.
+  await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  await getCurrentWindow().hide();
+}
+
+/** How long after start-up the update check waits. Tests check at once. */
+const UPDATE_CHECK_DELAY_MS = import.meta.env.MODE === "test" ? 0 : 8000;
 
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -1638,6 +1663,19 @@ export default function App() {
   }, [inTx]);
   const [closing, setClosing] = useState(false);
 
+  // Draw the page again when the hidden window comes back (see hideWindow).
+  useEffect(() => {
+    const wake = () => {
+      if (!document.hidden) document.documentElement.classList.remove("tn-asleep");
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
+  }, []);
+
   useEffect(() => {
     const win = getCurrentWindow();
     const stop = win.onCloseRequested(async (e) => {
@@ -1645,11 +1683,17 @@ export default function App() {
       // what is on screen now is what reopens. A pending debounced write
       // would otherwise die with the window.
       await flushTabsRef.current();
+      // On a Mac the red X hides the window and the app keeps running, as Mac
+      // apps do, so clicking the Dock icon brings it back at once instead of
+      // starting cold. Nothing is lost by hiding, so unsaved files need no
+      // prompt; ⌘Q still quits. An open transaction is still settled first:
+      // it must not sit holding locks in a window nobody can see.
+      const keepRunning = isMac();
       // Unsaved .sql files next, in the same prompt-before-quitting path
       // rather than a second one: losing a file's edits is decided before
       // the transaction is.
       const unsaved = dirtyFilesRef.current;
-      if (unsaved.length > 0) {
+      if (!keepRunning && unsaved.length > 0) {
         const list = unsaved.length === 1 ? unsaved[0] : `${unsaved.length} files (${unsaved.slice(0, 3).join(", ")}${unsaved.length > 3 ? ", …" : ""})`;
         // With tabs reopening, the text is not lost, only not in the file.
         const question = restoreOnRef.current
@@ -1671,7 +1715,13 @@ export default function App() {
       const open =
         inTxRef.current ||
         (connectedRef.current && (await invoke<boolean>("pg_in_transaction").catch(() => false)));
-      if (!open) return;
+      if (!open) {
+        if (keepRunning) {
+          e.preventDefault();
+          await hideWindow();
+        }
+        return;
+      }
       e.preventDefault();
       setClosing(true);
       setOverlay("txPrompt");
@@ -1685,7 +1735,10 @@ export default function App() {
    *  onCloseRequested again and we would prompt about a transaction the user
    *  has just finished deciding. */
   const finishClose = useCallback(async () => {
-    await getCurrentWindow().destroy();
+    setClosing(false);
+    setOverlay(null);
+    if (isMac()) await hideWindow();
+    else await getCurrentWindow().destroy();
   }, []);
 
   const commitAndDisconnect = useCallback(async () => {
@@ -2274,7 +2327,9 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    // Not during start-up: the check is a TLS round trip to GitHub, and the
+    // window has better things to do in its first seconds than wait on it.
+    const timer = setTimeout(() => void (async () => {
       try {
         const up = await check();
         if (!up || cancelled) return;
@@ -2288,9 +2343,10 @@ export default function App() {
         // No endpoint configured, offline, or a dev build — never bother the
         // user about a failed update check.
       }
-    })();
+    })(), UPDATE_CHECK_DELAY_MS);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, []);
 

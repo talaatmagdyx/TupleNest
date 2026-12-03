@@ -43,6 +43,15 @@ struct AppInfo {
 
 #[tauri::command]
 fn app_get_info(app: tauri::AppHandle) -> AppInfo {
+    // The UI's first call on mount: how long until the frontend was running.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::info!(
+            component = "app",
+            ms = since_start_ms() as u64,
+            "ui running"
+        )
+    });
     let pkg = app.package_info();
     AppInfo {
         name: pkg.name.clone(),
@@ -504,6 +513,29 @@ async fn copy_rows_text(app: tauri::AppHandle, spec: pg::CopyRowsSpec) -> Result
 }
 
 /// Show, restore and focus the main window.
+/// Shows the main window filling the screen.
+///
+/// The window is declared hidden and unmaximized in tauri.conf.json, and sized
+/// here instead. On macOS, `maximized: true` runs the zoom animation on the
+/// main thread before the page may start loading, which cost about 350 ms of
+/// every launch. Setting the frame to the screen's work area looks the same
+/// and costs nothing. Elsewhere maximizing is cheap and is the native state.
+fn show_main_window_full<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    if let Ok(Some(m)) = w.current_monitor() {
+        let area = m.work_area();
+        let _ = w.set_position(area.position);
+        let _ = w.set_size(area.size);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = w.maximize();
+    let _ = w.show();
+}
+
 fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -626,7 +658,15 @@ fn worker_threads(cores: usize) -> usize {
     cores.clamp(2, 4)
 }
 
+/// When `main` started, for the start-up timings in the log.
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn since_start_ms() -> u128 {
+    STARTED.get().map_or(0, |t| t.elapsed().as_millis())
+}
+
 fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
     // `tuplenest-desktop mcp`: an MCP server on stdin/stdout for AI tools —
     // no window, no WebView, no Tauri app at all. See `mcp`.
     if std::env::args().nth(1).as_deref() == Some(mcp::SUBCOMMAND) {
@@ -695,6 +735,7 @@ fn main() {
         // lists or removes them. The frontend sends only timing and counts.
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            show_main_window_full(app.handle());
             // A click on a notification brings the window back: that is the
             // only thing anyone clicking "Query finished" wants. Reported by
             // the OS as far as it reports clicks (on Windows, only while the
@@ -721,6 +762,7 @@ fn main() {
             tracing::info!(
                 component = "app",
                 version = env!("CARGO_PKG_VERSION"),
+                ms = since_start_ms() as u64,
                 "TupleNest starting"
             );
 
@@ -734,6 +776,7 @@ fn main() {
                 tuplenest_metadata_cache::MetadataCache::open(&dir.join("metadata-cache.db"))
                     .map_err(|e| -> Box<dyn std::error::Error> { format!("{e}").into() })?;
             app.manage(pg::PgState::new(cache));
+
             // Keychain entries from passwords tested but never saved. On its
             // own thread: a keychain call can wait on a system prompt, and
             // nothing about opening the window should wait with it.
@@ -879,8 +922,18 @@ fn main() {
         // Left as a comment rather than deleted quietly because the wrong fix
         // was plausible, self-consistent, and shipped a real `exit(0)` that
         // would have looked load-bearing to the next reader.
-        .run(tauri::generate_context!())
-        .expect("error while running TupleNest");
+        .build(tauri::generate_context!())
+        .expect("error while building TupleNest")
+        .run(|app, event| {
+            // On a Mac, closing the window only hides it (see the close guard
+            // in App.tsx), so a click on the Dock icon has to bring it back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                focus_main_window(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]
