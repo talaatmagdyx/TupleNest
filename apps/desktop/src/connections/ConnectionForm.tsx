@@ -340,7 +340,19 @@ export default function ConnectionForm(p: Props) {
               </div>
             )}
           </div>
-          {p.tlsMode === "prefer" && !isLocalHost(p.host) && (
+          {(p.environment === "prod" || p.environment === "staging") &&
+          (p.tlsMode === "prefer" || p.tlsMode === "disabled") &&
+          !p.sshEnabled ? (
+            <div className="tls-warn" role="alert">
+              This is a <strong>{p.environment}</strong> connection, and{" "}
+              <strong>{p.tlsMode}</strong>{" "}
+              {p.tlsMode === "disabled"
+                ? "sends the password and every row unencrypted."
+                : "may fall back to no encryption and never checks the server's identity."}{" "}
+              Anyone on the network path can read or change the session. Use <strong>verify-full</strong>, or
+              reach the server through an SSH tunnel.
+            </div>
+          ) : p.tlsMode === "prefer" && !isLocalHost(p.host) && (
             <div className="tls-warn" role="note">
               <strong>prefer</strong> does not guarantee encryption or verify the
               server's identity — a network attacker can strip TLS or impersonate{" "}
