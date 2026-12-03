@@ -184,7 +184,8 @@ Other checks in the app:
 - **Dry run.** An `INSERT`, `UPDATE`, `DELETE` or `MERGE` can be run and
   rolled back to see what it would change. It really executes: locks,
   triggers and sequences behave as usual, and effects outside the transaction
-  (`NOTIFY`, `dblink`) are not undone.
+  (`dblink`, external calls) are not undone. Deferred constraints are checked
+  too, and it waits at most 5 s for a lock.
 
 These checks are careful but best-effort. A function with side effects called
 from a `SELECT`, for example, can't be seen by any client.

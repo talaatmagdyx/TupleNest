@@ -4038,6 +4038,93 @@ async fn dry_run_counts_returns_the_rows_and_leaves_the_table_unchanged() {
 
 #[tokio::test]
 #[ignore = "requires live PostgreSQL"]
+async fn dry_run_fails_when_a_deferred_constraint_would_fail_at_commit() {
+    let parent = "tn_dry_def_parent";
+    let child = "tn_dry_def_child";
+    let mut s = dry_table(parent).await;
+    s.execute(req(format!("DROP TABLE IF EXISTS public.{child}")), &NullSink)
+        .await
+        .unwrap();
+    s.execute(
+        req(format!(
+            "CREATE TABLE public.{child} (id int8 PRIMARY KEY, p int8 REFERENCES public.{parent}(id) \
+             DEFERRABLE INITIALLY DEFERRED)"
+        )),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    s.execute(req(format!("INSERT INTO public.{child} VALUES (1, 2)")), &NullSink)
+        .await
+        .unwrap();
+
+    // Deleting the referenced row passes the statement itself; only COMMIT
+    // would check the deferred foreign key. The dry run must say so.
+    let err = s
+        .dry_run(
+            dry(&format!("DELETE FROM public.{parent} WHERE id = 2"), DmlVerb::Delete, true),
+            &DrySink::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.explanation.contains("checked at COMMIT"), "{err:?}");
+    // Rolled back all the same, and nothing left open.
+    assert!(!s.server_in_transaction().await.unwrap());
+    assert_eq!(table_rows(&mut s, parent).await, unchanged());
+
+    // A row nothing references still dry-runs fine.
+    let out = s
+        .dry_run(
+            dry(&format!("DELETE FROM public.{parent} WHERE id = 3"), DmlVerb::Delete, true),
+            &DrySink::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(1));
+    drop_table(&mut s, child).await;
+    drop_table(&mut s, parent).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn dry_run_gives_up_on_a_held_lock_instead_of_queueing() {
+    let t = "tn_dry_lock";
+    let mut s = dry_table(t).await;
+    // Another session holds the row.
+    let mut other = PostgresDriver.connect_concrete(test_config()).await.unwrap();
+    other.execute(req("BEGIN"), &NullSink).await.unwrap();
+    other
+        .execute(req(format!("SELECT * FROM public.{t} WHERE id = 1 FOR UPDATE")), &NullSink)
+        .await
+        .unwrap();
+
+    let started = Instant::now();
+    let err = s
+        .dry_run(
+            dry(&format!("UPDATE public.{t} SET x = 0 WHERE id = 1"), DmlVerb::Update, true),
+            &DrySink::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(15), "waited {:?}", started.elapsed());
+    assert!(
+        format!("{err:?}").to_lowercase().contains("lock"),
+        "not a lock timeout: {err:?}"
+    );
+    assert!(!s.server_in_transaction().await.unwrap());
+    // The 5 s limit was LOCAL: the session's own setting is back.
+    let sink = DrySink::default();
+    s.execute(req("SELECT CASE WHEN current_setting('lock_timeout') = '0' THEN 1 ELSE 0 END"), &sink)
+        .await
+        .unwrap();
+    assert_eq!(sink.ints(), vec![vec![1]]);
+
+    other.execute(req("ROLLBACK"), &NullSink).await.unwrap();
+    drop_table(&mut s, t).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
 async fn dry_run_inside_a_transaction_rolls_back_only_its_savepoint() {
     let t = "tn_dry_savepoint";
     let mut s = dry_table(t).await;

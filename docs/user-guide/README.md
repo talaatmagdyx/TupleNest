@@ -120,9 +120,12 @@ Screenshots are from the app, taken on the demo data described in
     reloading the window can't leave it open. If a rollback ever fails, the
     app says so and shows the transaction as open.
   - **It is a real execution.** It takes the same locks and fires triggers,
-    sequences advance, and anything done outside the transaction (`NOTIFY`,
-    `dblink`, writes by functions over other connections, external calls) is
-    not undone.
+    sequences advance, and anything done outside the transaction (`dblink`,
+    writes by functions over other connections, external calls) is not
+    undone. `NOTIFY` is sent only at commit, so a dry run sends none.
+  - **It checks what COMMIT would.** Deferred constraints are checked before
+    the rollback, so a statement that would fail at COMMIT fails the dry run.
+    It waits at most 5 s for a lock held by someone else.
   - On production and staging the guard asks first, as for Run, and the audit
     log records the statement before it runs, marked `-- tuplenest:dry-run`.
     History marks it too.

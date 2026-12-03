@@ -118,7 +118,7 @@ describe("App — dry run: the result", () => {
     expect(within(bar).getByText("Dry run, rolled back: 3 rows would change")).toBeInTheDocument();
     expect(within(bar).getByText(/rows that would be removed/)).toBeInTheDocument();
     // What a rollback does not undo is said where the result is.
-    expect(within(bar).getByText(/NOTIFY, dblink/)).toBeInTheDocument();
+    expect(within(bar).getByText(/dblink, external calls/)).toBeInTheDocument();
   });
 
   it("Run for real runs the same statement through the normal Run path", async () => {
