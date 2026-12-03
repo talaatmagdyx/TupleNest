@@ -275,6 +275,22 @@ and how to delete it.
 
 To build it yourself, see [docs/development](docs/development/README.md).
 
+## Known limitations
+
+- **Unsigned builds.** macOS builds are not notarized and Windows installers
+  are not code-signed, so the first launch needs one extra step (see
+  [First launch](#download)). Each download can still be
+  [verified](docs/getting-started/README.md#verify-a-download).
+- **Two databases.** PostgreSQL and SQLite only, for now.
+- **x86-64 only on Windows and Linux.** macOS has Apple Silicon and Intel
+  builds.
+- **SQLite gaps.** CSV import and schema compare work on PostgreSQL only.
+- **SSH tunnels.** Backup and restore are refused for tunnelled connections.
+- **ER diagrams** are a static view; you can't pan or zoom yet.
+
+The [roadmap](https://talaatmagdyx.github.io/TupleNest/roadmap.html) tracks
+each of these.
+
 ## Documentation
 
 | Guide | What's in it |
