@@ -1,6 +1,7 @@
 # Benchmarks
 
-Measurements of TupleNest 0.1.1 on one Mac, taken on 2026-11-28. They show
+Measurements of TupleNest 0.1.1 on one Mac, taken on 2026-11-28, with
+start-up and memory re-measured on 2026-12-02 for 0.2.2 and main (section 11). They show
 what this build does on this hardware with this data. They are not a
 guarantee for other machines, and they are not compared with any other
 product.
@@ -62,10 +63,10 @@ one table, `events(id integer primary key, ts text, kind text, page text, ms int
 
 | What | Median | p95 | p99 | n |
 | --- | --- | --- | --- | --- |
-| Startup: launch to window on screen | 309 ms | 416 ms | | 20 |
-| Startup: launch to start-up work finished | 1.13 s | 3.38 s | | 20 |
-| Idle memory after 30 s, physical footprint (sum of 4 processes) | 127 MB | | | 1 |
-| Idle memory after 30 s, resident (sum) | 136 MB | | | 1 |
+| Startup: launch to window on screen (main `f5f61a9`, section 11) | 314 ms | 381 ms | | 10 |
+| Startup: launch to start-up work finished (main `f5f61a9`, section 11) | 724 ms | 832 ms | | 10 |
+| Idle memory after 20 s, physical footprint (sum of 4 processes; main `f5f61a9`, section 11) | 129 MB | | | 1 |
+| Idle memory after 20 s, resident (sum; main `f5f61a9`, section 11) | 143 MB | | | 1 |
 | PostgreSQL: 20,000 rows (`LIMIT 20000`), all read | 12.6 ms | 26.9 ms | 31.9 ms | 100 |
 | PostgreSQL: `SELECT * FROM orders` until the 20,000-row cap, stored | 25.3 ms | 81.1 ms | 150 ms | 100 |
 | PostgreSQL: all 250,000 rows, no cap | 152 ms | 334 ms | 625 ms | 100 |
@@ -611,6 +612,60 @@ section 6; Linux and Windows have not been rerun since.)
 - **PostgreSQL on Linux and Windows.** Section 10 covers SQLite only.
 - **The PostgreSQL walk of 10,000 tables over added latency** (estimated
   above, not run).
+
+## Results, 2026-12-02: start-up and memory after PR 168
+
+Re-measured after the start-up work in
+[PR 168](https://github.com/talaatmagdyx/TupleNest/pull/168) (main
+`f5f61a9`). Same machine and the same method as sections 1 and 2
+(`scripts/bench/startup.swift`, a new empty `HOME` per launch), on a release
+build bundled with a separate identifier (`app.tuplenest.verify`) so it could
+not touch an installed copy. Only start-up and memory were re-run; every
+database number above is still from 0.1.1.
+
+**The machine was busier than on 2026-11-28.** The 1-minute load average was
+21.2 at the start of the final run (26.7 and 28.4 over 5 and 15 minutes), on
+12 cores, so these figures are an upper bound.
+
+### 11. Start-up and memory, 0.2.2 against main
+
+| | 0.2.2 (installed) | main `f5f61a9` |
+| --- | --- | --- |
+| Window on screen, median (p95) | 650 ms (2261 ms) | 314 ms (381 ms) |
+| Start-up work finished, median (p95) | 1491 ms (3030 ms) | 724 ms (832 ms) |
+| Idle footprint after 20 s, sum of 4 processes | 130 MB | 129 MB |
+| Launches | 10 | 10 |
+
+Where the time went in 0.2.2, from temporary timing probes in a release
+build (logged against the start of `main`, a reused `HOME`, 5 launches):
+
+| Step | 0.2.2 | main |
+| --- | --- | --- |
+| `main` → Tauri `setup` (WebKit creates the web view) | ~420 ms | ~420 ms |
+| `setup` → page load starts | ~430 ms | ~90 ms |
+| Page load → script running (bundle load and parse) | ~95 ms | smaller bundle: 564 KB → 441 KB |
+| React first render and commit | ~8 ms | ~8 ms |
+
+The 340 ms between `setup` and the page load was the macOS zoom animation of
+a window declared `maximized`; the window is now sized to the screen's work
+area instead. The ~360 ms WebKit spends creating the web view before `setup`
+is not ours to shorten, and a default title bar instead of the overlay one
+made no difference. Since PR 168 the log records `TupleNest starting` and
+`ui running` with `ms` since `main`, so a regression shows without probes.
+
+**Closing and reopening on macOS.** Closing the window now hides it; the app
+keeps running.
+
+| | Measured |
+| --- | --- |
+| Reopen: `open` on the running app until its window is on screen | 111 ms (one launch, including `open`'s own overhead) |
+| `WebKit.WebContent` footprint, visible | 74 MB, of which 43 MB graphics |
+| The same, 30 s after hiding, before PR 168's fix | 95–115 MB (graphics 64–85 MB) |
+| The same, 30 s after hiding, main | 54 MB (graphics 22 MB) |
+
+A hidden WKWebView kept its rendered layers and took over the GPU process's
+share of them. Not drawing the page (`#root { display: none }`) for one
+frame before hiding releases them.
 
 ## Reproducing
 

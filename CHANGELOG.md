@@ -862,7 +862,7 @@ downloading it** — the app will not offer it.
   changes and Schema intelligence are proper dialogs with focus trapping; toasts
   are announced to screen readers.
 
-[0.1.1-beta.12]: https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.1.1-beta.12
+[0.1.1-beta.12]: https://github.com/talaatmagdyx/TupleNest/commit/4ae0b1efaaf8189529a274bb7c95abb4f88338d2
 
 ## [0.1.0-beta.11] — 2026-08-29
 
