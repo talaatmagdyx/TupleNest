@@ -5,7 +5,7 @@ import { CHART_KINDS, type ChartKind } from "../lib/chart";
 import { renderMarkdown } from "../lib/markdown";
 import { NOTEBOOK_ROWS, newCell, notebookMarkdown, type Cell, type CellResult, type Notebook } from "../lib/notebook";
 import { FILTERS, baseName, saveText } from "../lib/save";
-import { guardReason } from "../lib/sql";
+import { guardReason, writeReason } from "../lib/sql";
 import { cellText, errText } from "../lib/text";
 import { Guard } from "../overlays/Overlays";
 import type { QueryResult } from "../ipc/types";
@@ -108,7 +108,7 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
   const canRun = !!nb && ctx.live && (!nb.connectionId || nb.connectionId === ctx.liveProfile?.id);
 
   const run = async (cell: Extract<Cell, { kind: "sql" }>, confirmed = false) => {
-    if (!confirmed && guardReason(cell.sql, ctx.env)) {
+    if (!confirmed && (guardReason(cell.sql, ctx.env) || writeReason(cell.sql, ctx.env))) {
       setGuardFor(cell);
       return;
     }

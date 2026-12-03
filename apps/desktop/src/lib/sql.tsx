@@ -454,6 +454,23 @@ export function dryRunVerb(sql: string): "insert" | "update" | "delete" | "merge
   return null;
 }
 
+/**
+ * On prod and staging every write asks first, with one click: a WHERE that
+ * still matches thousands of rows used to run without a word. Separate from
+ * `guardReason`, which judges what is destructive (and which the MCP server
+ * mirrors). Any statement `hasWriteVerb` calls a write, a write inside a
+ * CTE or SELECT INTO included; a plain EXPLAIN only plans, so it does not
+ * ask. A dry run does not ask either, since it is rolled back.
+ */
+export function writeReason(sql: string, env: string | null): GuardReason | null {
+  if (env !== "prod" && env !== "staging") return null;
+  const masked = maskLiterals(sql);
+  if (firstKeyword(sql) === "explain" && !/\banaly[sz]e\b/i.test(masked)) return null;
+  if (!hasWriteVerb(sql)) return null;
+  const verb = dryRunVerb(sql) ?? /\b(insert|update|delete|merge)\b/i.exec(masked)?.[1] ?? "write";
+  return { verb: verb.toUpperCase(), why: `On ${env === "prod" ? "production" : "staging"} every write asks first.` };
+}
+
 /** Destructive-statement guard. See `guardReason`. */
 export function needsGuard(sql: string, env: string | null): boolean {
   return guardReason(sql, env) !== null;

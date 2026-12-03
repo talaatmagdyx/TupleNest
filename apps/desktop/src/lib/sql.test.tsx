@@ -15,6 +15,7 @@ import {
   dmlWithoutWhere,
   guardReason,
   guardTarget,
+  writeReason,
   endsTransaction,
   firstKeyword,
   paramCount,
@@ -920,6 +921,28 @@ describe("dryRunVerb — when the Dry run button is offered", () => {
       "",
     ]) {
       expect(dryRunVerb(sql), sql).toBeNull();
+    }
+  });
+});
+
+describe("writeReason — every write asks on prod and staging", () => {
+  it.each([
+    "delete from orders where status = 'new'",
+    "update users set a = 1 where id = 7",
+    "insert into audit_demo default values",
+    "with x as (select 1) delete from t where id in (select * from x)",
+    "with d as (delete from t where id = 1 returning *) select * from d",
+    "explain analyze update t set a = 1 where id = 1",
+  ])("asks before %s on prod and staging", (sql) => {
+    expect(writeReason(sql, "prod")?.why).toBe("On production every write asks first.");
+    expect(writeReason(sql, "staging")?.why).toBe("On staging every write asks first.");
+  });
+  it("leaves dev, test and untagged connections alone", () => {
+    for (const env of ["dev", "test", null]) expect(writeReason("delete from t where id = 1", env)).toBeNull();
+  });
+  it("does not ask for reads, a plain EXPLAIN or row locks", () => {
+    for (const sql of ["select 1", "explain delete from t where id = 1", "select * from t where id = 1 for update"]) {
+      expect(writeReason(sql, "prod")).toBeNull();
     }
   });
 });

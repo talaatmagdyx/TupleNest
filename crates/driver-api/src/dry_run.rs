@@ -7,8 +7,10 @@
 //!
 //! It is a real execution. It takes the same locks and fires the same
 //! triggers; sequences advance, and what the statement does outside the
-//! transaction (`NOTIFY`, `dblink`, a volatile function writing over another
-//! connection, a call out of the database) is not undone.
+//! transaction (`dblink`, a volatile function writing over another
+//! connection, a call out of the database) is not undone. `NOTIFY` is sent
+//! only at commit, so a dry run sends none. Deferred constraints are checked
+//! before the rollback, and a lock is waited for at most a few seconds.
 
 use serde::{Deserialize, Serialize};
 

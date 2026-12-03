@@ -19,7 +19,7 @@ connection:
 |---|---|
 | **Off** (default) | Nothing. The connection isn't listed, and naming it gets the same answer as a name that doesn't exist |
 | **Read only** | Queries in a server-enforced read-only session (SQLite's own read-only mode for a file), limited to statements that only read |
-| **Read and write** | Writes run, but anything the guard would ask about is **refused with the reason**, because no one is there to confirm. Not available on `prod`, `staging` or read-only connections: those are *Read only* at most |
+| **Read and write** | Writes run, but anything the guard would ask about is **refused with the reason**, because no one is there to confirm. Only for `dev` and `test` connections: `prod`, `staging`, untagged and read-only connections are *Read only* at most |
 
 ## Highest MCP access by environment
 
@@ -49,10 +49,19 @@ ceiling for every environment.
 ## Limits and records
 
 - **One statement per call.**
+- **Refused at any access:** `COPY`, `SET`, `RESET`, `PREPARE`, `LOAD`,
+  `LISTEN`, `NOTIFY` and `DISCARD`, and calls to server functions that act
+  outside the statement: `pg_terminate_backend`, `pg_cancel_backend`,
+  `pg_reload_conf`, `pg_read_file`, `lo_import`, `lo_export`, `dblink`,
+  `set_config` and others. Run them from TupleNest if they are intended.
+- **Time limit:** the same as the window's: the connection's own Query
+  timeout, else its environment's default, else 60 s on `prod` and `staging`
+  and 5 minutes elsewhere. A client's cancel (`notifications/cancelled`)
+  stops the running statement on the server.
 - **Result size:** at most 500 rows or 1 MB per result, marked when it is cut
   off.
-- **Audit log:** on `prod` and `staging`, statements are written to the audit
-  log before they run.
+- **Audit log:** on every connection except `dev` and `test`, statements are
+  written to the audit log before they run.
 - **Sender:** audit and history record the sender as `MCP · <client name>`.
 
 **What the tool receives.** An MCP client receives the rows its queries

@@ -205,7 +205,7 @@ export default function ConnectionForm(p: Props) {
                 min={0}
                 step={1}
                 value={p.statementTimeoutSec || ""}
-                placeholder="none"
+                placeholder="default"
                 onChange={(e) => p.onStatementTimeoutSec(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
               />
             </div>
@@ -223,8 +223,8 @@ export default function ConnectionForm(p: Props) {
                   </>
                 ) : (
                   <>
-                    Seconds. Empty or 0 means no limit — a query that is <em>meant</em> to take an
-                    hour is a normal thing to run from an IDE. Worth setting on production.
+                    Seconds, for this database. Empty uses the default for its environment
+                    (Settings › General): 60 s on prod and staging, 5 min elsewhere.
                   </>
                 )}
               </div>
@@ -340,7 +340,19 @@ export default function ConnectionForm(p: Props) {
               </div>
             )}
           </div>
-          {p.tlsMode === "prefer" && !isLocalHost(p.host) && (
+          {(p.environment === "prod" || p.environment === "staging") &&
+          (p.tlsMode === "prefer" || p.tlsMode === "disabled") &&
+          !p.sshEnabled ? (
+            <div className="tls-warn" role="alert">
+              This is a <strong>{p.environment}</strong> connection, and{" "}
+              <strong>{p.tlsMode}</strong>{" "}
+              {p.tlsMode === "disabled"
+                ? "sends the password and every row unencrypted."
+                : "may fall back to no encryption and never checks the server's identity."}{" "}
+              Anyone on the network path can read or change the session. Use <strong>verify-full</strong>, or
+              reach the server through an SSH tunnel.
+            </div>
+          ) : p.tlsMode === "prefer" && !isLocalHost(p.host) && (
             <div className="tls-warn" role="note">
               <strong>prefer</strong> does not guarantee encryption or verify the
               server's identity — a network attacker can strip TLS or impersonate{" "}

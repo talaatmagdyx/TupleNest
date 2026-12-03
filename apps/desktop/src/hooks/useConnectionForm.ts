@@ -35,7 +35,7 @@ export const BLANK = {
   sshPassphrase: "",
   sshPassphraseRef: null as string | null,
   // Seconds in the UI, milliseconds on the wire: nobody thinks about a query
-  // ceiling in milliseconds. 0 means no limit, as PostgreSQL does.
+  // ceiling in milliseconds. 0 means "not set": the environment default applies.
   statementTimeoutSec: 0,
 };
 

@@ -85,6 +85,9 @@ pub struct McpServer {
     /// `clientInfo.name` from `initialize`, cleaned.
     client: String,
     sessions: HashMap<String, OpenSession>,
+    /// The running statement's cancel handle, shared with the request loop
+    /// so a client's `notifications/cancelled` can stop it.
+    running: Arc<StdMutex<Option<crate::engine::CancelHandle>>>,
 }
 
 /// The tools, as `tools/list` describes them.
@@ -279,6 +282,19 @@ pub fn check_statement(access: McpAccess, sql: &str) -> Result<(), String> {
     if word.is_empty() {
         return Err("Refused: the SQL has no statement in it. Nothing was run.".into());
     }
+    if REFUSED_FIRST_WORDS.contains(&word.as_str()) {
+        return Err(format!(
+            "Refused: {} is not accepted from AI tools. Run it from TupleNest if it is intended. \
+             Nothing was run.",
+            word.to_ascii_uppercase()
+        ));
+    }
+    if let Some(f) = refused_function(&masked) {
+        return Err(format!(
+            "Refused: {f}() acts outside this statement, so it is not accepted from AI tools. \
+             Run it from TupleNest if it is intended. Nothing was run."
+        ));
+    }
     if TRANSACTION_CONTROL.contains(&word.as_str()) || word == "release" {
         return Err(format!(
             "Refused: {} is not accepted here. Each call runs as its own transaction. Nothing was run.",
@@ -316,8 +332,48 @@ const EXPLAINABLE: [&str; 8] = [
     "select", "with", "insert", "update", "delete", "merge", "values", "table",
 ];
 
+/// Everything but dev and test: an untagged connection may be production.
 fn is_audited(environment: Option<&str>) -> bool {
-    matches!(environment, Some("prod" | "staging"))
+    !matches!(environment, Some("dev" | "test"))
+}
+
+/// Statements an MCP client may not send at any access. COPY reads or
+/// writes files on the database server and can run a program there; the
+/// session statements would outlive the call (`SET ROLE`, a prepared
+/// statement); LISTEN and NOTIFY reach other sessions.
+const REFUSED_FIRST_WORDS: [&str; 9] = [
+    "copy", "set", "reset", "prepare", "load", "listen", "unlisten", "notify", "discard",
+];
+
+/// Server functions with effects outside the statement: other sessions,
+/// files on the server, other databases, the server's configuration.
+const REFUSED_FUNCTIONS: [&str; 14] = [
+    "pg_terminate_backend",
+    "pg_cancel_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "pg_read_file",
+    "pg_read_binary_file",
+    "pg_ls_dir",
+    "pg_file_write",
+    "lo_import",
+    "lo_export",
+    "lo_unlink",
+    "dblink",
+    "dblink_exec",
+    "set_config",
+];
+
+/// The first refused server function the (masked) statement calls, if any.
+fn refused_function(masked: &str) -> Option<&'static str> {
+    let lower = masked.to_ascii_lowercase();
+    REFUSED_FUNCTIONS.into_iter().find(|f| {
+        lower.match_indices(f).any(|(i, _)| {
+            let before = lower[..i].chars().next_back();
+            let after = lower[i + f.len()..].trim_start().chars().next();
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') && after == Some('(')
+        })
+    })
 }
 
 // ---- the row sink ----------------------------------------------------------
@@ -403,7 +459,14 @@ impl McpServer {
             connector,
             client: "unknown client".into(),
             sessions: HashMap::new(),
+            running: Arc::new(StdMutex::new(None)),
         }
+    }
+
+    /// Where the running statement's cancel handle is kept, for the request
+    /// loop to reach while a call is in flight.
+    pub fn running(&self) -> Arc<StdMutex<Option<crate::engine::CancelHandle>>> {
+        self.running.clone()
     }
 
     pub fn set_client(&mut self, name: Option<&str>) {
@@ -570,7 +633,15 @@ impl McpServer {
             self.sessions.remove(&profile.id);
         }
         if !self.sessions.contains_key(&profile.id) {
-            let config = Self::config_for(profile, access)?;
+            let mut config = Self::config_for(profile, access)?;
+            // The same limit the window applies: the connection's own, else
+            // the environment default, else the built-in one.
+            config.default_statement_timeout_ms = crate::run_settings::resolve(
+                Some(profile.statement_timeout_ms),
+                profile.environment.as_deref(),
+                &crate::run_settings::RunSettings::load(&self.store).timeouts,
+            )
+            .ms;
             let sqlite = engine_of(profile) == Engine::Sqlite;
             let password = if sqlite {
                 None
@@ -635,6 +706,7 @@ impl McpServer {
         sql: &str,
         params: Vec<ParamValue>,
     ) -> Result<Ran, Box<DriverError>> {
+        let running = self.running.clone();
         let session = self
             .session(profile, access)
             .await
@@ -646,7 +718,15 @@ impl McpServer {
             params,
             row_limit: ROW_CAP as u64,
         };
-        match session.execute(request, &sink).await {
+        let cancel = session.cancel_handle();
+        if let Ok(mut slot) = running.lock() {
+            *slot = cancel;
+        }
+        let ran = session.execute(request, &sink).await;
+        if let Ok(mut slot) = running.lock() {
+            *slot = None;
+        }
+        match ran {
             Ok(summary) => {
                 let c = sink.0.into_inner().unwrap_or_default();
                 Ok(Ran {

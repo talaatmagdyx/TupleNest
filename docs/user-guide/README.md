@@ -56,17 +56,19 @@ Screenshots are from the app, taken on the demo data described in
   sends its whole text, as it always has. The statement that ran is
   highlighted for a moment. Cancel stops the statement on the server, not
   just in the window.
-- **Statement timeouts:** each connection can have a statement timeout,
-  enforced by the server, which cancels a statement that runs longer.
-  Settings › General › Running queries also sets a **default per
+- **Statement timeouts:** every query has a time limit. Each connection
+  (each database) can have its own, in the connection form's **Query
+  timeout**. Settings › General › Running queries sets a **default per
   environment** (`prod`, `staging`, `test`, `dev`, and connections with no
-  tag) for PostgreSQL connections that have none of their own. Every default
-  starts off, so nothing changes until you set one; 60 s is a common choice
-  for `prod`.
+  tag) for connections that have none of their own. An environment left
+  empty uses the built-in default: 60 s on `prod` and `staging`, 5 minutes
+  elsewhere.
   - Which applies: the connection's own timeout, if it has one; else the
-    default for its environment; else none. It is set on the session when
-    you connect (`SET statement_timeout`, as the connection's own always
-    was), so a changed default applies from the next connect.
+    default for its environment; else the built-in one. On PostgreSQL it is
+    set on the session when you connect (`SET statement_timeout`), so the
+    server cancels a statement that runs longer and a changed default
+    applies from the next connect. AI tools connected over MCP get the same
+    limit.
   - **Run ▾ › Run without timeout** (or the palette) runs one statement with
     no limit. It is still a Run: the guard asks first. The app sets the
     session's timeout to 0 for that statement and puts it back after it; if
@@ -75,7 +77,9 @@ Screenshots are from the app, taken on the demo data described in
   - A statement that runs into the limit fails with "Statement timed out",
     saying which limit it was (the connection's, or the environment
     default's) and how long, and pointing at Run without timeout.
-  - SQLite connections keep their own timeout only.
+  - SQLite connections get the same limit, enforced by the app's own timer.
+    There is no Run without timeout on SQLite: raise the connection's
+    Query timeout instead.
   - Statements are split at the `;` that ends them, never at one inside a
     string (`'…'`, `E'…'`), a dollar-quoted body (`$$ … $$`, `$tag$ … $tag$`),
     a quoted name (`"…"`, and SQLite's `[…]` and `` `…` ``) or a comment
@@ -120,9 +124,12 @@ Screenshots are from the app, taken on the demo data described in
     reloading the window can't leave it open. If a rollback ever fails, the
     app says so and shows the transaction as open.
   - **It is a real execution.** It takes the same locks and fires triggers,
-    sequences advance, and anything done outside the transaction (`NOTIFY`,
-    `dblink`, writes by functions over other connections, external calls) is
-    not undone.
+    sequences advance, and anything done outside the transaction (`dblink`,
+    writes by functions over other connections, external calls) is not
+    undone. `NOTIFY` is sent only at commit, so a dry run sends none.
+  - **It checks what COMMIT would.** Deferred constraints are checked before
+    the rollback, so a statement that would fail at COMMIT fails the dry run.
+    It waits at most 5 s for a lock held by someone else.
   - On production and staging the guard asks first, as for Run, and the audit
     log records the statement before it runs, marked `-- tuplenest:dry-run`.
     History marks it too.

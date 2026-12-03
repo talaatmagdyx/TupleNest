@@ -7,11 +7,26 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Every query has a time limit.** A connection's own Query timeout still wins, then the default for its environment in Settings › General. An environment left empty now uses a built-in default, 60 s on prod and staging and 5 minutes elsewhere, instead of no limit. SQLite connections and AI tools over MCP get the same limit. Run ▾ › Run without timeout still lifts it for one PostgreSQL statement. **This changes behaviour:** a query that ran longer than these limits before needs a longer Query timeout on its connection.
+- **Every write asks first on prod and staging.** An `UPDATE` or `DELETE` with a `WHERE`, an `INSERT`, and a write inside a CTE now ask with one click, including Run for real after a dry run, script statements and notebook cells. Before, only writes that reached every row asked, so a `WHERE` matching thousands of rows ran without a word. Dry runs don't ask.
+- **AI tools (MCP) are held to tighter rules.** Read and write is now only for dev and test connections, so an untagged connection drops to read only, and statements on untagged connections are audited. `COPY`, `SET`, `PREPARE`, `LISTEN`/`NOTIFY` and server functions that act outside the statement (`pg_terminate_backend`, `dblink`, `pg_read_file` and others) are refused at any access.
+
 - **Faster start-up.** The app is ready in about half the time: 724 ms instead of 1.49 s from launch until start-up work settles, and the window is on screen at 314 ms instead of 650 ms (median of 10 launches on an M4 Pro). Opening the window maximized ran the macOS zoom animation before the page could load; the window is now sized to the screen directly. The startup bundle is 22% smaller (441 KB instead of 564 KB): history, saved queries, the assistant panel, the pages (dashboards, notebooks, backup, roles), the connection form and four settings sections load the first time they are opened. The open tabs are no longer written back unchanged a second after every launch, and the update check waits 8 seconds instead of competing with start-up.
 - **On macOS, closing the window keeps TupleNest running**, as Mac apps do. Clicking the Dock icon brings the window back in about 0.1 s with your tabs as you left them; ⌘Q quits. While hidden the page is not drawn, so WebKit holds about 40–60 MB less than it would otherwise. An open transaction is still settled before the window closes, and the prompt says "close" rather than "quit".
 
+### Added
+
+- **AI tools can cancel a query.** A client's `notifications/cancelled` now stops its running statement on the server.
+- **A warning for unverified TLS on prod and staging.** The connection form warns when a prod or staging connection uses `prefer` or `disabled` without an SSH tunnel.
+
+### Fixed
+
+- **Dry run catches what COMMIT would.** A statement that would fail at COMMIT on a deferred constraint now fails the dry run, instead of reporting the rows it would change.
+- **A dry run no longer queues behind locks.** It waits at most 5 seconds for a lock held by another session, then gives up, so a dry run on a busy production server can't block writers.
+
 ### Docs
 
+- A dry run does undo `NOTIFY`: PostgreSQL sends it only at commit. The docs said otherwise.
 - Install on macOS with Homebrew: `brew install --cask talaatmagdyx/tuplenest/tuplenest` (tap: [talaatmagdyx/homebrew-tuplenest](https://github.com/talaatmagdyx/homebrew-tuplenest)).
 
 ## [0.2.2] — 2026-12-01

@@ -118,7 +118,7 @@ describe("App — dry run: the result", () => {
     expect(within(bar).getByText("Dry run, rolled back: 3 rows would change")).toBeInTheDocument();
     expect(within(bar).getByText(/rows that would be removed/)).toBeInTheDocument();
     // What a rollback does not undo is said where the result is.
-    expect(within(bar).getByText(/NOTIFY, dblink/)).toBeInTheDocument();
+    expect(within(bar).getByText(/dblink, external calls/)).toBeInTheDocument();
   });
 
   it("Run for real runs the same statement through the normal Run path", async () => {
@@ -158,6 +158,20 @@ describe("App — dry run: the result", () => {
     await waitFor(() => expect(be.sent("pg_dry_run")).toHaveLength(1));
     // Answered for the dry run, not for Run: nothing ran for real.
     expect(ranQ()).toHaveLength(0);
+  });
+
+  it("on prod a bounded dry run does not ask, but Run for real does", async () => {
+    const user = await connectTo("prod db");
+    await type(user, "delete from users where id < 4");
+    await user.click(dryRunButton()!);
+    await waitFor(() => expect(be.sent("pg_dry_run")).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: /^Run anyway$/ })).not.toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: "Run for real" }));
+    expect(await screen.findByText(/On production every write asks first/)).toBeInTheDocument();
+    expect(ranQ()).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: /^Run anyway$/ }));
+    await waitFor(() => expect(ranQ()).toHaveLength(1));
   });
 
   it("is refused from a tab that does not own the open transaction", async () => {

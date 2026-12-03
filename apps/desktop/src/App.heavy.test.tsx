@@ -102,6 +102,8 @@ describe("heavy-query warning", () => {
   it("never asks for ANALYZE", async () => {
     const user = await connectTo("prod db");
     await runSql(user, "delete from events where id > 0");
+    // Every write on prod asks first; then the heavy-query check runs.
+    await user.click(await screen.findByRole("button", { name: /^Run anyway$/ }));
     await screen.findByText(/may read a lot of rows/);
     expect(explains().every((q) => !/analy[sz]e/i.test(q))).toBe(true);
   });

@@ -67,7 +67,7 @@ describe("McpSection", () => {
     const prod = await screen.findByLabelText("MCP access for prod db");
     const rw = Array.from((prod as HTMLSelectElement).options).find((o) => o.value === "read_write")!;
     expect(rw.disabled).toBe(true);
-    expect(rw.textContent).toMatch(/not for prod, staging or read-only/);
+    expect(rw.textContent).toMatch(/only for dev and test/);
     const dev = screen.getByLabelText("MCP access for local dev") as HTMLSelectElement;
     expect(Array.from(dev.options).find((o) => o.value === "read_write")!.disabled).toBe(false);
   });

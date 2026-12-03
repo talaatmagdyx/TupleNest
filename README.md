@@ -174,8 +174,11 @@ worst of them (an `UPDATE` or `DELETE` without a real `WHERE`, a `DROP` or a
 
 Other checks in the app:
 
-- **Type the name on prod and staging.** For the worst cases you must type
-  the target's name.
+- **Every write asks on prod and staging.** Any `INSERT`, `UPDATE` or
+  `DELETE` asks first, with one click. For the worst cases you must type the
+  target's name.
+- **A time limit on every query.** Set per connection, or per environment in
+  Settings; otherwise 60 s on prod and staging and 5 minutes elsewhere.
 - **Audit log on prod and staging.** Each statement is written to the audit log before it
   runs, and it isn't sent if that write fails.
 - **One owner per transaction.** A transaction belongs to the tab that opened
@@ -184,7 +187,8 @@ Other checks in the app:
 - **Dry run.** An `INSERT`, `UPDATE`, `DELETE` or `MERGE` can be run and
   rolled back to see what it would change. It really executes: locks,
   triggers and sequences behave as usual, and effects outside the transaction
-  (`NOTIFY`, `dblink`) are not undone.
+  (`dblink`, external calls) are not undone. Deferred constraints are checked
+  too, and it waits at most 5 s for a lock.
 
 These checks are careful but best-effort. A function with side effects called
 from a `SELECT`, for example, can't be seen by any client.

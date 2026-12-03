@@ -52,8 +52,10 @@ const INSTRUCTIONS: &str =
 SQLite: see each one's `engine`) that they turned on for AI tools. Call list_connections first. \
 Write SQL for that engine: a SQLite connection's schemas are `main` and any attached databases. read_only connections accept only \
 statements that read. On read_write connections, destructive statements (no WHERE, DROP, \
-TRUNCATE, ALTER, …) are refused because no one can confirm them here. Statements on prod and \
-staging connections are recorded in TupleNest's audit log before they run.";
+TRUNCATE, ALTER, …) are refused because no one can confirm them here. COPY, SET and functions \
+that act outside the statement (pg_terminate_backend, dblink, …) are refused on every connection. \
+Every statement has a time limit, and a cancelled request stops its statement. Statements on \
+connections other than dev and test are recorded in TupleNest's audit log before they run.";
 
 fn response(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -164,59 +166,120 @@ impl Protocol {
     }
 }
 
-/// Reads one line of at most [`LINE_MAX`] bytes. Ok(None) at end of input;
-/// Ok(Some(Err(()))) for a line that was too long (and has been skipped).
-async fn read_line<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-) -> std::io::Result<Option<Result<String, ()>>> {
-    let mut buf = Vec::new();
-    let mut too_long = false;
-    loop {
-        let chunk = reader.fill_buf().await?;
-        if chunk.is_empty() {
-            if buf.is_empty() && !too_long {
-                return Ok(None);
-            }
-            break;
-        }
-        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
-            Some(i) => (i + 1, true),
-            None => (chunk.len(), false),
-        };
-        if !too_long {
-            if buf.len() + take > LINE_MAX {
-                too_long = true;
-                buf.clear();
-            } else {
-                buf.extend_from_slice(&chunk[..take]);
-            }
-        }
-        reader.consume(take);
-        if done {
-            break;
+/// Reads lines of at most [`LINE_MAX`] bytes. The partial line is kept here,
+/// not in the future, so [`LineReader::next_line`] can be dropped mid-line
+/// (by `select!`) and resumed without losing input.
+struct LineReader<R> {
+    reader: R,
+    buf: Vec<u8>,
+    too_long: bool,
+}
+
+impl<R: AsyncBufRead + Unpin> LineReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
+            too_long: false,
         }
     }
-    if too_long {
-        return Ok(Some(Err(())));
+
+    /// Ok(None) at end of input; Ok(Some(Err(()))) for a line that was too
+    /// long (and has been skipped).
+    async fn next_line(&mut self) -> std::io::Result<Option<Result<String, ()>>> {
+        loop {
+            let chunk = self.reader.fill_buf().await?;
+            if chunk.is_empty() {
+                if self.buf.is_empty() && !self.too_long {
+                    return Ok(None);
+                }
+                break;
+            }
+            let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (chunk.len(), false),
+            };
+            // No await between taking the bytes and consuming them.
+            if !self.too_long {
+                if self.buf.len() + take > LINE_MAX {
+                    self.too_long = true;
+                    self.buf.clear();
+                } else {
+                    self.buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+            self.reader.consume(take);
+            if done {
+                break;
+            }
+        }
+        let line = std::mem::take(&mut self.buf);
+        if std::mem::take(&mut self.too_long) {
+            return Ok(Some(Err(())));
+        }
+        Ok(Some(Ok(String::from_utf8_lossy(&line).into_owned())))
     }
-    Ok(Some(Ok(String::from_utf8_lossy(&buf).into_owned())))
+}
+
+/// The request a `notifications/cancelled` line names, if it is one.
+fn cancelled_request(line: &str) -> Option<Value> {
+    let msg: Value = serde_json::from_str(line).ok()?;
+    if msg.get("id").is_some() || msg.get("method")?.as_str()? != "notifications/cancelled" {
+        return None;
+    }
+    msg.pointer("/params/requestId").cloned()
 }
 
 /// Serves MCP over a line-delimited stream until it closes.
-pub async fn serve<R, W>(
-    mut reader: R,
-    mut writer: W,
-    mut protocol: Protocol,
-) -> std::io::Result<()>
+///
+/// While a request runs, input is still read: a `notifications/cancelled`
+/// for it stops its statement on the server (the same cancel the window's
+/// Cancel button sends), and anything else waits its turn.
+pub async fn serve<R, W>(reader: R, mut writer: W, mut protocol: Protocol) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    while let Some(line) = read_line(&mut reader).await? {
+    let mut lines = LineReader::new(reader);
+    let running = protocol.server.running();
+    let mut waiting = std::collections::VecDeque::new();
+    let mut eof = false;
+    loop {
+        let line = match waiting.pop_front() {
+            Some(line) => line,
+            None if eof => break,
+            None => match lines.next_line().await? {
+                Some(line) => line,
+                None => break,
+            },
+        };
         let reply = match line {
             Err(()) => Some(error(&Value::Null, INVALID_REQUEST, "Message too large")),
             Ok(line) if line.trim().is_empty() => None,
-            Ok(line) => protocol.handle_line(line.trim_end()).await,
+            Ok(line) => {
+                let id = serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .and_then(|m| m.get("id").cloned());
+                let call = protocol.handle_line(line.trim_end());
+                tokio::pin!(call);
+                loop {
+                    tokio::select! {
+                        reply = &mut call => break reply,
+                        next = lines.next_line(), if !eof => match next? {
+                            None => eof = true,
+                            Some(Ok(next)) if id.is_some() && cancelled_request(&next) == id => {
+                                let handle = running.lock().ok().and_then(|h| h.clone());
+                                if let Some(handle) = handle {
+                                    if let Err(e) = handle.cancel().await {
+                                        tracing::warn!(component = "mcp", error = %e.title, "cancel failed");
+                                    }
+                                }
+                            }
+                            Some(next) => waiting.push_back(next),
+                        },
+                    }
+                }
+            }
         };
         if let Some(reply) = reply {
             let mut out = serde_json::to_vec(&reply).expect("JSON values serialize");

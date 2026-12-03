@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { QueryResult } from "../ipc/types";
 import type { RunEnd } from "../lib/notify";
-import { commandVerb, needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText } from "../lib/sql";
+import { commandVerb, needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText, writeReason } from "../lib/sql";
 import { markResult, markRunAbandoned, markRunStart } from "../lib/perf";
 
 /** The backend prefixes a lost session with this; nothing else does. */
@@ -249,7 +249,9 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
 
     // Order matters. The guard asks "do you mean to touch every row?", which
     // has to be answered before we go looking for placeholders to bind.
-    if (!opts.force && needsGuard(sql, opts.env)) return { kind: "needs-guard" };
+    if (!opts.force && (needsGuard(sql, opts.env) || (!opts.dryRun && writeReason(sql, opts.env)))) {
+      return { kind: "needs-guard" };
+    }
 
     const pc = paramCount(sql);
     if (pc > 0 && opts.params === undefined) return { kind: "needs-params", count: pc };

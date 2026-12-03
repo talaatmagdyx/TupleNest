@@ -88,10 +88,16 @@ describe("App — the write guard", () => {
     expect(be.sent("pg_query")).toHaveLength(0);
   });
 
-  it("lets a qualified DELETE straight through", async () => {
+  it("asks once, with one click, before a qualified DELETE on prod", async () => {
+    // A WHERE that still matches thousands of rows used to run without a word.
     const user = await connectedProd();
-    await run(user, "delete from users where id = 1");
-    expect(ranQ()[0]).toMatchObject({ sql: "delete from users where id = 1" });
+    await type(user, "delete from users where id = 1");
+    await user.click(screen.getByRole("button", { name: /^Run(?! script)/ }));
+    expect(await screen.findByText(/On production every write asks first/)).toBeInTheDocument();
+    expect(be.sent("pg_query")).toHaveLength(0);
+    expect(screen.queryByRole("textbox", { name: /to confirm/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Run anyway$/ }));
+    await waitFor(() => expect(ranQ()[0]).toMatchObject({ sql: "delete from users where id = 1" }));
   });
 
   it("asks about a DELETE with no WHERE on dev too (TN-034)", async () => {

@@ -993,8 +993,14 @@ impl PostgresSession {
                 "ROLLBACK".to_string(),
             )
         };
+        // A dry run waits at most this long for a lock, so on a busy server
+        // it gives up instead of queueing writers behind it. `SET LOCAL`
+        // ends with the rollback (to the savepoint, too). The statement
+        // itself is held to the session's statement timeout.
         self.client
-            .batch_execute(&open)
+            .batch_execute(&format!(
+                "{open}; SET LOCAL lock_timeout = '{DRY_RUN_LOCK_TIMEOUT}'"
+            ))
             .await
             .map_err(normalize_error)?;
         let ran = self
@@ -1008,6 +1014,31 @@ impl PostgresSession {
                 sink,
             )
             .await;
+        // Deferred constraints are checked at COMMIT, which a dry run never
+        // reaches: check them now, so a statement that would fail at COMMIT
+        // fails here. Only in the dry run's own transaction; inside the
+        // user's, it would also judge their earlier deferred work.
+        let ran = match ran {
+            Ok(done) if scope == DryRunScope::Transaction => {
+                match self
+                    .client
+                    .batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
+                    .await
+                {
+                    Ok(()) => Ok(done),
+                    Err(e) => {
+                        let mut e = normalize_error(e);
+                        e.explanation = format!(
+                            "A deferred constraint fails, which is checked at COMMIT: the real run \
+                             would fail there. {}",
+                            e.explanation
+                        );
+                        Err(e)
+                    }
+                }
+            }
+            other => other,
+        };
         let mut undone = self.client.batch_execute(&undo).await;
         if undone.is_err() && !self.client.is_closed() {
             undone = self.client.batch_execute(&undo).await;
@@ -1022,6 +1053,9 @@ impl PostgresSession {
         })
     }
 }
+
+/// How long a dry run waits for a lock before giving up.
+pub const DRY_RUN_LOCK_TIMEOUT: &str = "5s";
 
 /// `MERGE … RETURNING` arrived in PostgreSQL 17. Before it, a MERGE dry run
 /// shows the count only.

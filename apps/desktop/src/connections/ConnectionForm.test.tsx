@@ -162,6 +162,23 @@ describe("ConnectionForm — TLS", () => {
     render(<ConnectionForm {...base} tlsMode="verify-full" host="db.prod.internal" />);
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["prod", "prefer", /may fall back to no encryption/],
+    ["staging", "disabled", /unencrypted/],
+  ])("warns loudly on a %s connection with %s, even on localhost", (env, mode, text) => {
+    render(<ConnectionForm {...base} environment={env} tlsMode={mode} host="localhost" />);
+    const warn = screen.getByRole("alert");
+    expect(warn).toHaveTextContent(text);
+    expect(warn).toHaveTextContent(/verify-full/);
+  });
+
+  it("does not warn on prod with verify-full, or through an SSH tunnel", () => {
+    const { rerender } = render(<ConnectionForm {...base} environment="prod" tlsMode="verify-full" />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    rerender(<ConnectionForm {...base} environment="prod" tlsMode="disabled" sshEnabled />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });
 
 describe("isLocalHost", () => {
@@ -313,7 +330,7 @@ describe("ConnectionForm — query timeout", () => {
     // "none" placeholder reads like the absence of one.
     render(<ConnectionForm {...base} statementTimeoutSec={0} />);
     expect((box() as HTMLInputElement).value).toBe("");
-    expect(screen.getByText(/means no limit/i)).toBeInTheDocument();
+    expect(screen.getByText(/uses the default for its environment/i)).toBeInTheDocument();
   });
 
   it("says what the server will do once a limit is set", () => {

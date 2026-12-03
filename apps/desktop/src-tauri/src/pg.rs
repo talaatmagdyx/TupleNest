@@ -1131,23 +1131,21 @@ pub async fn pg_connect(
 /*
  * The statement timeout a session opens with: the connection's own when it
  * has one, else the default for its environment (Settings › General), else
- * none. Applied by the same server-side mechanism as the connection's own —
- * the driver's `SET statement_timeout` at connect — so the server cancels.
- * After `with_profile_policy`, so the environment is the saved profile's.
- * PostgreSQL only: SQLite keeps its connection's own setting.
+ * the built-in one, so every query has a limit. On PostgreSQL the driver's
+ * `SET statement_timeout` at connect, so the server cancels; on SQLite the
+ * driver's own timer. After `with_profile_policy`, so the environment is
+ * the saved profile's.
  */
 fn with_timeout_default(app: &crate::AppState, mut params: PgParams) -> (PgParams, SessionTimeout) {
-    if params.engine() != Ok(Engine::Postgres) {
-        // SQLite's own timeout is the driver's timer, not a server's, and
-        // has no "Run without timeout": nothing here to resolve or name.
-        return (params, SessionTimeout::default());
-    }
     let defaults: EnvTimeouts = RunSettings::load(&app.store).timeouts;
-    let timeout = crate::run_settings::resolve(
+    let mut timeout = crate::run_settings::resolve(
         params.statement_timeout_ms,
         params.environment.as_deref(),
         &defaults,
     );
+    // SQLite's limit is the driver's timer, not a server's, and it has no
+    // "Run without timeout"; the error says so.
+    timeout.sqlite = params.engine() == Ok(Engine::Sqlite);
     params.statement_timeout_ms = Some(timeout.ms);
     (params, timeout)
 }
@@ -4546,7 +4544,7 @@ mod tests {
     /// Connection setting > environment default > none, decided at connect
     /// and handed to the driver as the session's `SET statement_timeout`.
     #[test]
-    fn the_session_timeout_is_the_connections_then_its_environments_then_none() {
+    fn the_session_timeout_is_the_connections_then_its_environments_then_built_in() {
         let app = |row: Option<serde_json::Value>| {
             let store = tuplenest_workspace_store::Store::open_in_memory().unwrap();
             if let Some(row) = row {
@@ -4582,19 +4580,18 @@ mod tests {
         let (_, t) = with_timeout_default(&on, asked(None, None));
         assert_eq!((t.ms, t.source), (5_000, TimeoutSource::Environment));
 
+        // Not set anywhere: the built-in default, so every query has a limit.
         let (p, t) = with_timeout_default(&on, asked(Some("dev"), None));
-        assert_eq!((t.ms, t.source), (0, TimeoutSource::None));
-        assert_eq!(p.to_config().unwrap().default_statement_timeout_ms, 0);
-
-        // No row: every default is off, as before this setting existed.
+        assert_eq!((t.ms, t.source), (300_000, TimeoutSource::Environment));
+        assert_eq!(p.to_config().unwrap().default_statement_timeout_ms, 300_000);
         let (_, t) = with_timeout_default(&app(None), asked(Some("prod"), None));
-        assert_eq!(t.ms, 0);
+        assert_eq!(t.ms, 60_000);
 
-        // SQLite keeps its own setting; the environment's is a server's.
+        // SQLite gets the same limit, enforced by the driver's own timer.
         let mut file = asked(Some("prod"), None);
         file.engine = Some("sqlite".into());
         let (_, t) = with_timeout_default(&on, file);
-        assert_eq!(t.ms, 0);
+        assert_eq!((t.ms, t.sqlite), (60_000, true));
     }
 
     #[test]

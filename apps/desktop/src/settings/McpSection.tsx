@@ -123,8 +123,9 @@ export function McpSection() {
       <div className="sd" style={{ marginBottom: 8 }}>
         Lets AI tools such as Claude Desktop, Claude Code and Cursor query the connections you turn on below, through
         TupleNest and its safety rules. Read only uses a read-only session. Read and write still refuses destructive
-        statements (no WHERE, DROP, TRUNCATE, ALTER…), and is not available on prod or staging. Statements on prod and
-        staging are written to the audit log before they run.
+        statements (no WHERE, DROP, TRUNCATE, ALTER…), and is only available on dev and test connections. COPY, SET
+        and functions that act outside the statement are refused at any access. Statements on every connection except
+        dev and test are written to the audit log before they run.
       </div>
       {err && (
         <div className="error-box" role="alert">
@@ -199,7 +200,7 @@ export function McpSection() {
             <option value="off">{LABELS.off}</option>
             <option value="read_only">{LABELS.read_only}</option>
             <option value="read_write" disabled={!r.readWriteAllowed}>
-              {r.readWriteAllowed ? LABELS.read_write : `${LABELS.read_write} (not for prod, staging or read-only)`}
+              {r.readWriteAllowed ? LABELS.read_write : `${LABELS.read_write} (only for dev and test)`}
             </option>
           </select>
         </div>

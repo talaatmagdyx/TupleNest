@@ -16,7 +16,7 @@ use tuplenest_workspace_store::{ConnectionRecord, McpAccess, Store};
 
 use super::backend::{Connector, OpenTarget, Session};
 use super::server::{check_statement, McpServer, ROW_CAP};
-use super::{serve, Protocol};
+use super::{cancelled_request, serve, Protocol};
 
 // ---- a fake database -------------------------------------------------------
 
@@ -775,6 +775,42 @@ fn every_access_refuses_several_statements_and_transaction_control() {
         }
     }
     assert!(check_statement(McpAccess::Off, "select 1").is_err());
+}
+
+#[test]
+fn every_access_refuses_copy_session_statements_and_functions_with_outside_effects() {
+    for access in [McpAccess::ReadOnly, McpAccess::ReadWrite] {
+        for sql in [
+            "COPY (SELECT 1) TO PROGRAM 'curl example.test'",
+            "copy t to '/tmp/out.csv'",
+            "COPY t FROM '/etc/passwd'",
+            "SET ROLE postgres",
+            "set search_path = evil",
+            "RESET ROLE",
+            "PREPARE p AS SELECT 1",
+            "LISTEN ch",
+            "NOTIFY ch, 'x'",
+            "SELECT pg_terminate_backend(123)",
+            "select PG_CANCEL_BACKEND (1)",
+            "SELECT * FROM dblink('host=x', 'select 1') AS t(a int)",
+            "select dblink_exec('drop table t')",
+            "select pg_read_file('/etc/passwd')",
+            "select lo_unlink(42)",
+            "select set_config('role', 'postgres', false)",
+            "with x as (select pg_reload_conf()) select * from x",
+        ] {
+            let err = check_statement(access, sql).unwrap_err();
+            assert!(err.contains("Nothing was run"), "{access:?}: {sql}: {err}");
+        }
+        // Names that only look alike, and the words inside strings, are fine.
+        for sql in [
+            "select my_dblink_name from t",
+            "select 'pg_terminate_backend(1)' as text",
+            "select copy_count, settings from t",
+        ] {
+            assert!(check_statement(access, sql).is_ok(), "{access:?}: {sql}");
+        }
+    }
 }
 
 // ---- audit and history -----------------------------------------------------
@@ -1632,4 +1668,100 @@ async fn sqlite_on_prod_is_read_only_and_audited_before_it_runs() {
     assert!(audit
         .iter()
         .all(|a| a.connection_key.starts_with("sqlite:")));
+}
+
+#[test]
+fn a_cancel_notification_names_its_request() {
+    let line = |s: &str| cancelled_request(s);
+    assert_eq!(
+        line(
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"x"}}"#
+        ),
+        Some(json!(7))
+    );
+    assert_eq!(
+        line(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"a"}}"#),
+        Some(json!("a"))
+    );
+    // A request (it has an id), another notification, or junk: not a cancel.
+    assert_eq!(
+        line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"notifications/cancelled","params":{"requestId":7}}"#
+        ),
+        None
+    );
+    assert_eq!(
+        line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+        None
+    );
+    assert_eq!(line("not json"), None);
+}
+
+#[tokio::test]
+async fn requests_sent_while_one_runs_are_answered_in_order() {
+    let f = Fixture::new();
+    let mut c = Client::start(f.server());
+    c.initialize().await;
+    // Three lines at once: each still gets its own reply, in order.
+    c.send(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).await;
+    c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}"#)
+        .await;
+    c.send(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#).await;
+    assert_eq!(c.recv().await["id"], 2);
+    assert_eq!(c.recv().await["id"], 3);
+}
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*)"]
+async fn live_a_cancel_from_the_client_stops_the_running_statement() {
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+    let store = Arc::new(StdMutex::new(Store::open_in_memory().unwrap()));
+    let rec = ConnectionRecord {
+        id: "ro".into(),
+        name: "ro".into(),
+        engine: "postgres".into(),
+        environment: Some("dev".into()),
+        color: None,
+        read_only: false,
+        host: env("TUPLENEST_TEST_PG_HOST", "localhost"),
+        port: env("TUPLENEST_TEST_PG_PORT", "5432").parse().unwrap(),
+        database: env("TUPLENEST_TEST_PG_DB", "postgres"),
+        username: std::env::var("TUPLENEST_TEST_PG_USER")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_else(|_| "postgres".into()),
+        secret_ref: None,
+        tls_mode: "disabled".into(),
+        tls_ca_path: None,
+        ssh_json: None,
+        options_json: None,
+        statement_timeout_ms: 0,
+    };
+    {
+        let s = store.lock().unwrap();
+        s.connection_upsert(&rec).unwrap();
+        s.mcp_access_set("ro", McpAccess::ReadOnly).unwrap();
+    }
+    let server = McpServer::new(
+        store,
+        Arc::new(MemoryStore::new()),
+        Arc::new(super::backend::DriverConnector),
+    );
+    let mut c = Client::start(server);
+    c.initialize().await;
+    c.send(
+        &json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "run_query", "arguments": {"connection": "ro", "sql": "select pg_sleep(60)"}}})
+        .to_string(),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let started = std::time::Instant::now();
+    c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#)
+        .await;
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), c.recv())
+        .await
+        .expect("the statement stopped soon after the cancel");
+    assert_eq!(reply["id"], 5);
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
