@@ -29,17 +29,17 @@ describe("StatusBar", () => {
 
   it("greys the dot when disconnected", () => {
     const { container } = render(<StatusBar {...base} connected={false} />);
-    expect(container.querySelector(".dot")).toHaveStyle({ backgroundColor: "var(--tn-tm)" });
+    expect((container.querySelector(".dot") as HTMLElement).style.backgroundColor).toBe("var(--tn-tm)");
   });
 
   it("greens the dot for a non-prod connection", () => {
     const { container } = render(<StatusBar {...base} />);
-    expect(container.querySelector(".dot")).toHaveStyle({ backgroundColor: "var(--tn-success)" });
+    expect((container.querySelector(".dot") as HTMLElement).style.backgroundColor).toBe("var(--tn-success)");
   });
 
   it("reddens the dot on prod — the one place colour carries a warning", () => {
     const { container } = render(<StatusBar {...base} isProd />);
-    expect(container.querySelector(".dot")).toHaveStyle({ backgroundColor: "var(--tn-danger)" });
+    expect((container.querySelector(".dot") as HTMLElement).style.backgroundColor).toBe("var(--tn-danger)");
   });
 
   it("shows the TLS mode with a lock", () => {

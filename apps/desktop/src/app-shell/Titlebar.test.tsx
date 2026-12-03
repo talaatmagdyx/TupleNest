@@ -78,17 +78,17 @@ describe("Titlebar", () => {
 
   it("greys the dot when disconnected", () => {
     const { container } = render(<Titlebar {...base} connected={false} />);
-    expect(container.querySelector(".conn-switch .dot")).toHaveStyle({ backgroundColor: "var(--tn-tm)" });
+    expect((container.querySelector(".conn-switch .dot") as HTMLElement).style.backgroundColor).toBe("var(--tn-tm)");
   });
 
   it("reddens the dot on prod — the warning that has to be visible at a glance", () => {
     const { container } = render(<Titlebar {...base} activeEnv="prod" />);
-    expect(container.querySelector(".conn-switch .dot")).toHaveStyle({ backgroundColor: "var(--tn-danger)" });
+    expect((container.querySelector(".conn-switch .dot") as HTMLElement).style.backgroundColor).toBe("var(--tn-danger)");
   });
 
   it("greens the dot off prod", () => {
     const { container } = render(<Titlebar {...base} />);
-    expect(container.querySelector(".conn-switch .dot")).toHaveStyle({ backgroundColor: "var(--tn-success)" });
+    expect((container.querySelector(".conn-switch .dot") as HTMLElement).style.backgroundColor).toBe("var(--tn-success)");
   });
 
   it.each([
@@ -141,7 +141,7 @@ describe("Titlebar", () => {
 
   it("does not mark a profile active when its session is closed", () => {
     const { container } = render(<Titlebar {...base} connMenu connected={false} />);
-    expect(container.querySelector(".conn-menu .row .dot")).toHaveStyle({ backgroundColor: "var(--tn-tm)" });
+    expect((container.querySelector(".conn-menu .row .dot") as HTMLElement).style.backgroundColor).toBe("var(--tn-tm)");
   });
 
   it("defaults a profile with no environment to dev", () => {
