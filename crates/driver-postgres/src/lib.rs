@@ -317,7 +317,7 @@ impl PostgresDriver {
                 });
                 let vstart = Instant::now();
                 let version: Option<String> = client
-                    .query_one("SHOW server_version", &[])
+                    .query_typed_one("SHOW server_version", &[])
                     .await
                     .ok()
                     .map(|r| r.get(0));
@@ -651,7 +651,7 @@ impl PostgresSession {
         };
         let row = self
             .client
-            .query_one(sql, &[&pid])
+            .query_typed_one(sql, &[(&pid, Type::INT4)])
             .await
             .map_err(normalize_error)?;
         Ok(row.get::<_, bool>(0))
@@ -663,7 +663,7 @@ impl PostgresSession {
     pub async fn list_roles(&self) -> Result<serde_json::Value, Box<DriverError>> {
         let rows = self
             .client
-            .query(
+            .query_typed(
                 "SELECT r.rolname::text, r.rolcanlogin, r.rolsuper, r.rolcreaterole, r.rolcreatedb,
                         r.rolreplication, r.rolbypassrls,
                         ARRAY(SELECT b.rolname::text FROM pg_auth_members m
@@ -706,9 +706,9 @@ impl PostgresSession {
     ) -> Result<serde_json::Value, Box<DriverError>> {
         let schema: String = self
             .client
-            .query_one(
+            .query_typed_one(
                 "SELECT COALESCE($1::text, current_schema()::text)",
-                &[&schema],
+                &[(&schema, Type::TEXT)],
             )
             .await
             .map_err(normalize_error)?
@@ -716,7 +716,7 @@ impl PostgresSession {
             .unwrap_or_else(|| "public".into());
         let rows = self
             .client
-            .query(
+            .query_typed(
                 "SELECT c.relname::text, c.relkind::text,
                         has_table_privilege($1::text, c.oid, 'SELECT'),
                         has_table_privilege($1::text, c.oid, 'INSERT'),
@@ -727,7 +727,7 @@ impl PostgresSession {
                  WHERE n.nspname = $2::text AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                  ORDER BY c.relname
                  LIMIT 1000",
-                &[&role, &schema],
+                &[(&role, Type::TEXT), (&schema, Type::TEXT)],
             )
             .await
             .map_err(normalize_error)?;
@@ -1223,28 +1223,14 @@ impl PostgresDriver {
          * integer the server computes, and it does not have to be parsed out of
          * strings like "16.2 (Ubuntu 16.2-1.pgdg22.04+1)".
          */
-        let ver: i32 = client
-            .query_one("SHOW server_version_num", &[])
-            .await
-            .map_err(normalize_error)?
-            .get::<_, String>(0)
-            .parse()
-            .unwrap_or(0);
-        if ver > 0 && ver < MIN_SERVER_VERSION_NUM {
-            return Err(DriverError::new(
-                ErrorCategory::Configuration,
-                format!(
-                    "PostgreSQL {}.{} is older than the minimum this build supports ({}). \
-                     Parts of the schema explorer rely on catalog functions added in {}.",
-                    ver / 10_000,
-                    (ver % 10_000) / 100,
-                    MIN_SERVER_MAJOR,
-                    MIN_SERVER_MAJOR,
-                ),
-            )
-            .into());
-        }
-
+        /*
+         * The version check and the session settings below go to the server
+         * as one message: one round trip instead of four. Through a
+         * port-forward and a connection pooler each round trip can cost
+         * 50–200 ms. The settings are harmless to send ahead of the check: a
+         * server that is too old is refused and the connection dropped.
+         */
+        let mut session_setup = String::from("SHOW server_version_num");
         /*
          * Read-only is the server's job, not ours.
          *
@@ -1259,12 +1245,8 @@ impl PostgresDriver {
          * read-only that quietly allows writes is worse than no profile at all.
          */
         if config.read_only {
-            client
-                .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-                .await
-                .map_err(normalize_error)?;
+            session_setup.push_str("; SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY");
         }
-
         /*
          * A ceiling on how long one statement may run.
          *
@@ -1279,13 +1261,35 @@ impl PostgresDriver {
          * to run from an IDE.
          */
         if config.default_statement_timeout_ms > 0 {
-            client
-                .batch_execute(&format!(
-                    "SET statement_timeout = {}",
-                    config.default_statement_timeout_ms
-                ))
-                .await
-                .map_err(normalize_error)?;
+            session_setup.push_str(&format!(
+                "; SET statement_timeout = {}",
+                config.default_statement_timeout_ms
+            ));
+        }
+        let ver: i32 = client
+            .simple_query(&session_setup)
+            .await
+            .map_err(normalize_error)?
+            .iter()
+            .find_map(|m| match m {
+                tokio_postgres::SimpleQueryMessage::Row(r) => r.get(0).map(str::to_owned),
+                _ => None,
+            })
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if ver > 0 && ver < MIN_SERVER_VERSION_NUM {
+            return Err(DriverError::new(
+                ErrorCategory::Configuration,
+                format!(
+                    "PostgreSQL {}.{} is older than the minimum this build supports ({}). \
+                     Parts of the schema explorer rely on catalog functions added in {}.",
+                    ver / 10_000,
+                    (ver % 10_000) / 100,
+                    MIN_SERVER_MAJOR,
+                    MIN_SERVER_MAJOR,
+                ),
+            )
+            .into());
         }
 
         let cancel_token = client.cancel_token();
@@ -1439,7 +1443,7 @@ impl DatabaseSession for PostgresSession {
             MetadataRequest::ServerInfo => {
                 let row = self
                     .client
-                    .query_one("SELECT version(), current_database()", &[])
+                    .query_typed_one("SELECT version(), current_database()", &[])
                     .await
                     .map_err(normalize_error)?;
                 serde_json::json!({
@@ -1450,7 +1454,7 @@ impl DatabaseSession for PostgresSession {
             MetadataRequest::ListSchemas => {
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         "SELECT nspname FROM pg_namespace
                          WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
                          ORDER BY nspname",
@@ -1469,7 +1473,7 @@ impl DatabaseSession for PostgresSession {
                 // it this schema returns 4,196 rows of which 4,170 are noise.
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         &format!(
                             "SELECT c.relname,
                                 CASE c.relkind
@@ -1493,7 +1497,7 @@ impl DatabaseSession for PostgresSession {
                          ORDER BY c.relname",
                             members = in_schema("c", "pg_class", "relnamespace")
                         ),
-                        &[&schema],
+                        &[(&schema, Type::TEXT)],
                     )
                     .await
                     .map_err(normalize_error)?;
@@ -1513,7 +1517,7 @@ impl DatabaseSession for PostgresSession {
             MetadataRequest::ListPartitions { schema, table } => {
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         // A partition is very often partitioned again (here:
                         // channel, then quarter), so each child reports its own
                         // sub-partition count. Without it the tree cannot know
@@ -1531,7 +1535,7 @@ impl DatabaseSession for PostgresSession {
                          JOIN pg_namespace n ON n.oid = p.relnamespace
                          WHERE n.nspname = $1 AND p.relname = $2
                          ORDER BY c.relname",
-                        &[&schema, &table],
+                        &[(&schema, Type::TEXT), (&table, Type::TEXT)],
                     )
                     .await
                     .map_err(normalize_error)?;
@@ -1552,7 +1556,7 @@ impl DatabaseSession for PostgresSession {
             MetadataRequest::ListConstraints { schema, table } => {
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         "SELECT con.conname,
                                 CASE con.contype
                                   WHEN 'p' THEN 'primary key'
@@ -1571,7 +1575,7 @@ impl DatabaseSession for PostgresSession {
                          JOIN pg_namespace n ON n.oid = c.relnamespace
                          WHERE n.nspname = $1 AND c.relname = $2
                          ORDER BY con.contype, con.conname",
-                        &[&schema, &table],
+                        &[(&schema, Type::TEXT), (&table, Type::TEXT)],
                     )
                     .await
                     .map_err(normalize_error)?;
@@ -1593,7 +1597,7 @@ impl DatabaseSession for PostgresSession {
                 // only question that matters.
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         "SELECT ic.relname,
                                 pg_get_indexdef(i.indexrelid) AS definition,
                                 i.indisunique,
@@ -1608,7 +1612,7 @@ impl DatabaseSession for PostgresSession {
                          LEFT JOIN pg_stat_user_indexes s ON s.indexrelid = i.indexrelid
                          WHERE n.nspname = $1 AND tc.relname = $2
                          ORDER BY i.indisprimary DESC, ic.relname",
-                        &[&schema, &table],
+                        &[(&schema, Type::TEXT), (&table, Type::TEXT)],
                     )
                     .await
                     .map_err(normalize_error)?;
@@ -1643,7 +1647,7 @@ impl DatabaseSession for PostgresSession {
             MetadataRequest::ListTypes { schema } => {
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         &format!(
                             "SELECT t.typname,
                                 CASE t.typtype
@@ -1669,7 +1673,7 @@ impl DatabaseSession for PostgresSession {
                          ORDER BY t.typname",
                             members = in_schema("t", "pg_type", "typnamespace")
                         ),
-                        &[&schema],
+                        &[(&schema, Type::TEXT)],
                     )
                     .await
                     .map_err(normalize_error)?;
@@ -1688,7 +1692,7 @@ impl DatabaseSession for PostgresSession {
             MetadataRequest::ListRoutines { schema } => {
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         &format!(
                             "SELECT p.proname,
                                 CASE p.prokind
@@ -1709,7 +1713,7 @@ impl DatabaseSession for PostgresSession {
                          ORDER BY p.proname",
                             members = in_schema("p", "pg_proc", "pronamespace")
                         ),
-                        &[&schema],
+                        &[(&schema, Type::TEXT)],
                     )
                     .await
                     .map_err(normalize_error)?;
@@ -1741,9 +1745,13 @@ impl DatabaseSession for PostgresSession {
                 partition_overview(&self.client, schema.as_str(), table.as_str()).await?
             }
             MetadataRequest::DescribeObject { schema, name } => {
-                let rows = self
-                    .client
-                    .query(
+                // Three independent reads, sent together: tokio-postgres
+                // pipelines requests polled at the same time, so this costs
+                // one round trip instead of three.
+                let p: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+                    [(&schema, Type::TEXT), (&name, Type::TEXT)];
+                let (rows, idx_rows, stats_row) = tokio::join!(
+                    self.client.query_typed(
                         "SELECT a.attname,
                                 format_type(a.atttypid, a.atttypmod) AS db_type,
                                 NOT a.attnotnull AS nullable,
@@ -1765,10 +1773,26 @@ impl DatabaseSession for PostgresSession {
                          WHERE n.nspname = $1 AND c.relname = $2
                            AND a.attnum > 0 AND NOT a.attisdropped
                          ORDER BY a.attnum",
-                        &[&schema, &name],
-                    )
-                    .await
-                    .map_err(normalize_error)?;
+                        &p,
+                    ),
+                    // Indexes + size/row estimates for the object-detail view.
+                    self.client.query_typed(
+                        "SELECT indexname, indexdef FROM pg_indexes
+                         WHERE schemaname = $1 AND tablename = $2
+                         ORDER BY indexname",
+                        &p,
+                    ),
+                    self.client.query_typed_opt(
+                        "SELECT c.reltuples::bigint,
+                                pg_size_pretty(pg_total_relation_size(c.oid)),
+                                obj_description(c.oid, 'pg_class')
+                         FROM pg_class c
+                         JOIN pg_namespace n ON n.oid = c.relnamespace
+                         WHERE n.nspname = $1 AND c.relname = $2",
+                        &p,
+                    ),
+                );
+                let rows = rows.map_err(normalize_error)?;
                 if rows.is_empty() {
                     return Err(DriverError::new(
                         ErrorCategory::Configuration,
@@ -1776,31 +1800,8 @@ impl DatabaseSession for PostgresSession {
                     )
                     .into());
                 }
-                // Indexes + size/row estimates for the object-detail view.
-                let idx_rows = self
-                    .client
-                    .query(
-                        "SELECT indexname, indexdef FROM pg_indexes
-                         WHERE schemaname = $1 AND tablename = $2
-                         ORDER BY indexname",
-                        &[&schema, &name],
-                    )
-                    .await
-                    .unwrap_or_default();
-                let stats_row = self
-                    .client
-                    .query_opt(
-                        "SELECT c.reltuples::bigint,
-                                pg_size_pretty(pg_total_relation_size(c.oid)),
-                                obj_description(c.oid, 'pg_class')
-                         FROM pg_class c
-                         JOIN pg_namespace n ON n.oid = c.relnamespace
-                         WHERE n.nspname = $1 AND c.relname = $2",
-                        &[&schema, &name],
-                    )
-                    .await
-                    .ok()
-                    .flatten();
+                let idx_rows = idx_rows.unwrap_or_default();
+                let stats_row = stats_row.ok().flatten();
                 serde_json::json!({
                     "columns": rows
                         .iter()
@@ -1833,7 +1834,7 @@ impl DatabaseSession for PostgresSession {
                 // Sessions from pg_stat_activity (excluding this session).
                 let sessions = self
                     .client
-                    .query(
+                    .query_typed(
                         "SELECT pid, usename, datname, application_name, client_addr::text,
                                 state, wait_event_type, wait_event,
                                 EXTRACT(EPOCH FROM (now() - query_start))::bigint AS secs,
@@ -1849,7 +1850,7 @@ impl DatabaseSession for PostgresSession {
                 // Locks that are currently NOT granted (blocking situations).
                 let locks = self
                     .client
-                    .query(
+                    .query_typed(
                         "SELECT bl.pid AS blocked_pid, ka.usename AS blocked_user,
                                 bl.locktype, bl.mode,
                                 COALESCE(cl.relname, bl.locktype) AS object
@@ -1865,7 +1866,7 @@ impl DatabaseSession for PostgresSession {
                 // Database-wide stats.
                 let db = self
                     .client
-                    .query_one(
+                    .query_typed_one(
                         "SELECT numbackends, xact_commit, xact_rollback,
                                 blks_hit, blks_read, tup_returned, tup_fetched,
                                 pg_size_pretty(pg_database_size(current_database()))
@@ -1909,7 +1910,7 @@ impl DatabaseSession for PostgresSession {
             MetadataRequest::Relationships { schema } => {
                 let rows = self
                     .client
-                    .query(
+                    .query_typed(
                         "SELECT c.conname,
                                 sr.relname AS src_table,
                                 tr.relname AS tgt_table
@@ -1919,7 +1920,7 @@ impl DatabaseSession for PostgresSession {
                          JOIN pg_namespace n ON n.oid = sr.relnamespace
                          WHERE c.contype = 'f' AND n.nspname = $1
                          ORDER BY sr.relname, c.conname",
-                        &[&schema],
+                        &[(&schema, Type::TEXT)],
                     )
                     .await
                     .map_err(normalize_error)?;
@@ -2049,7 +2050,7 @@ async fn index_health(
     schema: Option<&str>,
 ) -> Result<serde_json::Value, Box<DriverError>> {
     let rows = client
-        .query(
+        .query_typed(
             // `base` exists so the column signature can be computed per index
             // and then grouped on. Computing it inline in the GROUP BY forces
             // s.relid into the grouping key, which silently un-folds every
@@ -2100,7 +2101,7 @@ async fn index_health(
                     sum(members) FILTER (WHERE scans = 0 AND NOT pk AND NOT backs_con AND NOT uniq)
                       OVER ()::bigint AS total_drop_n
              FROM g ORDER BY bytes DESC LIMIT 500",
-            &[&schema],
+            &[(&schema, Type::TEXT)],
         )
         .await
         .map_err(normalize_error)?;
@@ -2154,7 +2155,7 @@ async fn table_health(
     schema: Option<&str>,
 ) -> Result<serde_json::Value, Box<DriverError>> {
     let rows = client
-        .query(
+        .query_typed(
             "SELECT schemaname, relname, n_live_tup, n_dead_tup,
                     CASE WHEN n_live_tup + n_dead_tup > 0
                          THEN round(100.0 * n_dead_tup / (n_live_tup + n_dead_tup), 1)::float8
@@ -2176,7 +2177,7 @@ async fn table_health(
              ORDER BY (GREATEST(last_analyze, last_autoanalyze) IS NULL) DESC,
                       n_dead_tup DESC
              LIMIT 500",
-            &[&schema],
+            &[(&schema, Type::TEXT)],
         )
         .await
         .map_err(normalize_error)?;
@@ -2216,7 +2217,7 @@ async fn table_health(
 /// Top statements, or an honest explanation of why there are none.
 async fn top_queries(client: &Client, limit: i64) -> Result<serde_json::Value, Box<DriverError>> {
     let installed: bool = client
-        .query_one(
+        .query_typed_one(
             "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements')",
             &[],
         )
@@ -2234,7 +2235,7 @@ async fn top_queries(client: &Client, limit: i64) -> Result<serde_json::Value, B
     // total_exec_time is the PG13+ name; PG12 called it total_time. Ask the
     // catalog rather than the version string — forks renumber themselves.
     let modern: bool = client
-        .query_one(
+        .query_typed_one(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns
                              WHERE table_name = 'pg_stat_statements'
                                AND column_name = 'total_exec_time')",
@@ -2253,7 +2254,7 @@ async fn top_queries(client: &Client, limit: i64) -> Result<serde_json::Value, B
          FROM pg_stat_statements ORDER BY {total} DESC LIMIT $1"
     );
     let rows = client
-        .query(&sql, &[&limit])
+        .query_typed(&sql, &[(&limit, Type::INT8)])
         .await
         .map_err(normalize_error)?;
     let items: Vec<_> = rows
@@ -2288,7 +2289,7 @@ async fn search_objects(
             .replace('_', "\\_")
     );
     let rows = client
-        .query(
+        .query_typed(
             "SELECT n.nspname, c.relname,
                     CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'table'
                                    WHEN 'v' THEN 'view'  WHEN 'm' THEN 'matview'
@@ -2312,7 +2313,7 @@ async fn search_objects(
                AND c.relkind IN ('r','p','v','m','f')
              ORDER BY 3, 1, 2
              LIMIT $2",
-            &[&pat, &limit],
+            &[(&pat, Type::TEXT), (&limit, Type::INT8)],
         )
         .await
         .map_err(normalize_error)?;
@@ -2337,11 +2338,11 @@ async fn partition_overview(
     table: &str,
 ) -> Result<serde_json::Value, Box<DriverError>> {
     let head = client
-        .query_opt(
+        .query_typed_opt(
             "SELECT pg_get_partkeydef(c.oid), c.relkind::text
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = $1 AND c.relname = $2",
-            &[&schema, &table],
+            &[(&schema, Type::TEXT), (&table, Type::TEXT)],
         )
         .await
         .map_err(normalize_error)?;
@@ -2361,7 +2362,7 @@ async fn partition_overview(
         }));
     }
     let rows = client
-        .query(
+        .query_typed(
             // Same trap as the parent: a sub-partitioned child stores nothing
             // itself, so its own size is 0 next to 300,000 rows. Sum its tree.
             "SELECT ch.relname,
@@ -2378,7 +2379,7 @@ async fn partition_overview(
              JOIN pg_namespace n ON n.oid = p.relnamespace
              WHERE n.nspname = $1 AND p.relname = $2
              ORDER BY ch.relname",
-            &[&schema, &table],
+            &[(&schema, Type::TEXT), (&table, Type::TEXT)],
         )
         .await
         .map_err(normalize_error)?;
@@ -2424,10 +2425,10 @@ async fn object_details(
         // pg_sequences holds the definition; last_value needs the sequence
         // itself and is only visible with privileges, so it may be absent.
         let r = client
-            .query_opt(
+            .query_typed_opt(
                 "SELECT start_value, min_value, max_value, increment_by, cycle, cache_size, last_value
                  FROM pg_sequences WHERE schemaname = $1 AND sequencename = $2",
-                &[&schema, &name],
+                &[(&schema, Type::TEXT), (&name, Type::TEXT)],
             )
             .await
             .map_err(normalize_error)?;
@@ -2459,7 +2460,7 @@ async fn object_details(
         }
         // Which column owns it, if any — the answer to "where does this get used".
         let owned = client
-            .query_opt(
+            .query_typed_opt(
                 "SELECT tc.relname || '.' || a.attname
                  FROM pg_depend d
                  JOIN pg_class sc ON sc.oid = d.objid
@@ -2468,7 +2469,7 @@ async fn object_details(
                  JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
                  WHERE sc.relkind = 'S' AND n.nspname = $1 AND sc.relname = $2
                    AND d.deptype IN ('a','i')",
-                &[&schema, &name],
+                &[(&schema, Type::TEXT), (&name, Type::TEXT)],
             )
             .await
             .map_err(normalize_error)?;
@@ -2477,7 +2478,7 @@ async fn object_details(
         }
     } else if kind == "index" {
         let r = client
-            .query_opt(
+            .query_typed_opt(
                 "SELECT pg_get_indexdef(i.indexrelid),
                         pg_size_pretty(pg_relation_size(i.indexrelid)),
                         COALESCE(s.idx_scan, 0),
@@ -2493,7 +2494,7 @@ async fn object_details(
                  JOIN pg_namespace n ON n.oid = ic.relnamespace
                  LEFT JOIN pg_stat_user_indexes s ON s.indexrelid = i.indexrelid
                  WHERE n.nspname = $1 AND ic.relname = $2",
-                &[&schema, &name],
+                &[(&schema, Type::TEXT), (&name, Type::TEXT)],
             )
             .await
             .map_err(normalize_error)?;
@@ -2551,7 +2552,7 @@ async fn object_details(
     } else {
         // Tables, views, matviews, foreign tables.
         let r = client
-            .query_opt(
+            .query_typed_opt(
                 // A partitioned parent stores nothing itself, so
                 // pg_total_relation_size(parent) is 0 — a true number that
                 // reads as a lie next to three million rows. Sum the partition
@@ -2587,7 +2588,7 @@ async fn object_details(
                  JOIN pg_namespace n ON n.oid = c.relnamespace
                  LEFT JOIN pg_tablespace t ON t.oid = c.reltablespace
                  WHERE n.nspname = $1 AND c.relname = $2",
-                &[&schema, &name],
+                &[(&schema, Type::TEXT), (&name, Type::TEXT)],
             )
             .await
             .map_err(normalize_error)?;
