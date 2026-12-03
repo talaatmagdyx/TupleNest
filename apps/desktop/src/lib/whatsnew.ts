@@ -9,6 +9,26 @@
 export type NewsItem = { icon: string; title: string; text: string; tone: "accent" | "info" | "success" | "warn" };
 
 export const RELEASE_NOTES: Record<string, NewsItem[]> = {
+  "0.2.3": [
+    {
+      icon: "◷",
+      title: "A time limit on every query",
+      text: "Set per connection or per environment; otherwise 60 s on prod and staging and 5 minutes elsewhere. Run ▾ › Run without timeout lifts it for one statement.",
+      tone: "accent",
+    },
+    {
+      icon: "◇",
+      title: "Every write asks on prod and staging",
+      text: "An UPDATE or DELETE with a WHERE, or an INSERT, now asks first with one click. Dry runs also check deferred constraints and wait at most 5 s for a lock.",
+      tone: "success",
+    },
+    {
+      icon: "⚡",
+      title: "Faster on big, remote and pooled databases",
+      text: "Opening a schema no longer reads the whole catalog, and connecting takes fewer round trips: about twice as fast through a port-forward and a pooler.",
+      tone: "info",
+    },
+  ],
   "0.2.2": [
     {
       icon: "▶",
