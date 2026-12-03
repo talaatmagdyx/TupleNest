@@ -425,11 +425,34 @@ jobs:
       # thresholds would sit in the config being decorative.
       - run: npm run test:coverage
 
+  # The same tests on Windows. Twice in one week (v0.2.2) a release build went
+  # red on a Windows-only timing difference that PR CI never saw, because the
+  # tests above run only on Linux; the tag then had to be cut again. Lint and
+  # types do not depend on the OS, so they stay above. A separate job, not a
+  # matrix, so the required "frontend" check keeps its name.
+  frontend-windows:
+    name: frontend (windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm test
+
   # A red scheduled run used to go unnoticed for twelve weeks (Sep–Nov 2026):
   # nobody pushes on a quiet week, so nobody looks. Say so where it is seen.
   scheduled-failure:
     name: report a failed scheduled run
-    needs: [deny, typos, rust, live-postgres, live-ssh, frontend]
+    needs: [deny, typos, rust, live-postgres, live-ssh, frontend, frontend-windows]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
