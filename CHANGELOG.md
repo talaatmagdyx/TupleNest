@@ -5,6 +5,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster start-up.** The app is ready in about half the time: 724 ms instead of 1.49 s from launch until start-up work settles, and the window is on screen at 314 ms instead of 650 ms (median of 10 launches on an M4 Pro). Opening the window maximized ran the macOS zoom animation before the page could load; the window is now sized to the screen directly. The startup bundle is 22% smaller (441 KB instead of 564 KB): history, saved queries, the assistant panel, the pages (dashboards, notebooks, backup, roles), the connection form and four settings sections load the first time they are opened. The open tabs are no longer written back unchanged a second after every launch, and the update check waits 8 seconds instead of competing with start-up.
+- **On macOS, closing the window keeps TupleNest running**, as Mac apps do. Clicking the Dock icon brings the window back in about 0.1 s with your tabs as you left them; ⌘Q quits. While hidden the page is not drawn, so WebKit holds about 40–60 MB less than it would otherwise. An open transaction is still settled before the window closes, and the prompt says "close" rather than "quit".
+
+### Docs
+
+- Install on macOS with Homebrew: `brew install --cask talaatmagdyx/tuplenest/tuplenest` (tap: [talaatmagdyx/homebrew-tuplenest](https://github.com/talaatmagdyx/homebrew-tuplenest)).
+
 ## [0.2.2] — 2026-12-01
 
 Runs the statement at the cursor or a whole script, makes the results grid

@@ -274,6 +274,37 @@ code.inline{font-family:var(--mono);font-size:.9em;background:var(--panel2);bord
 .term pre{border:0;border-radius:0;background:transparent}
 
 /* download cards ---------------------------------------------------------- */
+/* download page: one block per OS, one row per file */
+.detected{margin-top:18px;font-size:13.5px;color:var(--faint);display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
+.detected .dot{width:7px;height:7px;border-radius:50%;background:var(--green)}
+.detected b{color:var(--text)}
+.dl{margin-top:30px;border-top:1px solid var(--line)}
+.dlos{display:grid;grid-template-columns:300px 1fr;gap:34px;padding:30px 0;border-bottom:1px solid var(--line);scroll-margin-top:90px}
+.dlhead h3{display:flex;align-items:center;gap:12px;font-size:24px;margin-bottom:10px}
+.card h3.oshead{display:flex;align-items:center;gap:10px}
+.card h3.oshead .osico{width:20px;height:20px;color:var(--text);flex:none}
+.dlhead .osico{width:24px;height:24px;color:var(--text);flex:none}
+.dlhead p{font-size:14px;color:var(--dim);margin:0 0 10px}
+.dlhead .note{font-size:13px;color:var(--faint)}
+.pill.this{display:none;color:var(--green);border-color:var(--green)}
+.dlos.mine .pill.this{display:inline-block}
+.dlrows{display:flex;flex-direction:column;gap:10px}
+.dlrow{display:grid;grid-template-columns:170px 1fr auto auto;align-items:center;gap:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.dlrow.mine{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.dlrow .what b{display:block;font-size:14.5px}
+.dlrow .what span{font-size:12.5px;color:var(--faint)}
+.dlrow code{font-family:var(--mono);font-size:12.5px;color:var(--dim);overflow-wrap:anywhere}
+.dlrow .size{font-family:var(--mono);font-size:12.5px;color:var(--faint);white-space:nowrap}
+.dlrow .btn{justify-content:center;min-width:104px}
+.dlrow.brew{grid-template-columns:170px 1fr auto}
+.dlrow .cmd{background:var(--panel3);border:1px solid var(--line2);border-radius:8px;padding:9px 12px;color:var(--text)}
+.dlrow .cmd .c{color:var(--accent);margin-right:6px;user-select:none}
+@media(max-width:900px){
+  .dlos{grid-template-columns:1fr;gap:16px}
+  .dlrow,.dlrow.brew{grid-template-columns:1fr auto;gap:8px 14px}
+  .dlrow code{grid-column:1/-1;grid-row:2}
+  .dlrow .size{display:none}
+}
 .oscards{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
 @media(max-width:900px){.oscards{grid-template-columns:1fr}}
 .oscard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px;display:flex;flex-direction:column}

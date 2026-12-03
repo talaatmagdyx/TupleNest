@@ -77,10 +77,13 @@ describe("useTabRestore — the debounced write", () => {
     vi.useFakeTimers();
     be.on("open_tabs_save", () => ({ saved: true, kept: 50, dropped: 2 }));
     const props = { tabs: [tab("x")], activeTab: 0, restore: vi.fn(), notify: vi.fn() };
-    const { result } = renderHook((p: typeof props) => useTabRestore(p), { initialProps: props });
+    const { result, rerender } = renderHook((p: typeof props) => useTabRestore(p), { initialProps: props });
     await settle();
+    rerender({ ...props, tabs: [tab("y")] });
     await act(async () => result.current.flush());
+    rerender({ ...props, tabs: [tab("z")] });
     await act(async () => result.current.flush());
+    expect(be.sent("open_tabs_save")).toHaveLength(2);
     expect(props.notify).toHaveBeenCalledTimes(1);
     expect(props.notify).toHaveBeenCalledWith("Only the 50 newest tabs will reopen after a restart");
   });
@@ -158,5 +161,22 @@ describe("lib/opentabs", () => {
     expect(isPristine({ tabs: [first], active: 0 }, FIRST_TAB)).toBe(true);
     expect(isPristine({ tabs: [{ ...first, dirty: true }], active: 0 }, FIRST_TAB)).toBe(false);
     expect(isPristine({ tabs: [first, first], active: 0 }, FIRST_TAB)).toBe(false);
+  });
+});
+
+describe("useTabRestore — nothing changed, nothing written", () => {
+  it("writes nothing at start-up, or on flush, until the tabs change", async () => {
+    vi.useFakeTimers();
+    const props = { tabs: [tab("x")], activeTab: 0, restore: vi.fn(), notify: vi.fn() };
+    const { result, rerender } = renderHook((p: typeof props) => useTabRestore(p), { initialProps: props });
+    await settle();
+    await act(async () => vi.advanceTimersByTime(SAVE_DEBOUNCE_MS * 2));
+    await act(async () => result.current.flush());
+    expect(be.sent("open_tabs_save")).toHaveLength(0);
+    rerender({ ...props, tabs: [tab("x2")] });
+    await act(async () => vi.advanceTimersByTime(SAVE_DEBOUNCE_MS * 2));
+    expect(be.sent("open_tabs_save")).toHaveLength(1);
+    await act(async () => result.current.flush());
+    expect(be.sent("open_tabs_save")).toHaveLength(1);
   });
 });

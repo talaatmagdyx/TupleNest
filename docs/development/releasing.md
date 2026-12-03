@@ -33,6 +33,12 @@ pre-release (`release.yml`). So betas reach users only by manual download,
 and the first non-pre-release is the first one the updater will offer. CI
 fails a tag whose number does not match these files (see `release.yml`).
 
+After publishing, point the direct links at the new files: the download table
+in `README.md`, the fallback links in `docs/site/download.html` (the page
+replaces them from the GitHub API when it can), and the cask in
+[talaatmagdyx/homebrew-tuplenest](https://github.com/talaatmagdyx/homebrew-tuplenest)
+(`version` and both `sha256` values from `SHA256SUMS`).
+
 A Tauri app cannot be usefully cross-compiled — Windows needs MSVC and WebView2,
 Linux needs webkit2gtk, macOS needs the Apple toolchain — so there is no script
 that builds all four from one machine, and there is no point writing one. The
