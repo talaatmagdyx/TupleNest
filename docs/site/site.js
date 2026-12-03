@@ -73,6 +73,33 @@
     return d.getHighEntropyValues(["architecture"]).then(function (v) { return v.architecture === "x86" ? "x86" : "arm"; }, function () { return "arm"; });
   }
   var os = detectOS();
+
+  /* ---- install guides: one system at a time, the visitor's first ---- */
+  // Without this script all three guides show side by side.
+  var gtabs = document.querySelector(".gtabs");
+  if (gtabs) {
+    var tabs = [].slice.call(gtabs.querySelectorAll("[role=tab]"));
+    var guides = document.querySelector(".guides");
+    var show = function (name, focus) {
+      tabs.forEach(function (t) {
+        var on = t.getAttribute("data-os") === name;
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+        if (on && focus) t.focus();
+      });
+      guides.querySelectorAll(".guide").forEach(function (g) { g.hidden = g.getAttribute("data-os") !== name; });
+    };
+    tabs.forEach(function (t, i) {
+      t.addEventListener("click", function () { show(t.getAttribute("data-os")); });
+      t.addEventListener("keydown", function (e) {
+        var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (d) show(tabs[(i + d + tabs.length) % tabs.length].getAttribute("data-os"), true);
+      });
+    });
+    guides.classList.add("tabbed");
+    gtabs.hidden = false;
+    show(os || "macOS");
+  }
   var assets = null; // suffix -> {url, name, size}
   var latest = fetch("https://api.github.com/repos/" + REPO + "/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
     .then(function (r) { return r.ok ? r.json() : null; })
