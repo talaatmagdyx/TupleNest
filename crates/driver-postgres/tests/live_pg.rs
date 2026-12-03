@@ -4403,3 +4403,86 @@ async fn dry_run_is_refused_on_read_only_and_in_a_failed_transaction() {
     assert_eq!(table_rows(&mut s, t).await, unchanged());
     drop_table(&mut s, t).await;
 }
+
+/// The schema's own objects are found through `pg_depend` rather than a
+/// read of the whole catalog. Every kind the explorer lists must still be
+/// there, and an object moved to another schema must follow it.
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn schema_listings_find_every_kind_and_follow_moved_objects() {
+    let mut s = PostgresDriver
+        .connect_concrete(test_config())
+        .await
+        .unwrap();
+    let run = |sql: &'static str| req(sql);
+    for sql in [
+        "DROP SCHEMA IF EXISTS tn_lazy_a CASCADE",
+        "DROP SCHEMA IF EXISTS tn_lazy_b CASCADE",
+        "CREATE SCHEMA tn_lazy_a",
+        "CREATE SCHEMA tn_lazy_b",
+        "CREATE TABLE tn_lazy_a.t (id int)",
+        "CREATE VIEW tn_lazy_a.v AS SELECT 1 AS a",
+        "CREATE MATERIALIZED VIEW tn_lazy_a.mv AS SELECT 1 AS a",
+        "CREATE SEQUENCE tn_lazy_a.seq",
+        "CREATE TABLE tn_lazy_a.parted (k int) PARTITION BY RANGE (k)",
+        "CREATE TABLE tn_lazy_a.parted_1 PARTITION OF tn_lazy_a.parted FOR VALUES FROM (0) TO (10)",
+        "CREATE TABLE tn_lazy_a.moved (id int)",
+        "ALTER TABLE tn_lazy_a.moved SET SCHEMA tn_lazy_b",
+        "CREATE TYPE tn_lazy_a.mood AS ENUM ('a', 'b')",
+        "CREATE DOMAIN tn_lazy_a.pos AS int CHECK (VALUE > 0)",
+        "CREATE TYPE tn_lazy_a.pair AS (a int, b int)",
+        "CREATE TYPE tn_lazy_a.moved_t AS ENUM ('z')",
+        "ALTER TYPE tn_lazy_a.moved_t SET SCHEMA tn_lazy_b",
+        "CREATE FUNCTION tn_lazy_a.f(int) RETURNS int LANGUAGE sql AS 'select $1'",
+        "CREATE PROCEDURE tn_lazy_a.p() LANGUAGE sql AS 'select 1'",
+        "CREATE FUNCTION tn_lazy_a.moved_f() RETURNS int LANGUAGE sql AS 'select 1'",
+        "ALTER FUNCTION tn_lazy_a.moved_f() SET SCHEMA tn_lazy_b",
+    ] {
+        s.execute(run(sql), &NullSink).await.unwrap();
+    }
+    let names = |payload: serde_json::Value| -> Vec<String> {
+        let mut v: Vec<String> = payload
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["name"].as_str().unwrap().to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    let objects = |schema: &str| MetadataRequest::ListObjects {
+        schema: schema.into(),
+    };
+    let types = |schema: &str| MetadataRequest::ListTypes {
+        schema: schema.into(),
+    };
+    let routines = |schema: &str| MetadataRequest::ListRoutines {
+        schema: schema.into(),
+    };
+
+    // A partition is reached through its parent, so parted_1 is not listed.
+    let a = names(s.metadata(objects("tn_lazy_a")).await.unwrap().payload);
+    assert_eq!(a, ["mv", "parted", "seq", "t", "v"]);
+    let b = names(s.metadata(objects("tn_lazy_b")).await.unwrap().payload);
+    assert_eq!(b, ["moved"]);
+
+    let a = names(s.metadata(types("tn_lazy_a")).await.unwrap().payload);
+    assert_eq!(a, ["mood", "pair", "pos"]);
+    let b = names(s.metadata(types("tn_lazy_b")).await.unwrap().payload);
+    assert_eq!(b, ["moved_t"]);
+
+    let a = names(s.metadata(routines("tn_lazy_a")).await.unwrap().payload);
+    assert_eq!(a, ["f", "p"]);
+    let b = names(s.metadata(routines("tn_lazy_b")).await.unwrap().payload);
+    assert_eq!(b, ["moved_f"]);
+
+    // A schema that does not exist lists nothing, rather than failing.
+    assert!(names(s.metadata(objects("tn_lazy_none")).await.unwrap().payload).is_empty());
+
+    for sql in [
+        "DROP SCHEMA tn_lazy_a CASCADE",
+        "DROP SCHEMA tn_lazy_b CASCADE",
+    ] {
+        s.execute(run(sql), &NullSink).await.unwrap();
+    }
+}

@@ -21,6 +21,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Opening a schema is fast on databases with many schemas.** Listing one schema's tables, types or functions used to read the whole system catalog, so its cost grew with the size of the database, not the schema. On a test database with 2,000 schemas (250,000 catalog entries) expanding a schema took 75–79 ms of server time; it now takes about 4 ms. `public` and other built-in schemas are read as before.
 - **Dry run catches what COMMIT would.** A statement that would fail at COMMIT on a deferred constraint now fails the dry run, instead of reporting the rows it would change.
 - **A dry run no longer queues behind locks.** It waits at most 5 seconds for a lock held by another session, then gives up, so a dry run on a busy production server can't block writers.
 

@@ -1054,6 +1054,33 @@ impl PostgresSession {
     }
 }
 
+/// `{alias}.oid IN (…)`: the rows of `catalog` that belong to schema `$1`.
+///
+/// PostgreSQL has no index on an object's schema, so `WHERE relnamespace =
+/// …` reads the whole catalog: every table of every schema, to list one.
+/// On a database with thousands of schemas that is most of a second per
+/// schema opened. An object in a schema someone created records a
+/// dependency on it in `pg_depend`, which is indexed by what is depended on,
+/// so those are found directly. Schemas made by initdb (`public`) are
+/// pinned and nothing records a dependency on them; for those alone the
+/// catalog is read, and the one-time filter skips that read for any other
+/// schema. The caller keeps its own `nspname = $1` test, so this only
+/// narrows what is read.
+fn in_schema(alias: &str, catalog: &str, ns_column: &str) -> String {
+    format!(
+        "{alias}.oid IN (
+           SELECT d.objid FROM pg_depend d
+           WHERE d.refclassid = 'pg_namespace'::regclass
+             AND d.classid = '{catalog}'::regclass
+             AND d.objsubid = 0
+             AND d.refobjid = (SELECT oid FROM pg_namespace WHERE nspname = $1 AND oid >= 16384)
+           UNION ALL
+           SELECT x.oid FROM {catalog} x
+           WHERE EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1 AND oid < 16384)
+             AND x.{ns_column} = (SELECT oid FROM pg_namespace WHERE nspname = $1))"
+    )
+}
+
 /// How long a dry run waits for a lock before giving up.
 pub const DRY_RUN_LOCK_TIMEOUT: &str = "5s";
 
@@ -1443,7 +1470,8 @@ impl DatabaseSession for PostgresSession {
                 let rows = self
                     .client
                     .query(
-                        "SELECT c.relname,
+                        &format!(
+                            "SELECT c.relname,
                                 CASE c.relkind
                                   WHEN 'r' THEN 'table'
                                   WHEN 'p' THEN 'table'
@@ -1459,9 +1487,12 @@ impl DatabaseSession for PostgresSession {
                          FROM pg_class c
                          JOIN pg_namespace n ON n.oid = c.relnamespace
                          WHERE n.nspname = $1
+                           AND {members}
                            AND c.relkind IN ('r','p','v','m','f','S')
                            AND NOT c.relispartition
                          ORDER BY c.relname",
+                            members = in_schema("c", "pg_class", "relnamespace")
+                        ),
                         &[&schema],
                     )
                     .await
@@ -1613,7 +1644,8 @@ impl DatabaseSession for PostgresSession {
                 let rows = self
                     .client
                     .query(
-                        "SELECT t.typname,
+                        &format!(
+                            "SELECT t.typname,
                                 CASE t.typtype
                                   WHEN 'e' THEN 'enum'
                                   WHEN 'c' THEN 'composite'
@@ -1627,6 +1659,7 @@ impl DatabaseSession for PostgresSession {
                          FROM pg_type t
                          JOIN pg_namespace n ON n.oid = t.typnamespace
                          WHERE n.nspname = $1
+                           AND {members}
                            AND t.typtype IN ('e','c','d','r')
                            -- skip the implicit row type every table creates
                            AND NOT EXISTS (
@@ -1634,6 +1667,8 @@ impl DatabaseSession for PostgresSession {
                              WHERE c.oid = t.typrelid AND c.relkind <> 'c'
                            )
                          ORDER BY t.typname",
+                            members = in_schema("t", "pg_type", "typnamespace")
+                        ),
                         &[&schema],
                     )
                     .await
@@ -1654,7 +1689,8 @@ impl DatabaseSession for PostgresSession {
                 let rows = self
                     .client
                     .query(
-                        "SELECT p.proname,
+                        &format!(
+                            "SELECT p.proname,
                                 CASE p.prokind
                                   WHEN 'p' THEN 'procedure'
                                   WHEN 'a' THEN 'aggregate'
@@ -1669,7 +1705,10 @@ impl DatabaseSession for PostgresSession {
                          JOIN pg_namespace n ON n.oid = p.pronamespace
                          JOIN pg_language l ON l.oid = p.prolang
                          WHERE n.nspname = $1
+                           AND {members}
                          ORDER BY p.proname",
+                            members = in_schema("p", "pg_proc", "pronamespace")
+                        ),
                         &[&schema],
                     )
                     .await
