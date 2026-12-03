@@ -85,7 +85,12 @@ describe("App — reopening tabs after a restart", () => {
   it("keeps the file mark in what it saves, and never a handle", async () => {
     be.on("open_tabs_load", () => SNAPSHOT);
     await mount();
-    await within(tabsList()).findByRole("tab", { name: "report.sql" });
+    const report = await within(tabsList()).findByRole("tab", { name: "report.sql" });
+    // Unchanged since it was restored: closing writes nothing.
+    await closeRequest();
+    expect(be.sent("open_tabs_save")).toHaveLength(0);
+    // Changed (another tab is active): the write carries the file mark.
+    await userEvent.setup().click(report);
     await closeRequest();
     const snap = last(be.sent("open_tabs_save"))?.snapshot as OpenTabs;
     expect(snap.tabs[2]).toEqual({ name: "report.sql", sql: "select 3", dirty: false, wasFile: true });

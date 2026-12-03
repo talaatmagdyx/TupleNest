@@ -8,12 +8,15 @@
  */
 import type { Feature } from "../lib/engine";
 import type { PaletteItem } from "../overlays/Overlays";
-import BackupPage from "./BackupPage";
-import DashboardsPage from "./DashboardsPage";
-import NotebooksPage from "./NotebooksPage";
-import RolesPage from "./RolesPage";
 import type { AppPageContext } from "./context";
 import { onPageKeyDown } from "./PageHeader";
+import { lazyModal } from "../overlays/lazy";
+
+/* Each page loads the first time it is opened, not at start-up. */
+const BackupPage = lazyModal(() => import("./BackupPage"));
+const DashboardsPage = lazyModal(() => import("./DashboardsPage"));
+const NotebooksPage = lazyModal(() => import("./NotebooksPage"));
+const RolesPage = lazyModal(() => import("./RolesPage"));
 
 export type { AppPageContext, PageContext } from "./context";
 export { default as FirstRun, type FirstRunRequest } from "./FirstRun";
