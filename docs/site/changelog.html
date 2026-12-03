@@ -58,7 +58,34 @@
     <div class="kicker">Current release</div>
     <div class="release" style="border-color:var(--line2)">
       <div class="rhead">
-        <h3>v0.2.2</h3><span class="pill ok">Latest</span><span class="date">December 2026</span>
+        <h3>v0.2.3</h3><span class="pill ok">Latest</span><span class="date">December 2026</span>
+      </div>
+      <p style="color:var(--dim);margin-bottom:6px">Gives every query a time limit, asks before every write on production and staging, makes dry runs and AI tools safer, and makes connecting and browsing faster on large, remote and pooled databases.</p>
+      <h4 class="add">Highlights</h4>
+      <ul>
+        <li><b>A time limit on every query:</b> the connection's own, else its environment's default, else 60 s on prod and staging and 5 minutes elsewhere. Run without timeout still lifts it for one statement.</li>
+        <li><b>Every write asks on prod and staging</b>, with one click: an <code class="inline">UPDATE</code> or <code class="inline">DELETE</code> with a <code class="inline">WHERE</code>, an <code class="inline">INSERT</code>, and Run for real after a dry run.</li>
+        <li><b>Dry run checks what COMMIT would</b> (deferred constraints) and waits at most 5 s for a lock.</li>
+        <li><b>AI tools:</b> a time limit and cancel for every statement; <code class="inline">COPY</code>, <code class="inline">SET</code> and server functions with outside effects refused; read and write only on dev and test.</li>
+        <li><b>Faster:</b> opening a schema no longer reads the whole catalog, and connecting takes fewer round trips, about twice as fast through a port-forward and a pooler.</li>
+      </ul>
+      <div class="cta" style="margin-top:20px">
+        <a class="btn sm primary" href="https://github.com/talaatmagdyx/TupleNest/releases/tag/v0.2.3">GitHub release ↗</a>
+        <a class="btn sm ghost" href="download.html">Download</a>
+      </div>
+    </div>
+    </div>
+  </div>
+</section>
+
+<!-- HISTORY -->
+<section class="tight">
+  <div class="wrap">
+    <div class="kicker">History</div>
+
+    <div class="release">
+      <div class="rhead">
+        <h3>v0.2.2</h3><span class="pill ok">Stable</span><span class="date">December 2026</span>
       </div>
       <p style="color:var(--dim);margin-bottom:6px">Runs the statement at the cursor or a whole script, makes the results grid quicker to work with, keeps tabs and <code class="inline">.sql</code> files across restarts, and adds guard rails for heavy and long-running queries on production.</p>
       <h4 class="add">Highlights</h4>
@@ -75,14 +102,6 @@
         <a class="btn sm ghost" href="download.html">Download</a>
       </div>
     </div>
-    </div>
-  </div>
-</section>
-
-<!-- HISTORY -->
-<section class="tight">
-  <div class="wrap">
-    <div class="kicker">History</div>
 
     <div class="release">
       <div class="rhead">

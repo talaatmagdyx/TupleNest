@@ -36,11 +36,11 @@ service.
 
 | | Download | |
 |---|---|---|
-| <img src="docs/brand/os/apple.svg" width="18" alt=""> **macOS** 10.15+ | [Apple Silicon (.dmg)](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_aarch64.dmg) · [Intel (.dmg)](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_x64.dmg) | or `brew install --cask talaatmagdyx/tuplenest/tuplenest` |
-| <img src="docs/brand/os/windows.svg" width="18" alt=""> **Windows** 10/11 | [Installer (.exe)](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_x64-setup.exe) · [MSI](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_x64_en-US.msi) | |
-| <img src="docs/brand/os/linux.svg" width="18" alt=""> **Linux** x86-64 | [.deb](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_amd64.deb) · [.rpm](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest-0.2.2-1.x86_64.rpm) · [AppImage](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.2/TupleNest_0.2.2_amd64.AppImage) | glibc 2.35+, `webkit2gtk-4.1` |
+| <img src="docs/brand/os/apple.svg" width="18" alt=""> **macOS** 10.15+ | [Apple Silicon (.dmg)](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.3/TupleNest_0.2.3_aarch64.dmg) · [Intel (.dmg)](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.3/TupleNest_0.2.3_x64.dmg) | or `brew install --cask talaatmagdyx/tuplenest/tuplenest` |
+| <img src="docs/brand/os/windows.svg" width="18" alt=""> **Windows** 10/11 | [Installer (.exe)](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.3/TupleNest_0.2.3_x64-setup.exe) · [MSI](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.3/TupleNest_0.2.3_x64_en-US.msi) | |
+| <img src="docs/brand/os/linux.svg" width="18" alt=""> **Linux** x86-64 | [.deb](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.3/TupleNest_0.2.3_amd64.deb) · [.rpm](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.3/TupleNest-0.2.3-1.x86_64.rpm) · [AppImage](https://github.com/talaatmagdyx/TupleNest/releases/download/v0.2.3/TupleNest_0.2.3_amd64.AppImage) | glibc 2.35+, `webkit2gtk-4.1` |
 
-These links download TupleNest 0.2.2 directly. The [download page](https://talaatmagdyx.github.io/TupleNest/download.html) always has the newest release, and [GitHub Releases](https://github.com/talaatmagdyx/TupleNest/releases/latest) has checksums and signatures.
+These links download TupleNest 0.2.3 directly. The [download page](https://talaatmagdyx.github.io/TupleNest/download.html) always has the newest release, and [GitHub Releases](https://github.com/talaatmagdyx/TupleNest/releases/latest) has checksums and signatures.
 
 > **First launch.** The installers are not yet signed by Apple or Microsoft,
 > so your OS warns the first time you open the app. The
