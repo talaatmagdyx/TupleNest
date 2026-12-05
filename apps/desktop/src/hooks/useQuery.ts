@@ -249,7 +249,14 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
 
     // Order matters. The guard asks "do you mean to touch every row?", which
     // has to be answered before we go looking for placeholders to bind.
-    if (!opts.force && (needsGuard(sql, opts.env) || (!opts.dryRun && writeReason(sql, opts.env)))) {
+    // A dry run on production asks too: it really executes (locks, triggers,
+    // sequences, calls out of the database) before it is rolled back.
+    if (
+      !opts.force &&
+      (needsGuard(sql, opts.env) ||
+        (!opts.dryRun && writeReason(sql, opts.env)) ||
+        (opts.dryRun && opts.env === "prod"))
+    ) {
       return { kind: "needs-guard" };
     }
 

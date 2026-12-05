@@ -422,6 +422,10 @@ pub struct PostgresSession {
     read_only: bool,
     /// `server_version_num`, read at connect (0 when it could not be read).
     server_version: i32,
+    /// A dry run's rollback failed and the connection survived: its changes
+    /// may be in the open transaction. Until a ROLLBACK succeeds, nothing
+    /// else runs here and COMMIT is refused (see `dry_run::unresolved_refusal`).
+    dry_run_unresolved: bool,
 }
 
 /// A cloneable handle that can cancel the session's running query without
@@ -519,6 +523,9 @@ impl PostgresSession {
      * failure the server is asked rather than either side guessing.
      */
     async fn end_transaction(&mut self, sql: &str) -> Result<(), Box<DriverError>> {
+        if self.dry_run_unresolved && sql != "ROLLBACK" {
+            return Err(dry_run::unresolved_refusal().into());
+        }
         // The flag knows only about `begin()`. A transaction the user opened by
         // typing BEGIN is just as real, and Commit/Rollback (and the prompt on
         // closing the window) must be able to end it — so ask the server.
@@ -545,6 +552,9 @@ impl PostgresSession {
             self.in_transaction = Some(id);
         }
         result?;
+        if sql == "ROLLBACK" {
+            self.dry_run_unresolved = false;
+        }
         if failed {
             return Err(commit_rolled_back().into());
         }
@@ -796,6 +806,14 @@ impl PostgresSession {
             .map_or(wire::Money::UNKNOWN, wire::Money::with_frac_digits)
     }
 
+    /// Test hook: puts the session in the state a dry run leaves when both
+    /// of its rollbacks failed on a live connection, which cannot be
+    /// produced on demand against a real server.
+    #[doc(hidden)]
+    pub fn mark_dry_run_unresolved_for_test(&mut self) {
+        self.dry_run_unresolved = true;
+    }
+
     pub fn cancel_handle(&self) -> PgCancelHandle {
         PgCancelHandle {
             token: self.cancel_token.clone(),
@@ -955,6 +973,9 @@ impl PostgresSession {
         if self.read_only {
             return Err(dry_run::read_only_refusal().into());
         }
+        if self.dry_run_unresolved {
+            return Err(dry_run::unresolved_refusal().into());
+        }
         let inside = self.server_in_transaction().await?;
         if inside && self.transaction_failed().await {
             return Err(DriverError::new(
@@ -1003,8 +1024,45 @@ impl PostgresSession {
             ))
             .await
             .map_err(normalize_error)?;
-        let ran = self
-            .execute(
+        // The preview is limited on the server: the statement runs in full
+        // inside a data-modifying CTE (PostgreSQL always runs those to the
+        // end), its rows are counted there, and only the first `row_limit`
+        // come back, each carrying that count. An UPDATE of millions of rows
+        // used to send every one of them over the network to show 100.
+        // Not for a statement with a WITH of its own (a data-modifying CTE
+        // may not be nested) or a MERGE before 17 (no RETURNING), nor when
+        // there are no rows to return: those run as written.
+        let preview = query.row_limit;
+        let limited = preview > 0
+            && rows != DryRunRows::CountOnly
+            && !starts_with_with(&sql)
+            && (verb != DmlVerb::Merge || merge_can_return(self.server_version));
+        let counted = CountedSink::new(sink);
+        let ran = if limited {
+            self.execute(
+                QueryRequest {
+                    sql: format!(
+                        "WITH tn_dry_run AS (\n{sql}\n), \
+                         tn_dry_run_count AS (SELECT count(*) AS n FROM tn_dry_run) \
+                         SELECT tn_dry_run.*, tn_dry_run_count.n AS \"{DRY_RUN_TOTAL}\" \
+                         FROM tn_dry_run, tn_dry_run_count LIMIT {preview}"
+                    ),
+                    row_limit: 0,
+                    ..query
+                },
+                &counted,
+            )
+            .await
+            .map(|mut done| {
+                // The statement's own count, not the SELECT's.
+                let total = counted.total().unwrap_or(0);
+                done.rows_affected = Some(total);
+                done.rows_returned = total;
+                done.more_rows = false;
+                done
+            })
+        } else {
+            self.execute(
                 QueryRequest {
                     sql,
                     // Every row is counted; the sink keeps the ones it wants.
@@ -1013,7 +1071,8 @@ impl PostgresSession {
                 },
                 sink,
             )
-            .await;
+            .await
+        };
         // Deferred constraints are checked at COMMIT, which a dry run never
         // reaches: check them now, so a statement that would fail at COMMIT
         // fails here. Only in the dry run's own transaction; inside the
@@ -1044,6 +1103,12 @@ impl PostgresSession {
             undone = self.client.batch_execute(&undo).await;
         }
         if let Err(e) = undone {
+            // The connection is alive and the dry run's changes may be in
+            // its open transaction: nothing but a ROLLBACK runs on it now.
+            // (On a closed connection the server has rolled back already.)
+            if !self.client.is_closed() {
+                self.dry_run_unresolved = true;
+            }
             return Err(dry_run::not_rolled_back(scope, &normalize_error(e)).into());
         }
         Ok(DryRunSummary {
@@ -1079,6 +1144,59 @@ fn in_schema(alias: &str, catalog: &str, ns_column: &str) -> String {
            WHERE EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1 AND oid < 16384)
              AND x.{ns_column} = (SELECT oid FROM pg_namespace WHERE nspname = $1))"
     )
+}
+
+/// The column a limited dry run adds to carry the statement's row count.
+const DRY_RUN_TOTAL: &str = "__tuplenest_dry_run_total";
+
+/// Does the statement begin with WITH (after comments and whitespace)?
+fn starts_with_with(sql: &str) -> bool {
+    leading_words(sql, 1).first().map(String::as_str) == Some("with")
+}
+
+/// Passes a limited dry run's rows on without the count column, and keeps
+/// the count.
+struct CountedSink<'a> {
+    inner: &'a dyn BatchSink,
+    total: std::sync::Mutex<Option<u64>>,
+}
+
+impl<'a> CountedSink<'a> {
+    fn new(inner: &'a dyn BatchSink) -> Self {
+        Self {
+            inner,
+            total: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn total(&self) -> Option<u64> {
+        *self.total.lock().expect("count lock")
+    }
+}
+
+#[async_trait]
+impl BatchSink for CountedSink<'_> {
+    async fn deliver(&self, mut batch: RowBatch) -> Result<(), Box<DriverError>> {
+        if batch
+            .columns
+            .last()
+            .is_some_and(|c| c.name == DRY_RUN_TOTAL)
+        {
+            batch.columns.pop();
+            for row in &mut batch.rows {
+                if let Some(CellValue::Int(n)) = row.pop() {
+                    let mut total = self.total.lock().expect("count lock");
+                    total.get_or_insert(n.max(0) as u64);
+                }
+            }
+        }
+        self.inner.deliver(batch).await
+    }
+
+    // Every row carries the count, so one decoded row is enough.
+    fn wants_rows(&self) -> bool {
+        self.total().is_none() || self.inner.wants_rows()
+    }
 }
 
 /// How long a dry run waits for a lock before giving up.
@@ -1302,6 +1420,7 @@ impl PostgresDriver {
             in_transaction: None,
             read_only: config.read_only,
             server_version: ver,
+            dry_run_unresolved: false,
         })
     }
 }
@@ -1314,6 +1433,30 @@ impl DatabaseSession for PostgresSession {
         sink: &dyn BatchSink,
     ) -> Result<ExecutionSummary, Box<DriverError>> {
         let started = Instant::now();
+
+        // After a dry run that could not be rolled back, only the rollback
+        // that ends it may run: anything else would run inside its changes,
+        // and a COMMIT would keep them.
+        if self.dry_run_unresolved {
+            if !is_plain_rollback(&request.sql) {
+                return Err(dry_run::unresolved_refusal().into());
+            }
+            self.client
+                .batch_execute("ROLLBACK")
+                .await
+                .map_err(normalize_error)?;
+            self.dry_run_unresolved = false;
+            self.in_transaction = None;
+            return Ok(ExecutionSummary {
+                execution_id: request.execution_id,
+                status: ExecutionStatus::Success,
+                rows_affected: None,
+                rows_returned: 0,
+                more_rows: false,
+                duration_ms: started.elapsed().as_millis() as u64,
+                messages: Vec::new(),
+            });
+        }
 
         // The same trap for a COMMIT typed in the editor (see
         // `transaction_failed`). The user's own statement is still what runs,
@@ -1944,6 +2087,9 @@ impl DatabaseSession for PostgresSession {
         &mut self,
         options: TransactionOptions,
     ) -> Result<TransactionId, Box<DriverError>> {
+        if self.dry_run_unresolved {
+            return Err(dry_run::unresolved_refusal().into());
+        }
         // The flag goes stale when the user ends the transaction by typing
         // COMMIT or ROLLBACK; the server is the authority on whether one is
         // still open.
@@ -3206,6 +3352,17 @@ fn commits(sql: &str) -> bool {
     let words = leading_words(sql, 2);
     matches!(words.first().map(String::as_str), Some("commit" | "end"))
         && words.get(1).map(String::as_str) != Some("prepared")
+}
+
+/// A ROLLBACK of the whole transaction: `ROLLBACK`, `ABORT`, with or without
+/// `WORK`/`TRANSACTION`, but not `ROLLBACK TO SAVEPOINT` or `ROLLBACK
+/// PREPARED`, which leave the transaction open.
+fn is_plain_rollback(sql: &str) -> bool {
+    let words = leading_words(sql, 3);
+    let w = |i: usize| words.get(i).map(String::as_str);
+    matches!(w(0), Some("rollback" | "abort"))
+        && !matches!(w(1), Some("to" | "prepared"))
+        && !matches!(w(2), Some("to"))
 }
 
 /// What a commit of a failed transaction really was.

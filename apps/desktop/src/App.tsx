@@ -2928,6 +2928,7 @@ export default function App() {
       {overlay === "guard" && guardSql && (
         <Guard
           sql={guardSql}
+          dryRun={pendingDry}
           env={connectedEnv}
           engine={liveEngine}
           onUseSafer={(form) => {

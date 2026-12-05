@@ -3017,7 +3017,7 @@ pub async fn pg_dry_run(
     let request = tuplenest_driver_api::DryRunRequest {
         query: QueryRequest {
             execution_id: ExecutionId::new(),
-            sql: sql.clone(),
+            sql: shape.statement.clone(),
             params: params
                 .unwrap_or_default()
                 .into_iter()

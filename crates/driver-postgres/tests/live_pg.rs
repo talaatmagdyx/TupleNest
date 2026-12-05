@@ -4486,3 +4486,238 @@ async fn schema_listings_find_every_kind_and_follow_moved_objects() {
         s.execute(run(sql), &NullSink).await.unwrap();
     }
 }
+
+fn dry_limited(sql: &str, verb: DmlVerb, add_returning: bool, preview: u64) -> DryRunRequest {
+    let mut r = dry(sql, verb, add_returning);
+    r.query.row_limit = preview;
+    r
+}
+
+/// A table of `n` rows (id 1..n, x = id * 10), on its own connection.
+async fn dry_big_table(name: &str, n: i64) -> tuplenest_driver_postgres::PostgresSession {
+    let mut s = PostgresDriver
+        .connect_concrete(test_config())
+        .await
+        .unwrap();
+    for sql in [
+        format!("DROP TABLE IF EXISTS public.{name}"),
+        format!("CREATE TABLE public.{name} (id int8 PRIMARY KEY, x int8 NOT NULL)"),
+        format!("INSERT INTO public.{name} SELECT g, g * 10 FROM generate_series(1, {n}) g"),
+    ] {
+        s.execute(req(sql), &NullSink).await.unwrap();
+    }
+    s
+}
+
+async fn count_rows(s: &mut tuplenest_driver_postgres::PostgresSession, sql: &str) -> i64 {
+    let sink = DrySink::default();
+    s.execute(req(sql), &sink).await.unwrap();
+    sink.ints()[0][0]
+}
+
+/// The preview is limited on the server, and the count is still every row.
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn a_limited_dry_run_counts_every_row_but_returns_only_the_preview() {
+    let t = "tn_dry_limited";
+    let mut s = dry_big_table(t, 5_000).await;
+
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry_limited(
+                &format!("UPDATE public.{t} SET x = x + 1 WHERE id > 1000"),
+                DmlVerb::Update,
+                true,
+                100,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(4_000));
+    assert_eq!(out.execution.rows_returned, 4_000);
+    assert!(!out.execution.more_rows);
+    // Only the preview came back, with the table's own columns only.
+    assert_eq!(sink.rows.lock().unwrap().len(), 100);
+    assert_eq!(*sink.columns.lock().unwrap(), ["id", "x"]);
+    assert!(!s.server_in_transaction().await.unwrap());
+    assert_eq!(
+        count_rows(
+            &mut s,
+            &format!("SELECT sum(x)::int8 FROM public.{t} WHERE id > 1000")
+        )
+        .await,
+        (1001..=5000).map(|i: i64| i * 10).sum::<i64>()
+    );
+
+    // Its own RETURNING: limited too, its own columns kept.
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry_limited(
+                &format!("DELETE FROM public.{t} WHERE id <= 300 RETURNING id"),
+                DmlVerb::Delete,
+                false,
+                100,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(300));
+    assert_eq!(sink.rows.lock().unwrap().len(), 100);
+    assert_eq!(*sink.columns.lock().unwrap(), ["id"]);
+
+    // No rows: a count of 0, not a failure.
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry_limited(
+                &format!("DELETE FROM public.{t} WHERE id < 0"),
+                DmlVerb::Delete,
+                true,
+                100,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(0));
+    assert!(sink.rows.lock().unwrap().is_empty());
+
+    // A statement with a WITH of its own runs as written: every row counted.
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry_limited(
+                &format!("WITH k AS (SELECT id FROM public.{t} WHERE id <= 250) DELETE FROM public.{t} USING k WHERE {t}.id = k.id"),
+                DmlVerb::Delete,
+                true,
+                100,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(250));
+
+    // Comments and a quoted identifier (the app trims a trailing `;` first:
+    // see `dry_run_shape`).
+    s.execute(
+        req(r#"ALTER TABLE public.tn_dry_limited ADD COLUMN "Odd Name" int DEFAULT 1"#),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(
+            dry_limited(
+                "/* lead */ UPDATE public.tn_dry_limited SET \"Odd Name\" = 2 -- a; comment\n WHERE id <= 120",
+                DmlVerb::Update,
+                true,
+                100,
+            ),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(120));
+    assert_eq!(
+        count_rows(
+            &mut s,
+            r#"SELECT count(*) FROM public.tn_dry_limited WHERE "Odd Name" = 2"#
+        )
+        .await,
+        0
+    );
+
+    drop_table(&mut s, t).await;
+}
+
+/// After a dry run whose rollback could not be confirmed, nothing but a
+/// ROLLBACK runs, and COMMIT is refused.
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn an_unresolved_dry_run_allows_only_a_rollback() {
+    let t = "tn_dry_unresolved";
+    let mut s = dry_table(t).await;
+    // The state a failed rollback leaves: a write in an open transaction.
+    s.execute(req("BEGIN"), &NullSink).await.unwrap();
+    s.execute(
+        req(format!("DELETE FROM public.{t} WHERE id = 1")),
+        &NullSink,
+    )
+    .await
+    .unwrap();
+    s.mark_dry_run_unresolved_for_test();
+
+    let refused = |r: Result<_, Box<DriverError>>| {
+        let e = r.expect_err("refused");
+        assert!(e.title.contains("not rolled back"), "{e:?}");
+    };
+    refused(s.commit().await.map(|_| ()));
+    refused(s.execute(req("COMMIT"), &NullSink).await.map(|_| ()));
+    refused(s.execute(req("SELECT 1"), &NullSink).await.map(|_| ()));
+    refused(
+        s.execute(req("ROLLBACK TO SAVEPOINT x"), &NullSink)
+            .await
+            .map(|_| ()),
+    );
+    refused(s.begin(TransactionOptions::default()).await.map(|_| ()));
+    refused(
+        s.dry_run(
+            dry(&format!("DELETE FROM public.{t}"), DmlVerb::Delete, true),
+            &DrySink::default(),
+        )
+        .await
+        .map(|_| ()),
+    );
+    // Still in the transaction, the write not committed.
+    assert!(s.server_in_transaction().await.unwrap());
+
+    // ROLLBACK ends it, and the session works again.
+    s.execute(req("rollback"), &NullSink).await.unwrap();
+    assert!(!s.server_in_transaction().await.unwrap());
+    assert_eq!(table_rows(&mut s, t).await, unchanged());
+    s.execute(req("SELECT 1"), &NullSink).await.unwrap();
+    drop_table(&mut s, t).await;
+}
+
+/// MERGE (from PostgreSQL 15) can return rows from 17, so its preview is
+/// limited there too; on 15 and 16 it is a count only, as before.
+#[tokio::test]
+#[ignore = "requires live PostgreSQL"]
+async fn a_limited_merge_dry_run_counts_every_row_from_pg17() {
+    let t = "tn_dry_limited_merge";
+    let mut s = dry_big_table(t, 500).await;
+    let v = count_rows(&mut s, "SELECT current_setting('server_version_num')::int8").await;
+    if v < 150_000 {
+        // MERGE arrived in PostgreSQL 15.
+        drop_table(&mut s, t).await;
+        return;
+    }
+    let sql = format!(
+        "MERGE INTO public.{t} AS d USING (SELECT g AS id FROM generate_series(1, 600) g) AS s \
+         ON d.id = s.id \
+         WHEN MATCHED THEN UPDATE SET x = d.x + 1 \
+         WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0)"
+    );
+    let sink = DrySink::default();
+    let out = s
+        .dry_run(dry_limited(&sql, DmlVerb::Merge, v >= 170_000, 50), &sink)
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(600));
+    if v >= 170_000 {
+        assert_eq!(sink.rows.lock().unwrap().len(), 50);
+        // MERGE's RETURNING * is the source's columns, then the target's.
+        assert_eq!(*sink.columns.lock().unwrap(), ["id", "id", "x"]);
+    }
+    assert_eq!(
+        count_rows(&mut s, &format!("SELECT count(*) FROM public.{t}")).await,
+        500
+    );
+    drop_table(&mut s, t).await;
+}

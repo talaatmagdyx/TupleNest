@@ -116,6 +116,7 @@ impl SqliteDriver {
             read_only,
             statement_timeout: (timeout > 0).then(|| Duration::from_millis(timeout)),
             pending_cancel: Mutex::new(None),
+            dry_run_unresolved: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -237,9 +238,30 @@ pub struct SqliteSession {
     /// with nothing running is a no-op, so without this a cancel that arrives
     /// just before its statement would be lost.
     pending_cancel: Mutex<Option<ExecutionId>>,
+    /// A dry run's rollback failed and its changes may be in the open
+    /// transaction: until a ROLLBACK succeeds, nothing else runs and COMMIT
+    /// is refused (see `dry_run::unresolved_refusal`).
+    dry_run_unresolved: std::sync::atomic::AtomicBool,
 }
 
 impl SqliteSession {
+    fn unresolved(&self) -> bool {
+        self.dry_run_unresolved
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn set_unresolved(&self, on: bool) {
+        self.dry_run_unresolved
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test hook: the state a dry run leaves when both of its rollbacks
+    /// failed, which cannot be produced on demand.
+    #[doc(hidden)]
+    pub fn mark_dry_run_unresolved_for_test(&self) {
+        self.set_unresolved(true);
+    }
+
     pub fn cancel_handle(&self) -> SqliteCancelHandle {
         SqliteCancelHandle(self.interrupt.clone())
     }
@@ -288,15 +310,23 @@ impl SqliteSession {
     }
 
     async fn end_transaction(&self, sql: &'static str) -> Result<(), Box<DriverError>> {
-        self.with_conn(move |c| {
-            if c.is_autocommit() {
-                return Err(
-                    DriverError::new(ErrorCategory::Internal, "No open transaction").into(),
-                );
-            }
-            c.execute_batch(sql).map_err(error::normalize)
-        })
-        .await
+        if self.unresolved() && sql != "ROLLBACK" {
+            return Err(dry_run::unresolved_refusal().into());
+        }
+        let ended = self
+            .with_conn(move |c| {
+                if c.is_autocommit() {
+                    return Err(
+                        DriverError::new(ErrorCategory::Internal, "No open transaction").into(),
+                    );
+                }
+                c.execute_batch(sql).map_err(error::normalize)
+            })
+            .await;
+        if ended.is_ok() && sql == "ROLLBACK" {
+            self.set_unresolved(false);
+        }
+        ended
     }
 }
 
@@ -626,6 +656,9 @@ impl SqliteSession {
         if self.read_only {
             return Err(dry_run::read_only_refusal().into());
         }
+        if self.unresolved() {
+            return Err(dry_run::unresolved_refusal().into());
+        }
         let DryRunRequest {
             query,
             verb: _,
@@ -642,7 +675,7 @@ impl SqliteSession {
             row_limit: 0,
             ..query
         };
-        let (execution, scope) = self
+        let outcome = self
             .drive(request, sink, move |conn, request, out| {
                 let inside = !conn.is_autocommit();
                 let scope = if inside {
@@ -659,7 +692,19 @@ impl SqliteSession {
                     ("BEGIN".to_string(), "ROLLBACK".to_string())
                 };
                 conn.execute_batch(&open).map_err(error::normalize)?;
+                let deferred_before = deferred_fk_violations(conn);
                 let ran = run(conn, request, false, out);
+                // Deferred foreign keys are checked at COMMIT, which a dry run
+                // never reaches. SQLite counts the violations pending in the
+                // transaction: one the statement added would fail the commit.
+                // (Inside a transaction that already had some, it cannot tell
+                // the statement's own apart, and says nothing.)
+                let ran = match ran {
+                    Ok(_) if !deferred_before && deferred_fk_violations(conn) => {
+                        Err(deferred_fk_failure().into())
+                    }
+                    other => other,
+                };
                 if conn.is_autocommit() {
                     // SQLite ended the transaction itself (see above).
                     if inside {
@@ -676,13 +721,61 @@ impl SqliteSession {
                 }
                 Ok((ran?, scope))
             })
-            .await?;
+            .await;
+        if matches!(&outcome, Err(e) if e.title == dry_run::DRY_RUN_NOT_ROLLED_BACK) {
+            self.set_unresolved(true);
+        }
+        let (execution, scope) = outcome?;
         Ok(DryRunSummary {
             execution,
             scope,
             rows,
         })
     }
+}
+
+/// A ROLLBACK of the whole transaction, not `ROLLBACK TO` a savepoint.
+fn is_plain_rollback(sql: &str) -> bool {
+    let words: Vec<String> = sql
+        .trim()
+        .trim_end_matches(';')
+        .split_whitespace()
+        .take(3)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    words.first().map(String::as_str) == Some("rollback")
+        && !words.iter().skip(1).any(|w| w == "to")
+}
+
+/// Are deferred foreign-key violations pending in the open transaction?
+/// `SQLITE_DBSTATUS_DEFERRED_FKS` is non-zero exactly when some are.
+fn deferred_fk_violations(conn: &Connection) -> bool {
+    let (mut cur, mut hi) = (0, 0);
+    // SAFETY: the handle is the live connection this job owns for its whole
+    // run, and sqlite3_db_status only reads a counter into the two ints.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_DEFERRED_FKS,
+            &mut cur,
+            &mut hi,
+            0,
+        )
+    };
+    rc == rusqlite::ffi::SQLITE_OK && cur > 0
+}
+
+/// The dry run's statement leaves a deferred foreign key unresolved.
+fn deferred_fk_failure() -> DriverError {
+    DriverError::new(
+        ErrorCategory::ConstraintViolation,
+        "A deferred foreign key would fail at COMMIT",
+    )
+    .with_explanation(
+        "The statement itself ran, but it leaves a foreign key declared DEFERRABLE \
+         INITIALLY DEFERRED (or deferred by PRAGMA defer_foreign_keys) unresolved. SQLite \
+         checks those at COMMIT, so the real run would fail there. The dry run was rolled back.",
+    )
 }
 
 /// RETURNING arrived in SQLite 3.35.0.
@@ -716,6 +809,24 @@ impl DatabaseSession for SqliteSession {
         request: QueryRequest,
         sink: &dyn BatchSink,
     ) -> Result<ExecutionSummary, Box<DriverError>> {
+        if self.unresolved() {
+            if !is_plain_rollback(&request.sql) {
+                return Err(dry_run::unresolved_refusal().into());
+            }
+            let started = Instant::now();
+            self.with_conn(|c| c.execute_batch("ROLLBACK").map_err(error::normalize))
+                .await?;
+            self.set_unresolved(false);
+            return Ok(ExecutionSummary {
+                execution_id: request.execution_id,
+                status: ExecutionStatus::Success,
+                rows_affected: None,
+                rows_returned: 0,
+                more_rows: false,
+                duration_ms: started.elapsed().as_millis() as u64,
+                messages: Vec::new(),
+            });
+        }
         let read_only = self.read_only;
         self.drive(request, sink, move |conn, request, out| {
             run(conn, request, read_only, out).map(|p| (p, ()))
@@ -748,6 +859,9 @@ impl DatabaseSession for SqliteSession {
         &mut self,
         _options: TransactionOptions,
     ) -> Result<TransactionId, Box<DriverError>> {
+        if self.unresolved() {
+            return Err(dry_run::unresolved_refusal().into());
+        }
         // SQLite has one isolation level (serializable) and no deferrable
         // mode; a read-only profile is read-only whatever the transaction.
         self.with_conn(|c| {

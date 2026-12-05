@@ -1276,3 +1276,90 @@ fn check_clauses_are_found_and_strings_are_not_mistaken_for_them() {
         ]
     );
 }
+
+/// A deferred foreign key is checked at COMMIT, which a dry run never
+/// reaches: a statement that would fail there fails the dry run.
+#[tokio::test]
+async fn dry_run_fails_when_a_deferred_foreign_key_would_fail_at_commit() {
+    let (_d, mut s) = dry_run_table().await;
+    run_sql(
+        &mut s,
+        "CREATE TABLE child (id INTEGER PRIMARY KEY, \
+         p INTEGER REFERENCES t(id) DEFERRABLE INITIALLY DEFERRED)",
+    )
+    .await
+    .unwrap();
+    run_sql(&mut s, "INSERT INTO child VALUES (1, 2)")
+        .await
+        .unwrap();
+
+    let err = s
+        .dry_run(
+            dry(
+                "DELETE FROM t WHERE id = 2",
+                DmlVerb::Delete,
+                Some("DELETE FROM t WHERE id = 2\nRETURNING *"),
+            ),
+            &Collect::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.title.contains("deferred foreign key"), "{err:?}");
+    // Rolled back all the same.
+    assert!(!s.in_transaction().await.unwrap());
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(3)]]
+    );
+
+    // A row nothing references still dry-runs.
+    let out = s
+        .dry_run(
+            dry(
+                "DELETE FROM t WHERE id = 3",
+                DmlVerb::Delete,
+                Some("DELETE FROM t WHERE id = 3\nRETURNING *"),
+            ),
+            &Collect::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.execution.rows_affected, Some(1));
+}
+
+/// After a dry run whose rollback could not be confirmed, nothing but a
+/// ROLLBACK runs, and COMMIT is refused.
+#[tokio::test]
+async fn an_unresolved_dry_run_allows_only_a_rollback() {
+    let (_d, mut s) = dry_run_table().await;
+    run_sql(&mut s, "BEGIN").await.unwrap();
+    run_sql(&mut s, "DELETE FROM t WHERE id = 1").await.unwrap();
+    s.mark_dry_run_unresolved_for_test();
+
+    let refused = |e: Box<DriverError>| assert!(e.title.contains("not rolled back"), "{e:?}");
+    refused(s.commit().await.unwrap_err());
+    refused(run_sql(&mut s, "COMMIT").await.unwrap_err());
+    refused(run_sql(&mut s, "SELECT 1").await.unwrap_err());
+    refused(run_sql(&mut s, "ROLLBACK TO x").await.unwrap_err());
+    refused(
+        s.dry_run(
+            dry(
+                "DELETE FROM t",
+                DmlVerb::Delete,
+                Some("DELETE FROM t\nRETURNING *"),
+            ),
+            &Collect::default(),
+        )
+        .await
+        .unwrap_err(),
+    );
+    assert!(s.in_transaction().await.unwrap());
+
+    run_sql(&mut s, "rollback;").await.unwrap();
+    assert!(!s.in_transaction().await.unwrap());
+    assert_eq!(
+        ints(&mut s, "SELECT count(*) FROM t").await,
+        vec![vec![CellValue::Int(3)]]
+    );
+    run_sql(&mut s, "SELECT 1").await.unwrap();
+}

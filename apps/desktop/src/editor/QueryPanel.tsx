@@ -95,7 +95,7 @@ type Props = {
 
 /** What a dry run does not undo, in one line. Said in the docs too. */
 export const DRY_RUN_CAVEAT =
-  "It really ran: it took the same locks and fired triggers, sequences advanced, and anything done outside the transaction (dblink, external calls) was not undone.";
+  "It really ran: it took the same locks and fired triggers, sequences advanced, and anything done outside the transaction (dblink, external calls, session advisory locks) was not undone. The count is the statement's own rows: rows changed by triggers or ON DELETE CASCADE are not in it. Run for real may change a different number of rows if the data changes in between.";
 
 /** What the rows under a dry run's label are. */
 function dryRunRowsNote(r: QueryResult): string {
