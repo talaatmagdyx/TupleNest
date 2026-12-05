@@ -95,8 +95,9 @@ pub fn not_rolled_back(scope: DryRunScope, cause: &DriverError) -> DriverError {
         }
         DryRunScope::Savepoint => {
             "The dry run ran inside your open transaction and could not be undone to its \
-             savepoint, so its changes are now part of that transaction. Rollback undoes \
-             them together with your earlier work in it; Commit would keep them."
+             savepoint, so its changes are now part of that transaction. Commit is refused \
+             until it is resolved: Rollback undoes the dry run together with your earlier \
+             work in that transaction, and disconnecting does the same."
         }
     };
     let mut cause_text = cause.title.clone();
@@ -109,6 +110,21 @@ pub fn not_rolled_back(scope: DryRunScope, cause: &DriverError) -> DriverError {
         .with_original_message(cause_text);
     e.native_code = cause.native_code.clone();
     e
+}
+
+/// The refusal while a dry run's rollback is unconfirmed: the session holds
+/// the dry run's changes in an open transaction, and nothing may run in it,
+/// above all a COMMIT, until a ROLLBACK or a reconnect ends it.
+pub fn unresolved_refusal() -> DriverError {
+    DriverError::new(
+        crate::ErrorCategory::Authorization,
+        "Roll back first: the last dry run was not rolled back",
+    )
+    .with_explanation(
+        "Its changes are still in an open transaction on this connection. Until that \
+         transaction is rolled back (Rollback, or a ROLLBACK statement) or the connection \
+         is closed, nothing else runs on it, and Commit is refused. Nothing was run.",
+    )
 }
 
 /// The refusal for a dry run on a read-only connection.

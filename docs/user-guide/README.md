@@ -114,23 +114,38 @@ Screenshots are from the app, taken on the demo data described in
   "Dry run, rolled back: N rows would change", with the rows it touched:
   new values for an `UPDATE`, the rows that would go for a `DELETE`, the new
   rows for an `INSERT`. `RETURNING *` is added unless the statement has its
-  own `RETURNING`, which is left alone. At most the first 100 rows are kept;
-  the count is the server's, of every row. *Run for real* then runs the same
-  statement through the normal Run path, guard included.
+  own `RETURNING`, which is left alone. Only the first 100 rows come back
+  from the server, but the count is of every row: on PostgreSQL the
+  statement runs in full inside a CTE that counts its rows, so an `UPDATE` of
+  millions of rows doesn't send them all over the network. (A statement with
+  its own `WITH`, or a `MERGE` before PostgreSQL 17, runs as written and its
+  rows are counted as they arrive.) The count is the statement's own rows:
+  rows changed by triggers or `ON DELETE CASCADE` aren't in it. *Run for
+  real* then runs your original statement through the normal Run path, guard
+  included, and may change a different number of rows if the data changes
+  in between.
   - It begins a transaction and rolls it back. If one is already open, it
     sets a savepoint in it and rolls back to that, so your earlier work in the
     transaction stays; a transaction owned by another tab is refused. The
     rollback happens on error and on cancel too, inside the app's core, so
-    reloading the window can't leave it open. If a rollback ever fails, the
-    app says so and shows the transaction as open.
+    reloading the window can't leave it open. If the rollback fails twice on
+    a connection that is still open, the app says so, shows the transaction
+    as open, and refuses everything on that connection, Commit included,
+    until a Rollback succeeds or you disconnect.
   - **It is a real execution.** It takes the same locks and fires triggers,
     sequences advance, and anything done outside the transaction (`dblink`,
-    writes by functions over other connections, external calls) is not
-    undone. `NOTIFY` is sent only at commit, so a dry run sends none.
+    writes by functions over other connections, external calls, session
+    advisory locks) is not undone. `NOTIFY` is sent only at commit, so a dry
+    run sends none.
   - **It checks what COMMIT would.** Deferred constraints are checked before
     the rollback, so a statement that would fail at COMMIT fails the dry run.
-    It waits at most 5 s for a lock held by someone else.
-  - On production and staging the guard asks first, as for Run, and the audit
+    On SQLite the same is done with its count of pending deferred
+    foreign-key violations; inside a transaction that already has some, it
+    can't tell the statement's own apart and doesn't check. It waits at most
+    5 s for a lock held by someone else, and the connection's statement
+    timeout applies.
+  - On production a dry run asks first, with one click, because it really
+    executes. On production and staging the guard asks first, as for Run, and the audit
     log records the statement before it runs, marked `-- tuplenest:dry-run`.
     History marks it too.
   - Not offered on read-only connections. Several statements, `TRUNCATE` and

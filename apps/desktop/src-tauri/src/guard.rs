@@ -506,6 +506,10 @@ fn empty_strings_equal(c: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DryRunShape {
     pub verb: tuplenest_driver_api::DmlVerb,
+    /// The statement as it is sent for the dry run: the user's text up to
+    /// its last code character, without a trailing `;` or comment, so it
+    /// can be wrapped. Run for real sends the user's own text.
+    pub statement: String,
     pub with_returning: Option<String>,
 }
 
@@ -599,16 +603,15 @@ pub fn dry_run_shape(sql: &str) -> Result<DryRunShape, String> {
             ))
         }
     };
-    let with_returning = (!returning).then(|| {
-        let end = masked
-            .iter()
-            .rposition(|c| !matches!(c, ';' | ' ' | '\t' | '\r' | '\n'))
-            .map_or(0, |k| k + 1);
-        let code: String = chars[..end].iter().collect();
-        format!("{code}\nRETURNING *")
-    });
+    let end = masked
+        .iter()
+        .rposition(|c| !matches!(c, ';' | ' ' | '\t' | '\r' | '\n'))
+        .map_or(0, |k| k + 1);
+    let statement: String = chars[..end].iter().collect();
+    let with_returning = (!returning).then(|| format!("{statement}\nRETURNING *"));
     Ok(DryRunShape {
         verb,
+        statement,
         with_returning,
     })
 }
@@ -1004,6 +1007,38 @@ mod dry_run_tests {
         assert!(shape("UPDATE t SET a = 1 -- RETURNING *")
             .with_returning
             .is_some());
+    }
+
+    #[test]
+    fn the_statement_sent_ends_at_its_last_code_so_it_can_be_wrapped() {
+        // A trailing semicolon, whitespace or comment would break the CTE the
+        // driver wraps a dry run in: `WITH x AS (… RETURNING id;)`.
+        for (sql, statement) in [
+            (
+                "DELETE FROM t WHERE id = 1 RETURNING id;",
+                "DELETE FROM t WHERE id = 1 RETURNING id",
+            ),
+            (
+                "DELETE FROM t WHERE id = 1 RETURNING id ;  \n",
+                "DELETE FROM t WHERE id = 1 RETURNING id",
+            ),
+            ("UPDATE t SET a = 1 -- note\n;", "UPDATE t SET a = 1"),
+            ("UPDATE t SET a = 1; -- done", "UPDATE t SET a = 1"),
+            (
+                "/* lead */ UPDATE \"Odd Name\" SET a = ';' WHERE b = 2;",
+                "/* lead */ UPDATE \"Odd Name\" SET a = ';' WHERE b = 2",
+            ),
+            (
+                "INSERT INTO t VALUES ($$a;b$$)",
+                "INSERT INTO t VALUES ($$a;b$$)",
+            ),
+        ] {
+            let s = shape(sql);
+            assert_eq!(s.statement, statement, "{sql}");
+            if let Some(r) = s.with_returning {
+                assert_eq!(r, format!("{statement}\nRETURNING *"), "{sql}");
+            }
+        }
     }
 
     #[test]

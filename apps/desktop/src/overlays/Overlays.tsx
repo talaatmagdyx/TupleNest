@@ -3,7 +3,7 @@ import { enterKey, isMac, kbd } from "../lib/platform";
 import { SHORTCUTS } from "../lib/shortcuts";
 import { BrandMark, OfflineIcon, WarnIcon } from "../lib/icons";
 import { prettyJson } from "../lib/text";
-import { guardReason, guardTarget, writeReason } from "../lib/sql";
+import { dryRunVerb, guardReason, guardTarget, writeReason } from "../lib/sql";
 import { lockWarning, type LockInfo, type SaferForm } from "../lib/locks";
 import type { Engine } from "../lib/engine";
 import { BUILD_SHA } from "../lib/build";
@@ -481,6 +481,15 @@ export function NamePrompt(p: {
 
 /* ---------- destructive statement guard ---------- */
 
+/** Why a dry run on production asks first: it really executes. */
+function dryRunReason(sql: string): { verb: string; why: string } {
+  const verb = (dryRunVerb(sql) ?? "write").toUpperCase();
+  return {
+    verb: `dry run of this ${verb}`,
+    why: "A dry run really executes before it is rolled back: it takes locks, fires triggers and advances sequences, and calls out of the database are not undone.",
+  };
+}
+
 export function Guard(p: {
   sql: string;
   env?: string | null;
@@ -489,6 +498,8 @@ export function Guard(p: {
   engine?: Engine | null;
   onCancel: () => void;
   onRun: () => void;
+  /** The question is about a dry run, not a run. */
+  dryRun?: boolean;
   /** Put this safer form in the editor (one statement, in the guarded one's
    *  place) or in new tabs (one per step), and close. Runs nothing. */
   onUseSafer?: (form: SaferForm) => void;
@@ -500,7 +511,7 @@ export function Guard(p: {
   // No env given means production, as it always has for this dialog.
   const env = p.env === undefined ? "prod" : p.env;
   const where = env === "prod" ? "production" : env ? env : "this";
-  const reason = guardReason(p.sql, env) ?? writeReason(p.sql, env) ?? {
+  const reason = guardReason(p.sql, env) ?? (p.dryRun ? dryRunReason(p.sql) : writeReason(p.sql, env)) ?? {
     verb: "statement",
     why: "It was flagged as one to confirm.",
   };

@@ -160,12 +160,15 @@ describe("App — dry run: the result", () => {
     expect(ranQ()).toHaveLength(0);
   });
 
-  it("on prod a bounded dry run does not ask, but Run for real does", async () => {
+  it("on prod a dry run asks first, saying it really executes, and Run for real asks again", async () => {
     const user = await connectTo("prod db");
     await type(user, "delete from users where id < 4");
     await user.click(dryRunButton()!);
+    expect(await screen.findByText(/Confirm this dry run of this DELETE on production/)).toBeInTheDocument();
+    expect(screen.getByText(/really executes before it is rolled back/)).toBeInTheDocument();
+    expect(be.sent("pg_dry_run")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: /^Run anyway$/ }));
     await waitFor(() => expect(be.sent("pg_dry_run")).toHaveLength(1));
-    expect(screen.queryByRole("button", { name: /^Run anyway$/ })).not.toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: "Run for real" }));
     expect(await screen.findByText(/On production every write asks first/)).toBeInTheDocument();

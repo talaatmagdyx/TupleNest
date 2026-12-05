@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A dry run on production asks first**, with one click, because it really executes: it takes locks, fires triggers, advances sequences, and calls out of the database aren't undone. The result now also says that trigger and cascade changes aren't in the count, and that Run for real may change a different number of rows.
+
+### Fixed
+
+- **A dry run whose rollback fails can't be committed.** If both rollbacks fail on a connection that is still open, nothing else runs on it, Commit included, until a Rollback succeeds or you disconnect. Before, Commit was one click away.
+- **Dry runs no longer send every returned row over the network.** The preview is limited on the server while the count stays exact: dry-running an `UPDATE` of 200,000 rows of 2 KB went from 6.9 s to 1.7 s, and 1,000,000 narrow rows from 3.9 s to 3.0 s.
+- **SQLite dry runs catch deferred foreign keys** that would fail at COMMIT, as PostgreSQL dry runs already do.
+
 ## [0.2.3] — 2026-12-03
 
 Gives every query a time limit, asks before every write on production and
