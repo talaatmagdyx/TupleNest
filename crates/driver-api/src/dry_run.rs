@@ -148,7 +148,9 @@ mod tests {
         let e = not_rolled_back(DryRunScope::Savepoint, &cause);
         assert_eq!(e.title, DRY_RUN_NOT_ROLLED_BACK);
         assert_eq!(e.category, ErrorCategory::Network);
-        assert!(e.explanation.contains("Commit would keep them"));
+        assert!(e
+            .explanation
+            .contains("Commit is refused until it is resolved"));
         assert!(e.original_message.unwrap().contains("socket"));
     }
 

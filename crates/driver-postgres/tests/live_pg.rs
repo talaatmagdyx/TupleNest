@@ -4685,14 +4685,19 @@ async fn an_unresolved_dry_run_allows_only_a_rollback() {
     drop_table(&mut s, t).await;
 }
 
-/// MERGE can return rows from PostgreSQL 17, so its preview is limited there
-/// too; before 17 it is a count only, as before.
+/// MERGE (from PostgreSQL 15) can return rows from 17, so its preview is
+/// limited there too; on 15 and 16 it is a count only, as before.
 #[tokio::test]
 #[ignore = "requires live PostgreSQL"]
 async fn a_limited_merge_dry_run_counts_every_row_from_pg17() {
     let t = "tn_dry_limited_merge";
     let mut s = dry_big_table(t, 500).await;
     let v = count_rows(&mut s, "SELECT current_setting('server_version_num')::int8").await;
+    if v < 150_000 {
+        // MERGE arrived in PostgreSQL 15.
+        drop_table(&mut s, t).await;
+        return;
+    }
     let sql = format!(
         "MERGE INTO public.{t} AS d USING (SELECT g AS id FROM generate_series(1, 600) g) AS s \
          ON d.id = s.id \
