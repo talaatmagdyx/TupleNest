@@ -626,6 +626,13 @@ export default function QueryPanel(p: Props) {
                       {r.totalKnown === false && ` ${STOPPED_AT_LIMIT}`}
                     </div>
                   )}
+                  {r.spillFailed && (
+                    <div className="trunc-note" role="note">
+                      The disk could not hold the rest of this result, so only
+                      the rows above were kept. Free disk space and run it
+                      again for the full result.
+                    </div>
+                  )}
                   {(r.cellsTruncated ?? 0) > 0 && (
                     <div className="trunc-note" role="note">
                       {r.cellsTruncated!.toLocaleString()}{" "}

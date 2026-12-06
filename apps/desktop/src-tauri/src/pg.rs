@@ -1750,6 +1750,9 @@ pub struct QueryResultOut {
     /// Cells shown cut or as a placeholder because they were too large:
     /// display text, not the data. The grid says so and does not edit them.
     cells_truncated: u64,
+    /// The disk refused part of the result (spill file): the store kept the
+    /// rows before that and stopped, so the result is partial.
+    spill_failed: bool,
     /// A detached run's rows (the first page of them), handed back inline
     /// because they were never put where `pg_rows` could page them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3250,6 +3253,13 @@ async fn run_query(
         duration_ms = summary.duration_ms,
         "query finished" // NOTE: query text is deliberately not logged
     );
+    if stored.store.spill_failed() {
+        tracing::warn!(
+            component = "pg",
+            kept = stored.store.stored(),
+            "result spill file could not be written; result is partial"
+        );
+    }
     stored.cells_truncated = summary.cells_truncated;
     let out = result_out(&stored, &summary);
     if detached {
@@ -3292,6 +3302,7 @@ fn result_out(
         rows_affected: summary.rows_affected,
         elapsed_ms: summary.duration_ms,
         cells_truncated: summary.cells_truncated,
+        spill_failed: stored.store.spill_failed(),
         rows: None,
     }
 }

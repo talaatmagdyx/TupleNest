@@ -165,6 +165,22 @@ describe("App — exporting the result", () => {
     expect(note).toHaveTextContent(/can.t be edited, exported or copied/);
   });
 
+  it("says the result is partial when the disk refused the rest", async () => {
+    be.on("pg_query", () => ({
+      columns: [{ name: "body", dbType: "text" }],
+      totalRows: 5,
+      storedRows: 1,
+      truncated: true,
+      rowsAffected: null,
+      spillFailed: true,
+    }));
+    const user = await connected();
+    await run(user);
+    expect(
+      await screen.findByText(/disk could not hold the rest of this result/),
+    ).toBeInTheDocument();
+  });
+
   it("does not cry truncation on a complete export", async () => {
     const user = await connected();
     await run(user);
