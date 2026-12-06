@@ -224,6 +224,33 @@ jobs:
       # The certificate is also trusted for code signing on this throwaway
       # runner, which an untrusted self-signed identity needs to count as
       # valid; a Developer ID is already trusted, so that is a no-op for one.
+      # Each group of secrets is all or nothing. A certificate without its
+      # password or identity, or an Apple ID without its password and team,
+      # would otherwise sign half-way or skip notarization without a word.
+      - name: Check the Apple secrets come in whole groups
+        if: runner.os == 'macOS'
+        env:
+          C1: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          C2: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          C3: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
+          N1: ${{ secrets.APPLE_ID != '' }}
+          N2: ${{ secrets.APPLE_PASSWORD != '' }}
+          N3: ${{ secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$C1$C2$C3" != truetruetrue ] && [ "$C1$C2$C3" != falsefalsefalse ]; then
+            echo "::error::APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY must all be set, or none."
+            exit 1
+          fi
+          if [ "$N1$N2$N3" != truetruetrue ] && [ "$N1$N2$N3" != falsefalsefalse ]; then
+            echo "::error::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID must all be set, or none."
+            exit 1
+          fi
+          if [ "$N1" = true ] && [ "$C1" != true ]; then
+            echo "::error::Notarization needs a signing certificate as well as the Apple ID."
+            exit 1
+          fi
+
       - name: Apple signing — only when a certificate actually exists
         if: runner.os == 'macOS' && env.HAS_APPLE_CERT == 'true'
         # Secrets arrive as environment variables, never interpolated into the
@@ -322,6 +349,26 @@ jobs:
           # in MSI versions, so `0.1.0-beta.1` as the app version would kill
           # the Windows leg at bundling.
           prerelease: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
+
+      # Checks the signature Apple will check, on the bundle that was just
+      # made. Without it a broken signing step shows up only when a user's
+      # Gatekeeper refuses the download.
+      - name: Verify the macOS signature
+        if: runner.os == 'macOS' && env.HAS_APPLE_CERT == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          app=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app' | head -n1)
+          test -n "$app" || { echo "::error::no .app bundle found"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime)'
+          if [ "$HAS_APPLE_ID" = "true" ]; then
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+          else
+            echo "No Apple ID: signed but not notarized; Gatekeeper will still ask."
+          fi
 
   # Checksums and an SBOM, attached to the same release.
   #
