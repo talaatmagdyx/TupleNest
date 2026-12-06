@@ -79,7 +79,9 @@ The server offers these tools:
 - `list_schemas`
 - `list_tables`
 - `describe_table`
-- `run_query`
+- `run_query`: at most 500 rows and 1 MB of row data; `truncated` says when
+  rows were left out. A value too large to return whole comes back as a cut
+  preview, and `cellsTruncated` counts them: such text is not the data.
 - `explain`: plain `EXPLAIN`, never `ANALYZE`
 
 ## Client configuration

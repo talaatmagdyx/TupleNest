@@ -1789,3 +1789,212 @@ async fn live_a_cancel_from_the_client_stops_the_running_statement() {
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
+
+/// A long run of the app's backend paths against a real server, for a soak:
+/// connect and disconnect, reads into a spilling result store, cancel,
+/// transactions committed and rolled back, dry runs, catalog reads, and MCP
+/// requests. Returns at once unless TUPLENEST_SOAK_SECS is set, so CI's live
+/// run is unaffected. Prints a progress line a minute; an external sampler
+/// records the process's memory, threads and files.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*) and TUPLENEST_SOAK_SECS"]
+async fn live_soak() {
+    use crate::engine::Session;
+    use tuplenest_driver_api::{DatabaseSession, DmlVerb, DryRunRequest, MetadataRequest};
+    let Some(secs) = std::env::var("TUPLENEST_SOAK_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+    let config = || tuplenest_driver_api::ConnectionConfig {
+        driver_id: "postgres".into(),
+        name: "soak".into(),
+        environment: tuplenest_driver_api::Environment::Dev,
+        read_only: false,
+        host: env("TUPLENEST_TEST_PG_HOST", "localhost"),
+        port: env("TUPLENEST_TEST_PG_PORT", "5432").parse().unwrap(),
+        database: env("TUPLENEST_TEST_PG_DB", "postgres"),
+        username: env("TUPLENEST_TEST_PG_USER", "postgres"),
+        secret_ref: None,
+        tls_mode: tuplenest_driver_api::TlsMode::Disabled,
+        tls_ca_path: None,
+        options: Default::default(),
+        default_statement_timeout_ms: 30_000,
+    };
+    let pw = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+    let connect = || async {
+        let s: Session = tuplenest_driver_postgres::PostgresDriver
+            .connect_concrete_with_password(config(), pw.as_deref())
+            .await
+            .unwrap()
+            .into();
+        s
+    };
+    let req = |sql: &str| QueryRequest {
+        execution_id: ExecutionId::new(),
+        sql: sql.into(),
+        params: vec![],
+        row_limit: 20_000,
+    };
+    struct Rows(StdMutex<tuplenest_result_stream::RowStore>);
+    #[async_trait]
+    impl BatchSink for Rows {
+        async fn deliver(&self, batch: RowBatch) -> Result<(), Box<DriverError>> {
+            let mut s = self.0.lock().unwrap();
+            for row in batch.rows {
+                let mut buf = Vec::new();
+                crate::pg::write_row(&mut buf, &row);
+                s.push(std::str::from_utf8(&buf).unwrap());
+            }
+            Ok(())
+        }
+    }
+    struct Null;
+    #[async_trait]
+    impl BatchSink for Null {
+        async fn deliver(&self, _: RowBatch) -> Result<(), Box<DriverError>> {
+            Ok(())
+        }
+    }
+
+    // MCP over the same server.
+    let mstore = Arc::new(StdMutex::new(Store::open_in_memory().unwrap()));
+    let keychain = Arc::new(MemoryStore::new());
+    let secret_ref = pw
+        .clone()
+        .map(|p| keychain.set(Secret::new(p)).unwrap().key().to_string());
+    {
+        let c = config();
+        let s = mstore.lock().unwrap();
+        s.connection_upsert(&ConnectionRecord {
+            id: "soak".into(),
+            name: "soak".into(),
+            engine: "postgres".into(),
+            environment: Some("dev".into()),
+            color: None,
+            read_only: false,
+            host: c.host,
+            port: c.port,
+            database: c.database,
+            username: c.username,
+            secret_ref,
+            tls_mode: "disabled".into(),
+            tls_ca_path: None,
+            ssh_json: None,
+            options_json: None,
+            statement_timeout_ms: 0,
+        })
+        .unwrap();
+        s.mcp_access_set("soak", McpAccess::ReadOnly).unwrap();
+    }
+    let mut mcp = McpServer::new(mstore, keychain, Arc::new(super::backend::DriverConnector));
+
+    let mut setup = connect().await;
+    setup
+        .execute(
+            req("CREATE TABLE IF NOT EXISTS tn_soak (id bigserial primary key, v int not null)"),
+            &Null,
+        )
+        .await
+        .unwrap();
+    drop(setup);
+
+    let started = std::time::Instant::now();
+    let mut last = started;
+    let (mut iters, mut errors) = (0u64, 0u64);
+    while started.elapsed().as_secs() < secs {
+        let mut s = connect().await;
+        let mut ok = true;
+        // A read into a store small enough to spill to a temp file.
+        let store = Rows(StdMutex::new(
+            tuplenest_result_stream::RowStore::new(20_000).with_layout(16 * 1024, 64 * 1024),
+        ));
+        ok &= s
+            .execute(
+                req("SELECT * FROM generate_series(1, 20000) g, md5(g::text) m"),
+                &store,
+            )
+            .await
+            .is_ok();
+        ok &= store.0.lock().unwrap().spilled();
+        drop(store);
+        // Cancel a slow statement.
+        let cancel = s.cancel_handle();
+        let killer = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = cancel.cancel().await;
+        });
+        ok &= s.execute(req("SELECT pg_sleep(5)"), &Null).await.is_err();
+        let _ = killer.await;
+        // Transactions, rolled back and committed.
+        for commit in [false, true] {
+            ok &= s.begin(Default::default()).await.is_ok();
+            ok &= s
+                .execute(req("INSERT INTO tn_soak (v) VALUES (1)"), &Null)
+                .await
+                .is_ok();
+            ok &= if commit {
+                s.commit().await
+            } else {
+                s.rollback().await
+            }
+            .is_ok();
+        }
+        ok &= s.execute(req("DELETE FROM tn_soak"), &Null).await.is_ok();
+        // A dry run.
+        let sql = "UPDATE tn_soak SET v = v + 1";
+        ok &= s
+            .dry_run(
+                DryRunRequest {
+                    query: req(sql),
+                    verb: DmlVerb::Update,
+                    with_returning: Some(format!("{sql}\nRETURNING *")),
+                },
+                &Null,
+            )
+            .await
+            .is_ok();
+        // Catalog.
+        ok &= s.metadata(MetadataRequest::ListSchemas).await.is_ok();
+        ok &= s
+            .metadata(MetadataRequest::ListObjects {
+                schema: "public".into(),
+            })
+            .await
+            .is_ok();
+        drop(s);
+        // MCP.
+        for (tool, args) in [
+            ("list_connections", json!({})),
+            (
+                "list_tables",
+                json!({"connection": "soak", "schema": "public"}),
+            ),
+            (
+                "run_query",
+                json!({"connection": "soak", "sql": "select * from generate_series(1, 300)"}),
+            ),
+        ] {
+            let (_, err) = call(&mut mcp, tool, args).await;
+            ok &= !err;
+        }
+        iters += 1;
+        if !ok {
+            errors += 1;
+        }
+        if last.elapsed().as_secs() >= 60 {
+            last = std::time::Instant::now();
+            println!(
+                "SOAK t={}s iters={iters} errors={errors}",
+                started.elapsed().as_secs()
+            );
+        }
+    }
+    println!(
+        "SOAK done t={}s iters={iters} errors={errors}",
+        started.elapsed().as_secs()
+    );
+    assert_eq!(errors, 0);
+}

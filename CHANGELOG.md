@@ -15,7 +15,9 @@ actions to where they were started, and makes partial results say so.
 - **Confirmations are enforced by the app's core.** A write on prod or staging that needs your OK is refused unless the window asked you first and you said yes; the approval is single-use and expires after two minutes.
 - **A transaction belongs to the tab that opened it.** Commit and Rollback from another tab, a notebook or a dashboard are refused, and the prompts on disconnect name the tab that holds it.
 - **Cancel and Terminate in the session monitor** act only on the session you picked (checked by its PID and start time), ask you to type the PID to terminate on prod and staging, and are written to the audit log before they run.
-- **MCP `list_connections` no longer gives the host, port or full file path**, only the database or file name.
+- **MCP `list_connections` no longer gives the host, port or full file path**, only the database or file name. `run_query` adds `cellsTruncated`, the number of values returned as a cut preview.
+- **Changing a connected profile's environment takes effect at once**, without reconnecting.
+- **Cancel and Terminate wait for an open transaction to end** on that connection.
 
 - **A dry run on production asks first**, with one click, because it really executes: it takes locks, fires triggers, advances sequences, and calls out of the database aren't undone. The result now also says that trigger and cascade changes aren't in the count, and that Run for real may change a different number of rows.
 
