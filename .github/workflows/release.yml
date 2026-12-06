@@ -362,7 +362,15 @@ jobs:
           app=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app' | head -n1)
           test -n "$app" || { echo "::error::no .app bundle found"; exit 1; }
           codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime)'
+          info=$(codesign -dv --verbose=2 "$app" 2>&1)
+          echo "$info" | grep -E '^(Authority|TeamIdentifier|Signature|CodeDirectory)' || true
+          # Signed with the certificate, not ad hoc, and with the hardened
+          # runtime notarization requires (tauri.conf.json hardenedRuntime).
+          if echo "$info" | grep -q '^Signature=adhoc'; then
+            echo "::error::the bundle is ad-hoc signed, not with the certificate"; exit 1
+          fi
+          echo "$info" | grep -Eq 'flags=0x[0-9a-f]*\([^)]*runtime' \
+            || { echo "::error::the hardened runtime is not enabled"; exit 1; }
           if [ "$HAS_APPLE_ID" = "true" ]; then
             xcrun stapler validate "$app"
             spctl --assess --type execute --verbose=2 "$app"
