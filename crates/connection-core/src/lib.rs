@@ -80,40 +80,54 @@ pub async fn probe(host: &str, port: u16, per_stage_timeout: Duration) -> ProbeO
         Some(format!("{} address(es), first {}", addrs.len(), first.ip())),
     ));
 
-    // Stage 2: TCP connect to the first address.
+    // Stage 2: TCP connect, trying each address in turn (an IPv6 address
+    // first with no IPv6 route, say) within one overall deadline — as the
+    // real connect does.
     let started = Instant::now();
-    let tcp_result = timeout(per_stage_timeout, TcpStream::connect(first)).await;
-    match tcp_result {
-        Ok(Ok(_stream)) => {
-            stages.push(stage("tcp", true, started, Some(first.to_string())));
-            ProbeOutcome {
-                stages,
-                resolved: Some(first),
-                reachable: true,
+    let (resolved, result) = connect_any(&addrs, per_stage_timeout).await;
+    let reachable = result.is_ok();
+    stages.push(stage(
+        "tcp",
+        reachable,
+        started,
+        Some(result.unwrap_or_else(|e| e)),
+    ));
+    ProbeOutcome {
+        stages,
+        resolved: Some(resolved),
+        reachable,
+    }
+}
+
+/// Connects to the first address that accepts, all within `limit`. Returns
+/// the address that worked (or the last one tried) and a detail line.
+async fn connect_any(
+    addrs: &[SocketAddr],
+    limit: Duration,
+) -> (SocketAddr, Result<String, String>) {
+    let deadline = Instant::now() + limit;
+    let mut errors = Vec::new();
+    let mut last = addrs[0];
+    for &addr in addrs {
+        last = addr;
+        let left = deadline.saturating_duration_since(Instant::now());
+        match timeout(left, TcpStream::connect(addr)).await {
+            Ok(Ok(_stream)) => {
+                let tried = if errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (after {})", errors.join("; "))
+                };
+                return (addr, Ok(format!("{addr}{tried}")));
             }
-        }
-        Ok(Err(e)) => {
-            stages.push(stage("tcp", false, started, Some(e.to_string())));
-            ProbeOutcome {
-                stages,
-                resolved: Some(first),
-                reachable: false,
-            }
-        }
-        Err(_) => {
-            stages.push(stage(
-                "tcp",
-                false,
-                started,
-                Some(format!("timed out after {per_stage_timeout:?}")),
-            ));
-            ProbeOutcome {
-                stages,
-                resolved: Some(first),
-                reachable: false,
+            Ok(Err(e)) => errors.push(format!("{addr}: {e}")),
+            Err(_) => {
+                errors.push(format!("{addr}: timed out after {limit:?}"));
+                break;
             }
         }
     }
+    (last, Err(errors.join("; ")))
 }
 
 #[cfg(test)]
@@ -121,6 +135,24 @@ mod tests {
     use super::*;
 
     const T: Duration = Duration::from_secs(3);
+
+    #[tokio::test]
+    async fn an_address_that_refuses_falls_through_to_the_next() {
+        // A port that was just closed refuses; the listener after it accepts.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open_addr = listener.local_addr().unwrap();
+
+        let (addr, result) = connect_any(&[closed_addr, open_addr], T).await;
+        assert_eq!(addr, open_addr);
+        let detail = result.unwrap();
+        assert!(detail.contains(&closed_addr.to_string()), "{detail}");
+
+        let (_, result) = connect_any(&[closed_addr], T).await;
+        assert!(result.unwrap_err().contains(&closed_addr.to_string()));
+    }
 
     #[tokio::test]
     async fn probe_succeeds_against_local_listener() {
