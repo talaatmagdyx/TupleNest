@@ -1835,7 +1835,12 @@ export default function App() {
   const editability = useMemo(
     // A dry run's rows were rolled back: nothing to edit.
     () =>
-      result && result.columns.length > 0 && !result.dryRun
+      // Nor one whose cells were cut for display: their text is not the data,
+      // and an edit would compare against, or keep, the cut text.
+      result &&
+      result.columns.length > 0 &&
+      !result.dryRun &&
+      !result.cellsTruncated
         ? analyzeEditability(ranSql, result.columns, catalog)
         : null,
     [result, ranSql, catalog],

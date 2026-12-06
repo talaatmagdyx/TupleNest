@@ -1602,6 +1602,19 @@ async fn large_cells_are_bounded_before_they_are_decoded() {
         "a 2 MB bytea must not be decoded: {shown:.80}"
     );
 
+    // Each cut or placeheld cell is counted, so nothing downstream takes the
+    // display text for the data; whole cells are not.
+    let out = s
+        .execute(
+            req("SELECT repeat('x', 2000000) AS t, decode(repeat('ab', 2000000), 'hex') AS b, 'ok' AS small"),
+            &NullSink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.cells_truncated, 2);
+    let out = s.execute(req("SELECT 'ok'"), &NullSink).await.unwrap();
+    assert_eq!(out.cells_truncated, 0);
+
     struct FullAfterOne(AtomicU64);
     #[async_trait]
     impl BatchSink for FullAfterOne {

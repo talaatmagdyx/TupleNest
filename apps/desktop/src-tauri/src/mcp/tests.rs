@@ -87,6 +87,7 @@ impl Session for FakeSession {
             more_rows: delivered < self.rows as u64,
             duration_ms: 1,
             messages: vec![],
+            cells_truncated: 0,
         })
     }
 }
@@ -1012,6 +1013,7 @@ async fn results_stop_at_the_byte_cap_and_say_so() {
                 more_rows: false,
                 duration_ms: 1,
                 messages: vec![],
+                cells_truncated: 0,
             })
         }
     }

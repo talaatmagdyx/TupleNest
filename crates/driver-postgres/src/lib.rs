@@ -1231,6 +1231,26 @@ struct Pumped {
     rows_returned: u64,
     more_rows: bool,
     rows_affected: Option<u64>,
+    /// Cells cut or replaced by a placeholder (see `cut`).
+    cells_truncated: u64,
+}
+
+thread_local! {
+    /// Cells cut since `count_cuts` began on this thread. Converting a row is
+    /// one synchronous call, so the count read right after it is that row's.
+    static CUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes that a cell's value was cut, or replaced by a placeholder.
+fn cut() {
+    CUTS.with(|c| c.set(c.get() + 1));
+}
+
+/// Runs `f` and says how many cells it cut.
+fn count_cuts<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    CUTS.with(|c| c.set(0));
+    let out = f();
+    (out, CUTS.with(|c| c.replace(0)))
 }
 
 /// Streams rows into the sink in bounded batches. With `cap > 0`, rows past
@@ -1252,6 +1272,7 @@ async fn pump(
     let mut more_rows = false;
     let mut batch_bytes = 0usize;
     let mut counting_only = false;
+    let mut cells_truncated = 0u64;
 
     while let Some(item) = stream.next().await {
         let row = item.map_err(normalize_error)?;
@@ -1276,7 +1297,9 @@ async fn pump(
             continue;
         }
         batch_bytes += row_wire_bytes(&row);
-        buffer.push(convert_row(&row, money));
+        let (cells, cuts) = count_cuts(|| convert_row(&row, money));
+        cells_truncated += cuts;
+        buffer.push(cells);
         if buffer.len() >= BATCH_SIZE || batch_bytes >= BATCH_BYTES {
             batch_bytes = 0;
             sink.deliver(RowBatch {
@@ -1320,6 +1343,7 @@ async fn pump(
         rows_returned,
         more_rows,
         rows_affected,
+        cells_truncated,
     })
 }
 
@@ -1473,6 +1497,7 @@ impl DatabaseSession for PostgresSession {
                 more_rows: false,
                 duration_ms: started.elapsed().as_millis() as u64,
                 messages: Vec::new(),
+                cells_truncated: 0,
             });
         }
 
@@ -1588,6 +1613,7 @@ impl DatabaseSession for PostgresSession {
             more_rows: pumped.more_rows,
             duration_ms: started.elapsed().as_millis() as u64,
             messages: Vec::new(),
+            cells_truncated: pumped.cells_truncated,
         })
     }
 
@@ -3082,6 +3108,7 @@ fn render_raw_bytes(v: &[u8], ty: &Type, money: wire::Money) -> CellValue {
     let cap = MAX_RENDERED_CELL_BYTES / 2;
     if v.len() > cap {
         let dropped = v.len() - cap;
+        cut();
         return CellValue::other(
             format!(
                 "\\x{}… <truncated {dropped} more bytes>",
@@ -3122,6 +3149,7 @@ fn cap_str(s: &str) -> String {
         end -= 1;
     }
     let dropped = s.len() - end;
+    cut();
     format!("{}… <truncated {dropped} more bytes>", &s[..end])
 }
 
@@ -3161,6 +3189,7 @@ fn convert_cell_inner(row: &Row, i: usize, money: wire::Money) -> CellValue {
     if matches!(*ty, Type::BYTEA | Type::JSON | Type::JSONB) {
         let len = raw_len(row, i);
         if len > MAX_RENDERED_CELL_BYTES {
+            cut();
             return CellValue::other(
                 format!(
                     "<{} of {len} bytes — too large to show in a cell>",
@@ -4359,6 +4388,21 @@ mod cell_cap_tests {
             "{}",
             &out[out.len() - 60..]
         );
+    }
+
+    #[test]
+    fn a_cut_cell_is_counted_and_a_whole_one_is_not() {
+        let (_, n) = count_cuts(|| cap_str("short"));
+        assert_eq!(n, 0);
+        let big = "x".repeat(MAX_RENDERED_CELL_BYTES + 10);
+        let (_, n) = count_cuts(|| (cap_str(&big), cap_rendered(big.clone())));
+        assert_eq!(n, 2);
+        let (_, n) =
+            count_cuts(|| cap_cell(CellValue::Text("y".repeat(MAX_RENDERED_CELL_BYTES + 1))));
+        assert_eq!(n, 1, "any rendered value past the cap is cut and counted");
+        // The count is per call: nothing carries over.
+        let (_, n) = count_cuts(|| ());
+        assert_eq!(n, 0);
     }
 
     #[test]

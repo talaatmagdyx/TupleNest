@@ -1471,6 +1471,10 @@ pub struct StoredResult {
     /// order. Kept for the same reason as `order`: a filtered grid pages
     /// through it, and scanning the store once per page would be wasted work.
     filter: Option<(String, Vec<u32>)>,
+    /// Cells the driver cut, or replaced by a placeholder, because they were
+    /// too large (`ExecutionSummary::cells_truncated`). While any are here
+    /// the rows are display text, and nothing exports or copies them.
+    cells_truncated: u64,
 }
 
 /// How the grid wants its rows ordered.
@@ -1667,6 +1671,7 @@ impl<'a> StoreSink<'a> {
                 store: tuplenest_result_stream::RowStore::with_budget(cap, RESULT_STORE_BYTES),
                 order: None,
                 filter: None,
+                cells_truncated: 0,
             }),
             previous,
         }
@@ -1742,6 +1747,9 @@ pub struct QueryResultOut {
     truncated: bool,
     rows_affected: Option<u64>,
     elapsed_ms: u64,
+    /// Cells shown cut or as a placeholder because they were too large:
+    /// display text, not the data. The grid says so and does not edit them.
+    cells_truncated: u64,
     /// A detached run's rows (the first page of them), handed back inline
     /// because they were never put where `pg_rows` could page them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3242,6 +3250,7 @@ async fn run_query(
         duration_ms = summary.duration_ms,
         "query finished" // NOTE: query text is deliberately not logged
     );
+    stored.cells_truncated = summary.cells_truncated;
     let out = result_out(&stored, &summary);
     if detached {
         // The grid's result stays where it is; this one is handed back and
@@ -3282,6 +3291,7 @@ fn result_out(
             || summary.rows_returned > stored.store.stored() as u64,
         rows_affected: summary.rows_affected,
         elapsed_ms: summary.duration_ms,
+        cells_truncated: summary.cells_truncated,
         rows: None,
     }
 }
@@ -3459,6 +3469,7 @@ pub async fn pg_dry_run(
         duration_ms = execution.duration_ms,
         "dry run finished and rolled back"
     );
+    stored.cells_truncated = execution.cells_truncated;
     let result = result_out(&stored, execution);
     install_result(&state, stored)?;
     Ok(DryRunOut {
@@ -3550,6 +3561,7 @@ pub fn copy_rows(
 ) -> Result<(String, usize), String> {
     let mut guard = state.result.lock().map_err(|_| "result lock poisoned")?;
     let stored = guard.as_mut().ok_or("no result")?;
+    refuse_cut_cells(stored)?;
     copy_rows_from(stored, spec, cap)
 }
 
@@ -3631,6 +3643,7 @@ pub fn export_page(
 ) -> Result<(String, usize), String> {
     let mut guard = state.result.lock().map_err(|_| "result lock poisoned")?;
     let stored = guard.as_mut().ok_or("no result")?;
+    refuse_cut_cells(stored)?;
     let names: Vec<String> = stored.columns.iter().map(|(n, _)| n.clone()).collect();
     // json and jsonb cells are stored as the document's text. A JSON export
     // nests them, so it needs to know which strings are documents.
@@ -3666,6 +3679,29 @@ pub fn export_page(
         out.push_str(crate::export::suffix(kind, offset + n > 0));
     }
     Ok((out, n))
+}
+
+/*
+ * A result with cut cells is not exported or copied: the cut text, or the
+ * "too large to show" placeholder, would be written as if it were the value
+ * — into a file, a CSV, or an INSERT that would then store it. Refused
+ * whole, with what to do instead, rather than written with a quiet mark.
+ */
+fn refuse_cut_cells(stored: &StoredResult) -> Result<(), String> {
+    match stored.cells_truncated {
+        0 => Ok(()),
+        n => Err(format!(
+            "Not exported: {n} value{s} in this result {were} too large to keep whole and \
+             {are} shown cut (or as a placeholder), so an export or a copy would write \
+             {them} as if {they} were the data. Select narrower values (for example \
+             left(column, 1000)), or export the table with COPY or pg_dump.",
+            s = if n == 1 { "" } else { "s" },
+            were = if n == 1 { "was" } else { "were" },
+            are = if n == 1 { "is" } else { "are" },
+            them = if n == 1 { "it" } else { "them" },
+            they = if n == 1 { "it" } else { "they" },
+        )),
+    }
 }
 
 /// The first `limit` rows as one document, for the clipboard.
@@ -5585,6 +5621,7 @@ mod tests {
                 store: tuplenest_result_stream::RowStore::new(10),
                 order: None,
                 filter: None,
+                cells_truncated: 0,
             };
             stored.store.push(&serde_json::json!([1]).to_string());
             StdMutex::new(Some(stored))
@@ -5874,6 +5911,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(10_000).with_layout(128, 2_048),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         let row = |i: usize| serde_json::json!([(i * 7_919) % 3_001, format!("r{i}")]);
         for i in 0..3_000 {
@@ -5919,6 +5957,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(10),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         for row in [
             serde_json::json!(["a", "1.5"]),
@@ -5952,6 +5991,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(10),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         for row in [
             serde_json::json!(["100.00", "b"]),
@@ -5985,6 +6025,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_result_with_cut_cells_is_not_exported_or_copied() {
+        let state = empty_state();
+        let mut stored = filter_fixture();
+        stored.cells_truncated = 2;
+        *state.result.lock().unwrap() = Some(stored);
+        let e = export_document(
+            &state,
+            crate::export::Kind::Csv,
+            crate::export::Mode::Raw,
+            10,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("Not exported: 2 values"), "{e}");
+        let spec: CopyRowsSpec = serde_json::from_value(serde_json::json!({
+            "start": 0, "end": 2, "kind": "insert", "mode": "raw", "table": "t"
+        }))
+        .unwrap();
+        assert!(copy_rows(&state, &spec, 10)
+            .unwrap_err()
+            .starts_with("Not exported"));
+
+        // Without cut cells, the same result exports.
+        state
+            .result
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .cells_truncated = 0;
+        assert!(export_document(
+            &state,
+            crate::export::Kind::Csv,
+            crate::export::Mode::Raw,
+            10
+        )
+        .is_ok());
+    }
+
     fn filter_fixture() -> StoredResult {
         let mut stored = StoredResult {
             columns: vec![
@@ -5996,6 +6075,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(100),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         for row in [
             serde_json::json!([3, "Émile Zola", 1.0, "{\"tag\":\"Novel\"}"]),

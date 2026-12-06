@@ -42,7 +42,9 @@ type Props = {
   /** The last Run script's progress and outcome, for Messages. */
   script?: ScriptReport | null;
   /** Passed to the editor: see SqlEditor. */
-  selectionRef?: React.MutableRefObject<(() => { start: number; end: number }) | null>;
+  selectionRef?: React.MutableRefObject<
+    (() => { start: number; end: number }) | null
+  >;
   flash?: { start: number; end: number } | null;
   /** Dry-run the editor's statement. Absent, no button: not a statement a
    *  dry run takes, not connected, or a read-only connection. */
@@ -100,7 +102,8 @@ export const DRY_RUN_CAVEAT =
 /** What the rows under a dry run's label are. */
 function dryRunRowsNote(r: QueryResult): string {
   const d = r.dryRun!;
-  if (d.rows === "countOnly") return "MERGE returns rows from PostgreSQL 17; the count only.";
+  if (d.rows === "countOnly")
+    return "MERGE returns rows from PostgreSQL 17; the count only.";
   if (r.columns.length === 0) return "";
   const what =
     d.verb === "delete"
@@ -111,7 +114,9 @@ function dryRunRowsNote(r: QueryResult): string {
           ? "The rows with their new values"
           : "The rows as MERGE leaves them";
   const cap = r.truncated ? `, the first ${r.storedRows.toLocaleString()}` : "";
-  return d.rows === "own" ? `What its own RETURNING returned${cap}.` : `${what}${cap}.`;
+  return d.rows === "own"
+    ? `What its own RETURNING returned${cap}.`
+    : `${what}${cap}.`;
 }
 
 const STEP_ICON: Record<ScriptStep["status"], string> = {
@@ -142,7 +147,9 @@ function ScriptMessages({ report }: { report: ScriptReport }) {
             {STEP_ICON[st.status]}
           </span>
           <span className="ss-n">{i + 1}</span>
-          <code className="ss-sql mono">{st.sql.replace(/\s+/g, " ").slice(0, 120)}</code>
+          <code className="ss-sql mono">
+            {st.sql.replace(/\s+/g, " ").slice(0, 120)}
+          </code>
           <span className="ss-out">
             {st.status === "ok"
               ? `${st.summary ?? ""} · ${st.ms ?? 0} ms`
@@ -161,7 +168,10 @@ export default function QueryPanel(p: Props) {
   const [runMenu, setRunMenu] = useState(false);
   const [readingPlan, setReadingPlan] = useState(false);
   // A result that is itself a plan (a typed EXPLAIN), and nothing else.
-  const planKind = r && !p.lastError && p.onAskPlan ? planResultKind(p.ranSql ?? "", r.columns) : null;
+  const planKind =
+    r && !p.lastError && p.onAskPlan
+      ? planResultKind(p.ranSql ?? "", r.columns)
+      : null;
   const askPlan = async () => {
     if (!r || !planKind || !p.onAskPlan) return;
     setReadingPlan(true);
@@ -169,7 +179,9 @@ export default function QueryPanel(p: Props) {
       const text = await readPlanResult(planKind, r);
       if (text.trim()) p.onAskPlan(text);
     } catch (e) {
-      p.onToast(`Could not read the plan: ${e instanceof Error ? e.message : String(e)}`);
+      p.onToast(
+        `Could not read the plan: ${e instanceof Error ? e.message : String(e)}`,
+      );
     } finally {
       setReadingPlan(false);
     }
@@ -183,14 +195,14 @@ export default function QueryPanel(p: Props) {
       ? r.dryRun
         ? `${dryRunLabel(r)} · ${r.elapsedMs} ms`
         : done
-        ? `${done} · ${r.elapsedMs} ms`
-        : r.columns.length === 0
-        ? `${r.rowsAffected ?? 0} rows affected · ${r.elapsedMs} ms`
-        : r.totalKnown === false
-          ? `${rowCountNote(r.storedRows, r)} · ${r.elapsedMs} ms · streamed`
-          : r.truncated
-          ? `${r.storedRows.toLocaleString()} of ${r.totalRows.toLocaleString()} rows · ${r.elapsedMs} ms · streamed`
-          : `${r.totalRows.toLocaleString()} rows · ${r.elapsedMs} ms · streamed`
+          ? `${done} · ${r.elapsedMs} ms`
+          : r.columns.length === 0
+            ? `${r.rowsAffected ?? 0} rows affected · ${r.elapsedMs} ms`
+            : r.totalKnown === false
+              ? `${rowCountNote(r.storedRows, r)} · ${r.elapsedMs} ms · streamed`
+              : r.truncated
+                ? `${r.storedRows.toLocaleString()} of ${r.totalRows.toLocaleString()} rows · ${r.elapsedMs} ms · streamed`
+                : `${r.totalRows.toLocaleString()} rows · ${r.elapsedMs} ms · streamed`
       : "—";
 
   const tabs: [ResultTab, string][] = [
@@ -203,16 +215,24 @@ export default function QueryPanel(p: Props) {
   return (
     // The panel the editor tab strip controls. A box rather than a fragment so
     // it can carry the role; it lays out exactly as .main-col did.
-    <div className="query-tabpanel" role="tabpanel" id={QUERY_PANEL_ID} aria-labelledby={p.tabId}>
+    <div
+      className="query-tabpanel"
+      role="tabpanel"
+      id={QUERY_PANEL_ID}
+      aria-labelledby={p.tabId}
+    >
       {/* Two islands: the editor (toolbar and text) and the results. Plain
           boxes for the panel look; the splitter between them is the gap. */}
       <div className="editor-island">
         <div className="toolbar">
-          <button className="btn primary" onClick={p.onRun} disabled={!p.connected || p.running}>
-            {p.running ? <span className="spin" /> : <PlayIcon />} {p.running ? "Running" : "Run"}{" "}
-            <span className="kbd on-fill">
-              {kbd("mod", "enter")}
-            </span>
+          <button
+            className="btn primary"
+            onClick={p.onRun}
+            disabled={!p.connected || p.running}
+          >
+            {p.running ? <span className="spin" /> : <PlayIcon />}{" "}
+            {p.running ? "Running" : "Run"}{" "}
+            <span className="kbd on-fill">{kbd("mod", "enter")}</span>
           </button>
           {p.onRunNoTimeout && (
             <div className="menu-wrap">
@@ -228,7 +248,11 @@ export default function QueryPanel(p: Props) {
                 <span aria-hidden>▾</span>
               </button>
               {runMenu && (
-                <Menu className="drop-menu left" label="Run" onClose={() => setRunMenu(false)}>
+                <Menu
+                  className="drop-menu left"
+                  label="Run"
+                  onClose={() => setRunMenu(false)}
+                >
                   <button
                     role="menuitem"
                     onClick={() => {
@@ -297,10 +321,18 @@ export default function QueryPanel(p: Props) {
           <div className="grow" />
           {/* Wrapped, not passed by reference: onClick would hand the click event
               to onExplain's first parameter. */}
-          <button className="btn" onClick={() => p.onExplain()} disabled={!p.connected}>
+          <button
+            className="btn"
+            onClick={() => p.onExplain()}
+            disabled={!p.connected}
+          >
             Explain
           </button>
-          <button className="btn" onClick={p.onFormat} title={`Format SQL (${kbd("mod", "shift", "F")})`}>
+          <button
+            className="btn"
+            onClick={p.onFormat}
+            title={`Format SQL (${kbd("mod", "shift", "F")})`}
+          >
             Format
           </button>
           <div className="menu-wrap">
@@ -316,7 +348,11 @@ export default function QueryPanel(p: Props) {
             {/* Nothing to export (a failed or empty run) means no menu, even
                 if it was open when the result went away. */}
             {p.exportMenu && r && r.columns.length > 0 && (
-              <Menu className="drop-menu" label="Export result" onClose={p.onToggleExport}>
+              <Menu
+                className="drop-menu"
+                label="Export result"
+                onClose={p.onToggleExport}
+              >
                 <MenuGroup id="export-save" label="Save result as">
                   <button role="menuitem" onClick={() => p.onExport("csv")}>
                     CSV <span>.csv</span>
@@ -346,17 +382,29 @@ export default function QueryPanel(p: Props) {
                     }
                   }}
                 >
-                  <input type="checkbox" checked={p.csvSafe} readOnly tabIndex={-1} aria-hidden />
+                  <input
+                    type="checkbox"
+                    checked={p.csvSafe}
+                    readOnly
+                    tabIndex={-1}
+                    aria-hidden
+                  />
                   <span>Spreadsheet-safe CSV</span>
                 </div>
                 {p.onCopyResult && (
                   <>
                     <div className="divider" role="separator" />
                     <MenuGroup id="export-copy" label="Copy to clipboard">
-                      <button role="menuitem" onClick={() => p.onCopyResult!("csv")}>
+                      <button
+                        role="menuitem"
+                        onClick={() => p.onCopyResult!("csv")}
+                      >
                         CSV
                       </button>
-                      <button role="menuitem" onClick={() => p.onCopyResult!("md")}>
+                      <button
+                        role="menuitem"
+                        onClick={() => p.onCopyResult!("md")}
+                      >
                         Markdown
                       </button>
                     </MenuGroup>
@@ -394,7 +442,11 @@ export default function QueryPanel(p: Props) {
         </div>
       </div>
 
-      <div className="splitter" onMouseDown={p.onSplitStart} title="Drag to resize">
+      <div
+        className="splitter"
+        onMouseDown={p.onSplitStart}
+        title="Drag to resize"
+      >
         <span />
       </div>
 
@@ -410,16 +462,25 @@ export default function QueryPanel(p: Props) {
             active={p.resultTab}
             onSelect={p.onResultTab}
           />
-          <button className="rtab" onClick={() => p.onExplain()} title="Run EXPLAIN and show the plan">
+          <button
+            className="rtab"
+            onClick={() => p.onExplain()}
+            title="Run EXPLAIN and show the plan"
+          >
             Plan
           </button>
           {p.editTarget && (
-            <span className="edit-chip" title={`Rows map to ${p.editTarget.schema}.${p.editTarget.table} — double-click a cell to edit`}>
+            <span
+              className="edit-chip"
+              title={`Rows map to ${p.editTarget.schema}.${p.editTarget.table} — double-click a cell to edit`}
+            >
               editable
             </span>
           )}
           <div className="meta">
-            {r && !p.lastError && <span style={{ color: "var(--tn-success)" }}>✓</span>}
+            {r && !p.lastError && (
+              <span style={{ color: "var(--tn-success)" }}>✓</span>
+            )}
             <span>{meta}</span>
           </div>
         </div>
@@ -429,17 +490,21 @@ export default function QueryPanel(p: Props) {
             primary key", "more than one table is referenced") was computed and
             thrown away, leaving cells that just silently refuse to edit. Only
             shown when there is a result to explain and nothing staged. */}
-        {p.editReason && r && r.columns.length > 0 && (p.edits?.length ?? 0) === 0 && (
-          <div className="edit-bar readonly">
-            <span className="muted">Read-only — {p.editReason}.</span>
-          </div>
-        )}
+        {p.editReason &&
+          r &&
+          r.columns.length > 0 &&
+          (p.edits?.length ?? 0) === 0 && (
+            <div className="edit-bar readonly">
+              <span className="muted">Read-only — {p.editReason}.</span>
+            </div>
+          )}
 
         {(p.edits?.length ?? 0) > 0 && (
           <div className="edit-bar">
             <span className="dot-pulse" />
             <span>
-              <strong>{p.edits!.length}</strong> pending change{p.edits!.length === 1 ? "" : "s"}
+              <strong>{p.edits!.length}</strong> pending change
+              {p.edits!.length === 1 ? "" : "s"}
             </span>
             <span className="sep-dot">·</span>
             <span className="muted">nothing is written until you apply</span>
@@ -453,7 +518,10 @@ export default function QueryPanel(p: Props) {
           </div>
         )}
 
-        <div className="results-zone" {...tabPanelProps("results", p.resultTab)}>
+        <div
+          className="results-zone"
+          {...tabPanelProps("results", p.resultTab)}
+        >
           {p.resultTab === "results" && (
             <>
               {/* Any finished run — rows, none, a write, a failure. */}
@@ -471,17 +539,24 @@ export default function QueryPanel(p: Props) {
                   <button className="btn primary xs" onClick={p.onFix}>
                     Fix with the assistant
                   </button>
-                  <span className="muted">Changes only the editor, and only when you apply it.</span>
+                  <span className="muted">
+                    Changes only the editor, and only when you apply it.
+                  </span>
                 </div>
               )}
               {!p.lastError && !r && !p.connected && (
                 <div className="center-note">
                   <div className="big">Not connected</div>
-                  <div>Connect to a database to run queries — {kbd("mod", "K")} or the connection menu.</div>
+                  <div>
+                    Connect to a database to run queries — {kbd("mod", "K")} or
+                    the connection menu.
+                  </div>
                 </div>
               )}
               {!p.lastError && !r && p.connected && (
-                <div className="center-note">Run the query ({kbd("mod", "enter")}) to see results</div>
+                <div className="center-note">
+                  Run the query ({kbd("mod", "enter")}) to see results
+                </div>
               )}
               {!p.lastError && r?.dryRun && (
                 <div className="dry-run-bar" role="status">
@@ -490,7 +565,11 @@ export default function QueryPanel(p: Props) {
                     <span className="muted">{dryRunRowsNote(r)}</span>
                     <div className="grow" />
                     {p.onRunForReal && (
-                      <button className="btn primary xs" onClick={p.onRunForReal} disabled={p.running}>
+                      <button
+                        className="btn primary xs"
+                        onClick={p.onRunForReal}
+                        disabled={p.running}
+                      >
                         Run for real
                       </button>
                     )}
@@ -506,29 +585,55 @@ export default function QueryPanel(p: Props) {
               {!p.lastError && r && done && (
                 <div className="center-note">
                   <div className="big">
-                    <span style={{ color: "var(--tn-success)" }}>✓</span> {done} in {r.elapsedMs} ms
+                    <span style={{ color: "var(--tn-success)" }}>✓</span> {done}{" "}
+                    in {r.elapsedMs} ms
                   </div>
                 </div>
               )}
-              {!p.lastError && r && r.columns.length === 0 && !r.dryRun && !done && (
-                <div className="center-note">
-                  <div className="big">{r.rowsAffected ?? 0} row(s) affected</div>
-                  <div>{r.elapsedMs} ms</div>
-                </div>
-              )}
-              {!p.lastError && r && r.columns.length > 0 && r.totalRows === 0 && (
-                <div className="center-note">
-                  <div className="big">0 rows</div>
-                  <div>The query ran fine but matched no rows.</div>
-                </div>
-              )}
+              {!p.lastError &&
+                r &&
+                r.columns.length === 0 &&
+                !r.dryRun &&
+                !done && (
+                  <div className="center-note">
+                    <div className="big">
+                      {r.rowsAffected ?? 0} row(s) affected
+                    </div>
+                    <div>{r.elapsedMs} ms</div>
+                  </div>
+                )}
+              {!p.lastError &&
+                r &&
+                r.columns.length > 0 &&
+                r.totalRows === 0 && (
+                  <div className="center-note">
+                    <div className="big">0 rows</div>
+                    <div>The query ran fine but matched no rows.</div>
+                  </div>
+                )}
               {!p.lastError && r && r.columns.length > 0 && r.totalRows > 0 && (
                 <>
-                  {planKind && <PlanAsk onAsk={() => void askPlan()} disabled={readingPlan} />}
+                  {planKind && (
+                    <PlanAsk
+                      onAsk={() => void askPlan()}
+                      disabled={readingPlan}
+                    />
+                  )}
                   {r.truncated && (
                     <div className="trunc-note">
-                      showing first {r.storedRows.toLocaleString()} of {totalRowsText(r)} rows
+                      showing first {r.storedRows.toLocaleString()} of{" "}
+                      {totalRowsText(r)} rows
                       {r.totalKnown === false && ` ${STOPPED_AT_LIMIT}`}
+                    </div>
+                  )}
+                  {(r.cellsTruncated ?? 0) > 0 && (
+                    <div className="trunc-note" role="note">
+                      {r.cellsTruncated!.toLocaleString()}{" "}
+                      {r.cellsTruncated === 1 ? "value was" : "values were"} too
+                      large to show whole and{" "}
+                      {r.cellsTruncated === 1 ? "is" : "are"} cut. This result
+                      can&apos;t be edited, exported or copied: select narrower
+                      values to do that.
                     </div>
                   )}
                   <Grid
@@ -554,12 +659,23 @@ export default function QueryPanel(p: Props) {
             <div className="msg-pane">
               {p.script && <ScriptMessages report={p.script} />}
               {!p.script && !r && !p.lastError && <div>no messages yet</div>}
-              {p.lastError && <div style={{ color: "var(--tn-danger)" }}>✕ {p.lastError}</div>}
+              {p.lastError && (
+                <div style={{ color: "var(--tn-danger)" }}>✕ {p.lastError}</div>
+              )}
               {r && (
                 <>
                   <div style={{ color: "var(--tn-success)" }}>✓ {meta}</div>
-                  {r.truncated && <div>first {r.storedRows.toLocaleString()} rows kept in memory for scrolling</div>}
-                  <div>columns: {r.columns.map((c) => `${c.name} ${c.dbType}`).join(", ") || "—"}</div>
+                  {r.truncated && (
+                    <div>
+                      first {r.storedRows.toLocaleString()} rows kept in memory
+                      for scrolling
+                    </div>
+                  )}
+                  <div>
+                    columns:{" "}
+                    {r.columns.map((c) => `${c.name} ${c.dbType}`).join(", ") ||
+                      "—"}
+                  </div>
                 </>
               )}
             </div>
@@ -568,23 +684,33 @@ export default function QueryPanel(p: Props) {
             <div className="chart-pane">
               {!p.chart && (
                 <div className="center-note" style={{ padding: 40 }}>
-                  Chart needs a result with one text column and one numeric column.
+                  Chart needs a result with one text column and one numeric
+                  column.
                 </div>
               )}
               {p.chart && (
                 <>
                   <div className="chart-title">{p.chart.title}</div>
                   <div className="chart-sub">{p.chart.sub}</div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                  >
                     {p.chart.data.map((d, i) => {
                       const max = Math.max(...p.chart!.data.map((x) => x.v), 1);
                       return (
                         <div key={i} className="chart-row">
                           <div className="lbl">{d.label}</div>
                           <div className="track">
-                            <div className="fill" style={{ width: `${(d.v / max) * 100}%` }} />
+                            <div
+                              className="fill"
+                              style={{ width: `${(d.v / max) * 100}%` }}
+                            />
                           </div>
-                          <div className="val">{d.v.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                          <div className="val">
+                            {d.v.toLocaleString(undefined, {
+                              maximumFractionDigits: 2,
+                            })}
+                          </div>
                         </div>
                       );
                     })}
