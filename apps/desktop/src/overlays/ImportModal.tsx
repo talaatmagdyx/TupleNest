@@ -202,7 +202,9 @@ export default function ImportModal(p: Props) {
     const joinExisting = p.inTx || (await serverInTransaction());
     // The tab that imports; read once. Choosing Import is the confirmation
     // the core takes for each statement that asks first on this connection.
-    const owner = activeTabOwner();
+    // The import's own transaction: owned by the tab in front, or by the
+    // import itself, never by no one.
+    const owner = activeTabOwner() ?? "import";
     const run = async (sql: string, params: unknown[] | null) =>
       invoke<QueryResult>("pg_query", {
         sql,

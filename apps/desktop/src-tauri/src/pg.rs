@@ -2501,6 +2501,27 @@ pub(crate) fn history_status(e: &tuplenest_driver_api::DriverError) -> &'static 
     }
 }
 
+impl PgState {
+    /// A saved profile's new environment tag, applied to the live session if
+    /// it is that profile's. Confirmations given under the old tag are
+    /// dropped; the transaction and its owner are left as they are.
+    pub fn retag_if_connected(&self, keys: &[Option<String>], env: Option<String>) {
+        let live = self.cache_key.lock().ok().and_then(|k| k.clone());
+        if live.is_none() || !keys.iter().any(|k| k.is_some() && *k == live) {
+            return;
+        }
+        if let Ok(mut e) = self.connected_env.lock() {
+            if *e == env {
+                return;
+            }
+            *e = env;
+        }
+        if let Ok(mut a) = self.approvals.lock() {
+            a.clear();
+        }
+    }
+}
+
 /// Who the live session is, for the records: its key and its environment tag.
 fn session_identity(state: &PgState) -> (String, Option<String>) {
     let connection_key = state
@@ -3132,8 +3153,10 @@ async fn run_query(
         .lock()
         .map(|t| t.clone())
         .unwrap_or_default();
-    check_tx_owner(state, owner, &sql, false)?;
+    // The confirmation is used up first, so one refused for another reason
+    // cannot be held and sent again.
     check_confirmed(state, &sql, &params_key(&params), false, approval)?;
+    check_tx_owner(state, owner, &sql, false)?;
     ensure_timeout(state, session, &sql).await?;
     let lifted = if no_timeout {
         lift_timeout(session, timeout.ms, &sql).await?
@@ -3170,7 +3193,10 @@ async fn run_query(
     let outcome = session.execute(request, &sink).await;
     // Also on error: a COMMIT that fails (an aborted transaction, a deferred
     // constraint) has still ended the transaction.
-    if is_transaction_control(&sql) {
+    // And after any error inside a transaction: SQLite ends one itself on
+    // some errors (interrupt, a full disk), and its owner would go stale.
+    let in_owned_tx = state.tx_owner.lock().is_ok_and(|o| o.is_some());
+    if is_transaction_control(&sql) || (outcome.is_err() && in_owned_tx) {
         resync_tx_owner(state, session, owner).await;
     }
     if let Some(ms) = lifted {
@@ -3405,7 +3431,6 @@ pub async fn pg_dry_run(
     }
     // A dry run inside a transaction sets a savepoint in it: only the tab
     // that owns it may. And its confirmation is a dry run's, never a run's.
-    check_tx_owner(&state, owner.as_deref(), &sql, true)?;
     check_confirmed(
         &state,
         &sql,
@@ -3413,6 +3438,7 @@ pub async fn pg_dry_run(
         true,
         approval.as_deref(),
     )?;
+    check_tx_owner(&state, owner.as_deref(), &sql, true)?;
     ensure_timeout(&state, session, &sql).await?;
     audit_if_audited(&app, &state, &crate::guard::dry_run_record(&sql)).await?;
 
@@ -3454,6 +3480,12 @@ pub async fn pg_dry_run(
                     if o.is_none() {
                         *o = owner.clone();
                     }
+                }
+            } else if state.tx_owner.lock().is_ok_and(|o| o.is_some()) {
+                // A failed dry run inside the tab's transaction: the server
+                // may have ended that transaction (SQLite does on some errors).
+                if let Some(session) = guard.as_ref() {
+                    resync_tx_owner(&state, session, owner.as_deref()).await;
                 }
             }
             // A lost connection: the server rolls back what it held open
@@ -4213,17 +4245,33 @@ pub async fn pg_admin_backend(
     terminate: bool,
     confirm: Option<String>,
 ) -> Result<bool, String> {
-    let guard = state.session.lock().await;
+    let mut guard = state.session.lock().await;
     let session = guard.as_ref().ok_or("not connected")?;
     let (_, env) = session_identity(&state);
     admin_confirmed(env.as_deref(), pid, terminate, confirm.as_deref())?;
+    // Not inside an open transaction: there `pg_stat_activity` is the
+    // snapshot from the transaction's start, so the session check could pass
+    // for one that has since ended and whose process id was reused; and a
+    // refusal (no privilege) would abort the transaction's work.
+    match session.server_in_transaction().await {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(
+                "Not run: a transaction is open on this connection. Commit or roll it back, \
+                 then cancel or terminate the session."
+                    .into(),
+            )
+        }
+        Err(e) => return Err(lost_or_error(&state, &mut guard, &e)),
+    }
     // Written before it is sent, on prod and staging, as any statement is.
     audit_if_audited(&app, &state, &admin_record(pid, backend_start, terminate)).await?;
-    match session
-        .admin_backend(pid, backend_start, terminate)
-        .await
-        .map_err(|e| err_to_string(&e))?
-    {
+    let session = guard.as_ref().ok_or("not connected")?;
+    let done = match session.admin_backend(pid, backend_start, terminate).await {
+        Ok(done) => done,
+        Err(e) => return Err(lost_or_error(&state, &mut guard, &e)),
+    };
+    match done {
         Some(done) => Ok(done),
         None => Err(format!(
             "Process {pid} is no longer the session you chose: it ended, or its process id \
@@ -4471,6 +4519,10 @@ pub async fn pg_begin(
     state: tauri::State<'_, PgState>,
     owner: Option<String>,
 ) -> Result<(), String> {
+    // A transaction with no owner would let a notebook or a dashboard run
+    // inside it: whoever begins one names itself.
+    let owner =
+        Some(owner.ok_or("Not run: a transaction needs an owner (the tab that begins it).")?);
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
     check_tx_owner(&state, owner.as_deref(), "BEGIN", false)?;
@@ -5392,6 +5444,25 @@ mod tests {
             Some(&t)
         )
         .is_err());
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+    }
+
+    #[test]
+    fn retagging_the_connected_profile_takes_effect_now() {
+        let state = empty_state();
+        *state.cache_key.lock().unwrap() = Some("k1".into());
+        *state.connected_env.lock().unwrap() = Some("dev".into());
+        let del = "delete from orders where id = 1";
+        let none = params_key(&None);
+        assert!(check_confirmed(&state, del, &none, false, None).is_ok());
+        // Another profile's tag changes nothing here.
+        state.retag_if_connected(&[Some("k2".into()), None], Some("prod".into()));
+        assert!(check_confirmed(&state, del, &none, false, None).is_ok());
+        // This one's does, at once.
+        let t = approve(&state, del, &none, false, Some("dev"));
+        state.retag_if_connected(&[Some("k1".into()), None], Some("prod".into()));
+        assert!(check_confirmed(&state, del, &none, false, None).is_err());
+        assert!(state.approvals.lock().unwrap().is_empty());
         assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
     }
 

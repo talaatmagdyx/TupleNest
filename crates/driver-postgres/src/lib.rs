@@ -1036,12 +1036,22 @@ impl PostgresSession {
         // it gives up instead of queueing writers behind it. `SET LOCAL`
         // ends with the rollback (to the savepoint, too). The statement
         // itself is held to the session's statement timeout.
-        self.client
+        // If this fails part-way (a cancel landing on the SET), the BEGIN or
+        // SAVEPOINT may have run: undo below, as for a failed statement,
+        // rather than return with a transaction left open.
+        let opened = self
+            .client
             .batch_execute(&format!(
                 "{open}; SET LOCAL lock_timeout = '{DRY_RUN_LOCK_TIMEOUT}'"
             ))
-            .await
-            .map_err(normalize_error)?;
+            .await;
+        // In a transaction that has already failed, nothing ran: the BEGIN
+        // or SAVEPOINT was refused outright, and there is nothing to undo.
+        if let Err(e) = &opened {
+            if e.code() == Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION) {
+                return Err(normalize_error(opened.unwrap_err()));
+            }
+        }
         // The preview is limited on the server: the statement runs in full
         // inside a data-modifying CTE (PostgreSQL always runs those to the
         // end), its rows are counted there, and only the first `row_limit`
@@ -1056,7 +1066,9 @@ impl PostgresSession {
             && !starts_with_with(&sql)
             && (verb != DmlVerb::Merge || merge_can_return(self.server_version));
         let counted = CountedSink::new(sink);
-        let ran = if limited {
+        let ran = if let Err(e) = opened {
+            Err(normalize_error(e))
+        } else if limited {
             self.execute(
                 QueryRequest {
                     sql: format!(
