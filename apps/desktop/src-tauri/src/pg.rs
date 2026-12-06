@@ -221,6 +221,10 @@ pub struct PgState {
     /// came from: what "Run without timeout" puts back afterwards, and what a
     /// timeout error names.
     session_timeout: StdMutex<SessionTimeout>,
+    /// A "Run without timeout" left the session's statement timeout
+    /// unconfirmed (its restore failed or could not be read back). The next
+    /// statement re-applies and checks it first; see `ensure_timeout`.
+    timeout_unsure: std::sync::atomic::AtomicBool,
 }
 
 impl PgState {
@@ -277,6 +281,7 @@ impl PgState {
             tunnel: StdMutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
             session_timeout: StdMutex::new(SessionTimeout::default()),
+            timeout_unsure: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1236,6 +1241,9 @@ async fn install_session(
         .session_timeout
         .lock()
         .map_err(|_| "timeout lock poisoned")? = timeout;
+    state
+        .timeout_unsure
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let old = state
         .result
         .lock()
@@ -2716,9 +2724,19 @@ async fn set_statement_timeout(session: &mut Session, ms: u64) -> Result<(), Box
  * the SET that puts it back; its ROLLBACK then restores the value the
  * session had before the transaction, which is the same one.
  */
-async fn lift_timeout(session: &mut Session, ms: u64) -> Result<Option<u64>, String> {
+async fn lift_timeout(session: &mut Session, ms: u64, sql: &str) -> Result<Option<u64>, String> {
     if session.engine() != Engine::Postgres {
         return Err("Not run: Run without timeout is for PostgreSQL connections.".into());
+    }
+    // A statement that opens or ends a transaction would carry the lifted
+    // setting across that boundary: after `BEGIN` the restore lands inside
+    // the new transaction, and its ROLLBACK leaves the session at no limit.
+    if is_transaction_control(sql) {
+        return Err(
+            "Not run: Run without timeout is for one statement, not for BEGIN, COMMIT, \
+             ROLLBACK or a SAVEPOINT. Run it normally."
+                .into(),
+        );
     }
     if ms == 0 {
         return Ok(None);
@@ -2732,16 +2750,122 @@ async fn lift_timeout(session: &mut Session, ms: u64) -> Result<Option<u64>, Str
     Ok(Some(ms))
 }
 
-/// Puts the session's timeout back after a lifted statement. A failure is
-/// logged, not the statement's: it has run.
-async fn restore_timeout(session: &mut Session, ms: u64) {
+/// Puts the session's timeout back after a lifted statement and reads it
+/// back from the server. False when that cannot be confirmed: the caller
+/// marks the timeout unsure, and the statement that already ran still
+/// reports its own outcome.
+async fn restore_timeout(session: &mut Session, ms: u64) -> bool {
     if let Err(e) = set_statement_timeout(session, ms).await {
         tracing::warn!(
             component = "pg",
             error = %e.title,
             "could not restore statement_timeout after a run without timeout"
         );
+        return false;
     }
+    match effective_timeout_ms(session).await {
+        Some(now) if now == ms => true,
+        other => {
+            tracing::warn!(
+                component = "pg",
+                expected_ms = ms,
+                read_back = ?other,
+                "statement_timeout did not read back as restored"
+            );
+            false
+        }
+    }
+}
+
+/// The session's statement timeout as the server reports it, in ms.
+async fn effective_timeout_ms(session: &mut Session) -> Option<u64> {
+    let sink = FirstInt::default();
+    let request = QueryRequest {
+        execution_id: ExecutionId::new(),
+        sql: "SELECT setting::int8 FROM pg_settings WHERE name = 'statement_timeout'".into(),
+        params: vec![],
+        row_limit: 1,
+    };
+    session.execute(request, &sink).await.ok()?;
+    let v = *sink.0.lock().ok()?;
+    v.and_then(|n| u64::try_from(n).ok())
+}
+
+/// The first integer cell of a result.
+#[derive(Default)]
+struct FirstInt(StdMutex<Option<i64>>);
+
+#[async_trait::async_trait]
+impl BatchSink for FirstInt {
+    async fn deliver(&self, batch: RowBatch) -> Result<(), Box<DriverError>> {
+        if let Some(tuplenest_driver_api::CellValue::Int(n)) =
+            batch.rows.first().and_then(|r| r.first())
+        {
+            if let Ok(mut v) = self.0.lock() {
+                v.get_or_insert(*n);
+            }
+        }
+        Ok(())
+    }
+}
+
+/*
+ * Before a statement, when an earlier "Run without timeout" could not
+ * confirm the restore: re-apply the session's timeout and read it back.
+ * Until that succeeds nothing runs but a ROLLBACK (inside a failed
+ * transaction the SET itself is refused, and the ROLLBACK is what lets it
+ * through). Never fails the statement that already ran.
+ */
+async fn ensure_timeout(state: &PgState, session: &mut Session, sql: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if !state.timeout_unsure.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let ms = state
+        .session_timeout
+        .lock()
+        .map(|t| t.ms)
+        .unwrap_or_default();
+    if restore_timeout(session, ms).await {
+        state.timeout_unsure.store(false, Ordering::SeqCst);
+        return Ok(());
+    }
+    if is_rollback(sql) {
+        return Ok(());
+    }
+    Err(format!(
+        "Not run: this connection's statement timeout ({ms} ms) could not be restored after a \
+         run without timeout, and nothing runs without a known limit. If a transaction has \
+         failed, roll it back; otherwise reconnect."
+    ))
+}
+
+/// BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, SAVEPOINT,
+/// RELEASE or PREPARE TRANSACTION, after comments.
+fn is_transaction_control(sql: &str) -> bool {
+    let masked = crate::guard::mask_literals(sql);
+    let mut words = masked.split_whitespace().map(|w| w.to_ascii_lowercase());
+    match words.next().as_deref().map(|w| w.trim_end_matches(';')) {
+        Some(
+            "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release",
+        ) => true,
+        Some("prepare") => words.next().as_deref() == Some("transaction"),
+        _ => false,
+    }
+}
+
+/// A ROLLBACK or ABORT of the whole transaction (not ROLLBACK TO).
+fn is_rollback(sql: &str) -> bool {
+    let masked = crate::guard::mask_literals(sql);
+    let words: Vec<String> = masked
+        .split_whitespace()
+        .take(3)
+        .map(|w| w.trim_end_matches(';').to_ascii_lowercase())
+        .collect();
+    matches!(
+        words.first().map(String::as_str),
+        Some("rollback" | "abort")
+    ) && !words.iter().skip(1).any(|w| w == "to" || w == "prepared")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2785,14 +2909,19 @@ async fn run_query(
         .lock()
         .map(|t| t.clone())
         .unwrap_or_default();
+    ensure_timeout(state, session, &sql).await?;
     let lifted = if no_timeout {
-        lift_timeout(session, timeout.ms).await?
+        lift_timeout(session, timeout.ms, &sql).await?
     } else {
         None
     };
     if let Err(e) = audit_if_audited(app, state, &sql).await {
         if let Some(ms) = lifted {
-            restore_timeout(session, ms).await;
+            if !restore_timeout(session, ms).await {
+                state
+                    .timeout_unsure
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         return Err(e);
     }
@@ -2817,8 +2946,11 @@ async fn run_query(
     if let Some(ms) = lifted {
         // A session that has gone is dropped below; there is nothing to set.
         let gone = matches!(&outcome, Err(e) if matches!(e.category, tuplenest_driver_api::ErrorCategory::Network));
-        if !gone {
-            restore_timeout(session, ms).await;
+        if !gone && !restore_timeout(session, ms).await {
+            // The statement's own outcome stands; the next one re-checks.
+            state
+                .timeout_unsure
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
     let summary = match outcome {
@@ -3029,6 +3161,7 @@ pub async fn pg_dry_run(
             &tuplenest_driver_api::dry_run::read_only_refusal(),
         ));
     }
+    ensure_timeout(&state, session, &sql).await?;
     audit_if_audited(&app, &state, &crate::guard::dry_run_record(&sql)).await?;
 
     let sink = StoreSink::new(Some(&state.result), DRY_RUN_ROW_CAP);
@@ -4255,9 +4388,10 @@ mod tests {
             tuplenest_driver_api::ErrorCategory::StatementTimeout
         );
 
-        assert_eq!(lift_timeout(&mut session, 200).await, Ok(Some(200)));
+        assert_eq!(lift_timeout(&mut session, 200, sleep).await, Ok(Some(200)));
         first_text(&mut session, sleep).await.unwrap();
-        restore_timeout(&mut session, 200).await;
+        // Restored and read back from the server.
+        assert!(restore_timeout(&mut session, 200).await);
         assert_eq!(
             first_text(&mut session, "SHOW statement_timeout")
                 .await
@@ -4270,12 +4404,34 @@ mod tests {
         // A failed statement inside a transaction: the SET that puts the
         // timeout back is refused, and the ROLLBACK restores it instead.
         first_text(&mut session, "BEGIN").await.unwrap();
-        assert_eq!(lift_timeout(&mut session, 200).await, Ok(Some(200)));
-        assert!(first_text(&mut session, "SELECT (1 / 0)::text")
+        let fails = "SELECT (1 / 0)::text";
+        assert_eq!(lift_timeout(&mut session, 200, fails).await, Ok(Some(200)));
+        assert!(first_text(&mut session, fails).await.is_err());
+        // The restore cannot be confirmed in the failed transaction...
+        assert!(!restore_timeout(&mut session, 200).await);
+        // ...so the session is unsure: nothing but a ROLLBACK runs.
+        let state = empty_state();
+        state
+            .timeout_unsure
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *state.session_timeout.lock().unwrap() = SessionTimeout {
+            ms: 200,
+            ..Default::default()
+        };
+        let refused = ensure_timeout(&state, &mut session, "SELECT 1").await;
+        assert!(refused.unwrap_err().contains("could not be restored"));
+        assert!(ensure_timeout(&state, &mut session, "ROLLBACK")
             .await
-            .is_err());
-        restore_timeout(&mut session, 200).await;
+            .is_ok());
         first_text(&mut session, "ROLLBACK").await.unwrap();
+        // Back outside the transaction the next statement re-applies and
+        // confirms it, and the session is sure again.
+        assert!(ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .is_ok());
+        assert!(!state
+            .timeout_unsure
+            .load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(
             first_text(&mut session, "SHOW statement_timeout")
                 .await
@@ -4285,7 +4441,13 @@ mod tests {
         );
 
         // A session without a timeout has nothing to lift, and is not sent a SET.
-        assert_eq!(lift_timeout(&mut session, 0).await, Ok(None));
+        assert_eq!(lift_timeout(&mut session, 0, sleep).await, Ok(None));
+        // A statement that opens or ends a transaction is not lifted: its
+        // restore would land on the other side of the boundary.
+        assert!(lift_timeout(&mut session, 200, "begin").await.is_err());
+        assert!(lift_timeout(&mut session, 200, "/* x */ COMMIT;")
+            .await
+            .is_err());
     }
 
     /// When the server session `pid` started, as the monitor reports it.
@@ -4679,6 +4841,36 @@ mod tests {
         file.engine = Some("sqlite".into());
         let (_, t) = with_timeout_default(&on, file);
         assert_eq!((t.ms, t.sqlite), (60_000, true));
+    }
+
+    #[test]
+    fn transaction_control_and_rollback_are_recognised_after_comments() {
+        for sql in [
+            "BEGIN",
+            "begin;",
+            "-- c\nSTART TRANSACTION",
+            "COMMIT",
+            "end",
+            "ROLLBACK",
+            "abort",
+            "SAVEPOINT a",
+            "RELEASE a",
+            "PREPARE TRANSACTION 'x'",
+        ] {
+            assert!(is_transaction_control(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 1",
+            "PREPARE p AS SELECT 1",
+            "UPDATE t SET begin = 1",
+        ] {
+            assert!(!is_transaction_control(sql), "{sql}");
+        }
+        assert!(is_rollback("rollback;"));
+        assert!(is_rollback("/* x */ ABORT"));
+        assert!(!is_rollback("ROLLBACK TO SAVEPOINT a"));
+        assert!(!is_rollback("ROLLBACK PREPARED 'x'"));
+        assert!(!is_rollback("SELECT 1"));
     }
 
     #[test]
