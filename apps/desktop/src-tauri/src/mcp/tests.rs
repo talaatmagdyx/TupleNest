@@ -1907,18 +1907,34 @@ async fn live_soak() {
     while started.elapsed().as_secs() < secs {
         let mut s = connect().await;
         let mut ok = true;
+        // Name the step that failed, so a failure can be classified.
+        macro_rules! step {
+            ($name:expr, $e:expr) => {{
+                let good: bool = $e;
+                if !good {
+                    println!(
+                        "SOAK fail step={} t={}s",
+                        $name,
+                        started.elapsed().as_secs()
+                    );
+                }
+                ok &= good;
+            }};
+        }
         // A read into a store small enough to spill to a temp file.
         let store = Rows(StdMutex::new(
             tuplenest_result_stream::RowStore::new(20_000).with_layout(16 * 1024, 64 * 1024),
         ));
-        ok &= s
-            .execute(
+        step!(
+            "read",
+            s.execute(
                 req("SELECT * FROM generate_series(1, 20000) g, md5(g::text) m"),
                 &store,
             )
             .await
-            .is_ok();
-        ok &= store.0.lock().unwrap().spilled();
+            .is_ok()
+        );
+        step!("spilled", store.0.lock().unwrap().spilled());
         drop(store);
         // Cancel a slow statement.
         let cancel = s.cancel_handle();
@@ -1926,27 +1942,39 @@ async fn live_soak() {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let _ = cancel.cancel().await;
         });
-        ok &= s.execute(req("SELECT pg_sleep(5)"), &Null).await.is_err();
+        step!(
+            "cancel",
+            s.execute(req("SELECT pg_sleep(5)"), &Null).await.is_err()
+        );
         let _ = killer.await;
         // Transactions, rolled back and committed.
         for commit in [false, true] {
-            ok &= s.begin(Default::default()).await.is_ok();
-            ok &= s
-                .execute(req("INSERT INTO tn_soak (v) VALUES (1)"), &Null)
-                .await
-                .is_ok();
-            ok &= if commit {
-                s.commit().await
-            } else {
-                s.rollback().await
-            }
-            .is_ok();
+            step!("begin", s.begin(Default::default()).await.is_ok());
+            step!(
+                "insert",
+                s.execute(req("INSERT INTO tn_soak (v) VALUES (1)"), &Null)
+                    .await
+                    .is_ok()
+            );
+            step!(
+                "end-tx",
+                if commit {
+                    s.commit().await
+                } else {
+                    s.rollback().await
+                }
+                .is_ok()
+            );
         }
-        ok &= s.execute(req("DELETE FROM tn_soak"), &Null).await.is_ok();
+        step!(
+            "delete",
+            s.execute(req("DELETE FROM tn_soak"), &Null).await.is_ok()
+        );
         // A dry run.
         let sql = "UPDATE tn_soak SET v = v + 1";
-        ok &= s
-            .dry_run(
+        step!(
+            "dry-run",
+            s.dry_run(
                 DryRunRequest {
                     query: req(sql),
                     verb: DmlVerb::Update,
@@ -1955,15 +1983,21 @@ async fn live_soak() {
                 &Null,
             )
             .await
-            .is_ok();
+            .is_ok()
+        );
         // Catalog.
-        ok &= s.metadata(MetadataRequest::ListSchemas).await.is_ok();
-        ok &= s
-            .metadata(MetadataRequest::ListObjects {
+        step!(
+            "list-schemas",
+            s.metadata(MetadataRequest::ListSchemas).await.is_ok()
+        );
+        step!(
+            "list-objects",
+            s.metadata(MetadataRequest::ListObjects {
                 schema: "public".into(),
             })
             .await
-            .is_ok();
+            .is_ok()
+        );
         drop(s);
         // MCP.
         for (tool, args) in [
@@ -1978,7 +2012,7 @@ async fn live_soak() {
             ),
         ] {
             let (_, err) = call(&mut mcp, tool, args).await;
-            ok &= !err;
+            step!(tool, !err);
         }
         iters += 1;
         if !ok {
