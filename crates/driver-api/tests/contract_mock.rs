@@ -148,6 +148,7 @@ impl DatabaseSession for MockSession {
             more_rows: false,
             duration_ms: 1,
             messages: vec![],
+            cells_truncated: 0,
         })
     }
 

@@ -106,6 +106,12 @@ pub struct RowStore {
     /// Set by the first refusal. From then on nothing is stored, so the kept
     /// rows are always a prefix of the stream — "the first N of M".
     full: bool,
+    /// Set when a block could not be written to the spill file. That block
+    /// stays in RAM (its rows were already accepted), and the store takes no
+    /// more rows, so a failing disk cannot make RAM grow without bound.
+    spill_failed: bool,
+    #[cfg(test)]
+    fail_spill: bool,
 
     block_bytes: usize,
     ram_limit: usize,
@@ -152,6 +158,9 @@ impl RowStore {
             bytes: 0,
             total_seen: 0,
             full: false,
+            spill_failed: false,
+            #[cfg(test)]
+            fail_spill: false,
             block_bytes: DEFAULT_BLOCK_BYTES,
             ram_limit: DEFAULT_RAM_BYTES,
             ends: Vec::new(),
@@ -255,6 +264,12 @@ impl RowStore {
     /// True when at least one row was counted but not stored.
     pub fn truncated(&self) -> bool {
         self.total_seen > self.ends.len() as u64
+    }
+
+    /// True when the disk refused a block: the store stopped taking rows
+    /// there, so what it holds is a partial result.
+    pub fn spill_failed(&self) -> bool {
+        self.spill_failed
     }
 
     /// Compressed bytes held in RAM.
@@ -455,15 +470,23 @@ impl RowStore {
             self.scratch.reserve(more);
         }
         let len = self.scratch.len();
-        let place = if self.ram_bytes + len > self.ram_limit {
-            self.spill().ok()
+        let spilled = if self.ram_bytes + len > self.ram_limit {
+            match self.spill() {
+                Ok(place) => Some(place),
+                Err(_) => {
+                    // Disk full, no temp directory. Keep this block in RAM —
+                    // its rows were already accepted — but take no more, so
+                    // RAM holds at most one block past the threshold. The
+                    // caller reports it through `spill_failed()`.
+                    self.spill_failed = true;
+                    self.full = true;
+                    None
+                }
+            }
         } else {
             None
-        }
-        .unwrap_or_else(|| {
-            // Under the threshold — or the disk refused the write (full, no
-            // temp directory). Keeping the block in RAM then is better than
-            // losing rows the store has already said it holds.
+        };
+        let place = spilled.unwrap_or_else(|| {
             self.ram_bytes += len;
             Place::Ram(Box::from(&self.scratch[..]))
         });
@@ -485,6 +508,13 @@ impl RowStore {
 
     /// Appends `scratch` to the spill file, creating it on first use.
     fn spill(&mut self) -> io::Result<Place> {
+        #[cfg(test)]
+        if self.fail_spill {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "test: disk full",
+            ));
+        }
         let file = match &mut self.file {
             Some(file) => file,
             empty => empty.insert(tempfile::tempfile()?),
@@ -632,6 +662,35 @@ mod block_tests {
             assert!(store.push(&row(i)));
         }
         store
+    }
+
+    #[test]
+    fn a_failed_spill_stops_the_store_instead_of_growing_ram() {
+        let mut store = RowStore::new(usize::MAX).with_layout(256, 2_048);
+        store.fail_spill = true;
+        let mut accepted = 0;
+        for i in 0..10_000 {
+            if store.push(&row(i)) {
+                accepted += 1;
+            }
+        }
+        store.shrink_to_fit();
+        assert!(store.spill_failed());
+        assert!(store.is_full());
+        assert!(store.truncated());
+        assert!(!store.spilled());
+        assert_eq!(store.total_seen(), 10_000);
+        assert!(accepted < 10_000);
+        // Past the threshold by at most the one block the disk refused.
+        assert!(
+            store.ram_bytes() <= 2_048 + 256 + 64,
+            "{}",
+            store.ram_bytes()
+        );
+        // What it kept is the first rows, whole.
+        let kept: Vec<String> = (0..store.stored()).map(row).collect();
+        let window = store.window(0, usize::MAX).unwrap();
+        assert_eq!(window.iter().collect::<Vec<_>>(), kept);
     }
 
     #[test]

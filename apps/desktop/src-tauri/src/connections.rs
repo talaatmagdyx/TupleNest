@@ -344,6 +344,7 @@ pub fn connection_save(
             );
         }
     }
+    let existing_key = existing.as_ref().map(crate::pg::record_cache_key);
     let existing_ref = existing.and_then(|c| c.secret_ref);
     let existing_passphrase = existing_ssh
         .as_ref()
@@ -426,6 +427,12 @@ pub fn connection_save(
     {
         pg.bind_secret(k);
     }
+    // Retagged while connected: the live session takes the new environment
+    // now, not at the next connect, and loses every confirmation it held.
+    pg.retag_if_connected(
+        &[Some(crate::pg::record_cache_key(&record)), existing_key],
+        record.environment.clone(),
+    );
     tracing::info!(component = "connections", id = %record.id, "profile saved");
     Ok(record)
 }

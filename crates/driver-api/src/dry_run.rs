@@ -112,15 +112,14 @@ pub fn not_rolled_back(scope: DryRunScope, cause: &DriverError) -> DriverError {
     e
 }
 
+/// The title of `unresolved_refusal`.
+pub const UNRESOLVED_TITLE: &str = "Roll back first: the last dry run was not rolled back";
+
 /// The refusal while a dry run's rollback is unconfirmed: the session holds
 /// the dry run's changes in an open transaction, and nothing may run in it,
 /// above all a COMMIT, until a ROLLBACK or a reconnect ends it.
 pub fn unresolved_refusal() -> DriverError {
-    DriverError::new(
-        crate::ErrorCategory::Authorization,
-        "Roll back first: the last dry run was not rolled back",
-    )
-    .with_explanation(
+    DriverError::new(crate::ErrorCategory::Authorization, UNRESOLVED_TITLE).with_explanation(
         "Its changes are still in an open transaction on this connection. Until that \
          transaction is rolled back (Rollback, or a ROLLBACK statement) or the connection \
          is closed, nothing else runs on it, and Commit is refused. Nothing was run.",

@@ -108,7 +108,10 @@ export const PLAN_RESULT: QueryResult = {
   rows: [[JSON.stringify(PLAN)]],
 } as unknown as QueryResult;
 
-const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> => ({
+const defaults = (): Record<
+  string,
+  (args: Record<string, unknown>) => unknown
+> => ({
   app_get_info: () => ({ version: "0.1.0", os: "macos" }),
   // The first-run tour counts as done, so it does not cover every App test;
   // App.pages.test.tsx turns it back on.
@@ -117,7 +120,11 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   // Nothing saved from a last session, so every App test starts on the
   // pristine tab; App.restore.test.tsx gives it tabs to reopen.
   open_tabs_load: () => null,
-  open_tabs_save: (a) => ({ saved: true, kept: (a.snapshot as { tabs: unknown[] }).tabs.length, dropped: 0 }),
+  open_tabs_save: (a) => ({
+    saved: true,
+    kept: (a.snapshot as { tabs: unknown[] }).tabs.length,
+    dropped: 0,
+  }),
   restore_tabs_get: () => true,
   restore_tabs_set: () => undefined,
   connection_list: () => [CONNECTION, PROD],
@@ -144,6 +151,9 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   export_abort: () => undefined,
   pg_connect: () => undefined,
   pg_disconnect: () => undefined,
+  // The core's confirmation for a statement that asks first: a token. The
+  // fake core does not enforce it; tests of the policy say what they need.
+  pg_approve: () => "approval",
   pg_begin: () => undefined,
   pg_in_transaction: () => false,
   pg_commit: () => undefined,
@@ -167,7 +177,11 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   }),
   pg_admin_backend: () => true,
   audit_list: () => [],
-  mcp_info: () => ({ command: "/Applications/TupleNest.app/Contents/MacOS/tuplenest-desktop", args: ["mcp"], config: "{}" }),
+  mcp_info: () => ({
+    command: "/Applications/TupleNest.app/Contents/MacOS/tuplenest-desktop",
+    args: ["mcp"],
+    config: "{}",
+  }),
   mcp_access_list: () => [],
   mcp_access_set: () => undefined,
   // A detached run is EXPLAIN's: its rows come back inline and the stored
@@ -175,13 +189,19 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   pg_query: (a) => (a.detached ? PLAN_RESULT : RESULT),
   pg_rows: () => ROWS,
   // The backend formats and writes the page itself; it says how many rows.
-  export_result_page: (a) => Math.max(0, Math.min(a.limit as number, (a.total as number) - (a.offset as number))),
+  export_result_page: (a) =>
+    Math.max(
+      0,
+      Math.min(a.limit as number, (a.total as number) - (a.offset as number)),
+    ),
   // The backend writes the clipboard itself and answers with the row count.
   copy_result_text: (a) => Math.min(a.limit as number, ROWS.length),
   // ROWS summed the way pg.rs `chart` does: label column 0, value column 1.
   pg_chart: () => ({
     rows: ROWS.length,
-    bars: ROWS.map(([label, v]) => ({ label, v })).sort((a, b) => (b.v as number) - (a.v as number)),
+    bars: ROWS.map(([label, v]) => ({ label, v })).sort(
+      (a, b) => (b.v as number) - (a.v as number),
+    ),
   }),
   pg_test: () => ({
     stages: [{ name: "dns", passed: true, ms: 1, detail: "" }],
@@ -189,9 +209,18 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   }),
   // The assistant, unconfigured: no provider, so the panel shows its empty
   // state. Tests that ask it something install their own handlers.
-  assistant_models: () => ({ options: [], defaultProvider: null, defaultModel: null, ollamaError: null }),
+  assistant_models: () => ({
+    options: [],
+    defaultProvider: null,
+    defaultModel: null,
+    ollamaError: null,
+  }),
   assistant_ollama_test: () => [],
-  assistant_claude_code_status: () => ({ path: null, version: null, error: "Claude Code was not found on this computer." }),
+  assistant_claude_code_status: () => ({
+    path: null,
+    version: null,
+    error: "Claude Code was not found on this computer.",
+  }),
   assistant_settings_get: () => ({
     anthropicConfigured: false,
     ollamaEnabled: false,
@@ -208,27 +237,59 @@ const defaults = (): Record<string, (args: Record<string, unknown>) => unknown> 
   dashboard_list: () => [],
   notebook_list: () => [],
   backup_list: () => [],
-  backup_tools: () => ({ pgDump: "/usr/bin/pg_dump", pgRestore: "/usr/bin/pg_restore", configured: null }),
+  backup_tools: () => ({
+    pgDump: "/usr/bin/pg_dump",
+    pgRestore: "/usr/bin/pg_restore",
+    configured: null,
+  }),
   pg_metadata: (a) => metadata(a),
-  pg_metadata_cached: (a) => metadata((a.request ?? {}) as Record<string, unknown>),
+  pg_metadata_cached: (a) =>
+    metadata((a.request ?? {}) as Record<string, unknown>),
 });
 
 function metadata(a: Record<string, unknown>): unknown {
   const req = (a.request ?? a) as Record<string, unknown>;
   switch (req.kind) {
     case "server_info":
-      return { payload: { version: "PostgreSQL 18.0 on aarch64-apple-darwin" }, cached: false };
+      return {
+        payload: { version: "PostgreSQL 18.0 on aarch64-apple-darwin" },
+        cached: false,
+      };
     case "list_schemas":
       return { payload: ["public"], cached: false };
     case "list_objects":
-      return { payload: [{ name: "users", kind: "table", isPartitioned: false, partitionCount: 0 }], cached: false };
+      return {
+        payload: [
+          {
+            name: "users",
+            kind: "table",
+            isPartitioned: false,
+            partitionCount: 0,
+          },
+        ],
+        cached: false,
+      };
     case "describe_object":
       return {
-        payload: { columns: [{ name: "id", dbType: "int4", nullable: false, isPrimaryKey: true }] },
+        payload: {
+          columns: [
+            { name: "id", dbType: "int4", nullable: false, isPrimaryKey: true },
+          ],
+        },
         cached: false,
       };
     case "list_indexes":
-      return { payload: [{ name: "users_pkey", definition: "", isUnique: true, isPrimary: true }], cached: false };
+      return {
+        payload: [
+          {
+            name: "users_pkey",
+            definition: "",
+            isUnique: true,
+            isPrimary: true,
+          },
+        ],
+        cached: false,
+      };
     case "list_constraints":
       return { payload: [], cached: false };
     case "list_partitions":
@@ -247,7 +308,10 @@ export function backend(): Backend {
   const handlers = defaults();
   const log: { cmd: string; args: Record<string, unknown> }[] = [];
 
-  vi.mocked(invoke).mockImplementation((async (cmd: string, rawArgs?: unknown) => {
+  vi.mocked(invoke).mockImplementation((async (
+    cmd: string,
+    rawArgs?: unknown,
+  ) => {
     const args = (rawArgs ?? {}) as Record<string, unknown>;
     log.push({ cmd, args });
     const h = handlers[cmd];

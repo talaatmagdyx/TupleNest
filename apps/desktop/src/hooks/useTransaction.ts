@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { activeTabOwner, tabOwner } from "../lib/exec";
 import { serverInTransaction } from "../lib/tx";
 
 export type TxOutcome = { ok: true } | { ok: false; message: string };
@@ -13,8 +14,9 @@ export type Transaction = {
    *  ownership below. Null when no transaction is open. */
   owner: { tabId: string; tabName: string } | null;
   begin: (owner: { tabId: string; tabName: string }) => Promise<TxOutcome>;
-  commit: () => Promise<TxOutcome>;
-  rollback: () => Promise<TxOutcome>;
+  /** `as`: the owner id to act for; the active tab when not given. */
+  commit: (as?: string) => Promise<TxOutcome>;
+  rollback: (as?: string) => Promise<TxOutcome>;
   /** Session gone — the transaction went with it, whatever we thought. */
   forget: () => void;
   /** The server says a transaction is open that the flag did not know of
@@ -52,12 +54,14 @@ export type Transaction = {
 export function useTransaction(): Transaction {
   const [inTx, setInTx] = useState(false);
   const [openSince, setOpenSince] = useState<number | null>(null);
-  const [owner, setOwner] = useState<{ tabId: string; tabName: string } | null>(null);
+  const [owner, setOwner] = useState<{ tabId: string; tabName: string } | null>(
+    null,
+  );
 
   const begin = useCallback(
     async (o: { tabId: string; tabName: string }): Promise<TxOutcome> => {
       try {
-        await invoke("pg_begin");
+        await invoke("pg_begin", { owner: tabOwner(o.tabId) });
         setInTx(true);
         setOpenSince(Date.now());
         setOwner(o);
@@ -71,30 +75,38 @@ export function useTransaction(): Transaction {
     [],
   );
 
-  const end = useCallback(async (cmd: "pg_commit" | "pg_rollback"): Promise<TxOutcome> => {
-    try {
-      await invoke(cmd);
-      setInTx(false);
-      setOpenSince(null);
-      setOwner(null);
-      return { ok: true };
-    } catch (e) {
-      // A COMMIT that failed did not commit — but it usually did *end* the
-      // transaction: the server rolls it back. Keeping `inTx` set then showed a
-      // transaction that no longer existed, and Commit and Rollback both kept
-      // failing. Ask the server. If it cannot say, keep the flag: believing a
-      // transaction is open when it is not is the safe mistake.
-      if (!(await serverInTransaction())) {
+  const end = useCallback(
+    async (
+      cmd: "pg_commit" | "pg_rollback",
+      as?: string,
+    ): Promise<TxOutcome> => {
+      try {
+        // Whoever asks: the active tab, unless the caller speaks for the
+        // transaction's own tab (closing the window, disconnecting).
+        await invoke(cmd, { owner: as ?? activeTabOwner() });
         setInTx(false);
         setOpenSince(null);
         setOwner(null);
+        return { ok: true };
+      } catch (e) {
+        // A COMMIT that failed did not commit — but it usually did *end* the
+        // transaction: the server rolls it back. Keeping `inTx` set then showed a
+        // transaction that no longer existed, and Commit and Rollback both kept
+        // failing. Ask the server. If it cannot say, keep the flag: believing a
+        // transaction is open when it is not is the safe mistake.
+        if (!(await serverInTransaction())) {
+          setInTx(false);
+          setOpenSince(null);
+          setOwner(null);
+        }
+        return { ok: false, message: String(e) };
       }
-      return { ok: false, message: String(e) };
-    }
-  }, []);
+    },
+    [],
+  );
 
-  const commit = useCallback(() => end("pg_commit"), [end]);
-  const rollback = useCallback(() => end("pg_rollback"), [end]);
+  const commit = useCallback((as?: string) => end("pg_commit", as), [end]);
+  const rollback = useCallback((as?: string) => end("pg_rollback", as), [end]);
 
   const forget = useCallback(() => {
     setInTx(false);

@@ -16,6 +16,9 @@ export type CellResult = {
   rows: unknown[][];
   /** More rows than were kept. */
   truncated?: boolean;
+  /** Values too large to keep whole: their text is a cut preview, not the
+   *  data. Absent means 0. */
+  cellsTruncated?: number;
   rowsAffected?: number | null;
   /** ISO time of the run. */
   ranAt: string;
@@ -54,6 +57,7 @@ function table(r: CellResult): string {
   const rule = `| ${r.columns.map(() => "---").join(" | ")} |`;
   const body = r.rows.map((row) => `| ${row.map((v) => mdCell(cellText(v))).join(" | ")} |`);
   const more = r.truncated ? [``, `_first ${r.rows.length} rows_`] : [];
+  if (r.cellsTruncated) more.push(``, `_${r.cellsTruncated} values cut for display; not the full data_`);
   return [head, rule, ...body, ...more].join("\n");
 }
 

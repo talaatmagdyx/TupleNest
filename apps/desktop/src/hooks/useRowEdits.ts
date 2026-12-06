@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { activeTabOwner, approve } from "../lib/exec";
 import { serverInTransaction } from "../lib/tx";
 import type { QueryResult } from "../ipc/types";
 import { buildStatements, type CellEdit, type EditTarget } from "../lib/dml";
@@ -30,7 +31,10 @@ export type RowEdits = {
   setReviewOpen: (v: boolean) => void;
   applying: boolean;
   applyError: string | null;
-  apply: (args: { target: EditTarget | null; inTx: boolean }) => Promise<ApplyOutcome>;
+  apply: (args: {
+    target: EditTarget | null;
+    inTx: boolean;
+  }) => Promise<ApplyOutcome>;
 };
 
 /**
@@ -77,7 +81,9 @@ export function useRowEdits(epoch: number): RowEdits {
 
   const stage = useCallback((e: CellEdit) => {
     setEdits((list) => {
-      const i = list.findIndex((x) => x.rowKey === e.rowKey && x.column === e.column);
+      const i = list.findIndex(
+        (x) => x.rowKey === e.rowKey && x.column === e.column,
+      );
       if (i === -1) return [...list, e];
       const next = [...list];
       next[i] = e;
@@ -92,13 +98,22 @@ export function useRowEdits(epoch: number): RowEdits {
   }, []);
 
   const apply = useCallback(
-    async ({ target, inTx }: { target: EditTarget | null; inTx: boolean }): Promise<ApplyOutcome> => {
+    async ({
+      target,
+      inTx,
+    }: {
+      target: EditTarget | null;
+      inTx: boolean;
+    }): Promise<ApplyOutcome> => {
       if (!target || edits.length === 0) return { kind: "noop" };
       setApplying(true);
       setApplyError(null);
       const statements = buildStatements(target, edits);
       // `inTx` misses a BEGIN typed in the editor; the server does not.
       const joinExisting = inTx || (await serverInTransaction());
+      // The tab that applies them; read once, so a tab switch midway does not
+      // change who is acting.
+      const owner = activeTabOwner();
       try {
         if (joinExisting) {
           // Inside the user's transaction we cannot BEGIN, and we must not
@@ -108,12 +123,24 @@ export function useRowEdits(epoch: number): RowEdits {
           // a failure on statement 2 would leave statement 1 applied inside
           // their transaction, which is the partial write the review flow
           // exists to prevent.
-          await invoke("pg_query", { sql: `SAVEPOINT ${SAVEPOINT}`, params: [] });
+          await invoke("pg_query", {
+            sql: `SAVEPOINT ${SAVEPOINT}`,
+            params: [],
+            owner,
+          });
         } else {
-          await invoke("pg_begin");
+          await invoke("pg_begin", { owner });
         }
         for (const st of statements) {
-          const res = await invoke<QueryResult>("pg_query", { sql: st.sql, params: st.params });
+          // The review the user just confirmed is the confirmation: the core
+          // takes one per statement, for exactly that statement.
+          const approval = await approve(st.sql, st.params);
+          const res = await invoke<QueryResult>("pg_query", {
+            sql: st.sql,
+            params: st.params,
+            approval,
+            owner,
+          });
           /*
            * Check what the server actually did, rather than inferring success
            * from "pg_query did not throw".
@@ -147,20 +174,24 @@ export function useRowEdits(epoch: number): RowEdits {
             throw new Error(
               n === 0
                 ? "This row changed since you loaded it — another session edited or deleted it" +
-                  (target.resolvedFrom
-                    ? `, or ${target.resolvedFrom} does not mean ${target.schema}.${target.table} on this ` +
-                      "session (its search_path points elsewhere; name the schema in the query). "
-                    : ". ") +
-                  "Nothing was written and your edits are still here. Re-run the query to see " +
-                  "the current values, then decide."
+                    (target.resolvedFrom
+                      ? `, or ${target.resolvedFrom} does not mean ${target.schema}.${target.table} on this ` +
+                        "session (its search_path points elsewhere; name the schema in the query). "
+                      : ". ") +
+                    "Nothing was written and your edits are still here. Re-run the query to see " +
+                    "the current values, then decide."
                 : `Expected to change 1 row but matched ${n}. Nothing was written.`,
             );
           }
         }
         if (joinExisting) {
-          await invoke("pg_query", { sql: `RELEASE SAVEPOINT ${SAVEPOINT}`, params: [] });
+          await invoke("pg_query", {
+            sql: `RELEASE SAVEPOINT ${SAVEPOINT}`,
+            params: [],
+            owner,
+          });
         } else {
-          await invoke("pg_commit");
+          await invoke("pg_commit", { owner });
         }
         setEdits([]);
         setReviewOpen(false);
@@ -175,7 +206,10 @@ export function useRowEdits(epoch: number): RowEdits {
         // edits; leaving our half-applied statements in it would be worse.
         try {
           await invoke(joinExisting ? "pg_query" : "pg_rollback", {
-            ...(joinExisting ? { sql: `ROLLBACK TO SAVEPOINT ${SAVEPOINT}`, params: [] } : {}),
+            ...(joinExisting
+              ? { sql: `ROLLBACK TO SAVEPOINT ${SAVEPOINT}`, params: [] }
+              : {}),
+            owner,
           });
         } catch {
           // The session may already be gone, which is how we got here. The
@@ -189,5 +223,14 @@ export function useRowEdits(epoch: number): RowEdits {
     [edits],
   );
 
-  return { edits, stage, discard, reviewOpen, setReviewOpen, applying, applyError, apply };
+  return {
+    edits,
+    stage,
+    discard,
+    reviewOpen,
+    setReviewOpen,
+    applying,
+    applyError,
+    apply,
+  };
 }

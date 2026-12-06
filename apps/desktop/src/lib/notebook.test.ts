@@ -23,6 +23,16 @@ describe("notebook", () => {
     expect(a.id).not.toBe(b.id);
   });
 
+  it("says in the export when values were cut for display", () => {
+    const nb: Notebook = {
+      id: "n2",
+      name: "Big",
+      connectionId: null,
+      cells: [{ id: "s", kind: "sql", sql: "select body from docs", result: { ...result, cellsTruncated: 2 } }],
+    };
+    expect(notebookMarkdown(nb)).toContain("_2 values cut for display; not the full data_");
+  });
+
   it("exports text, SQL with its result, and charts as Markdown", () => {
     const nb: Notebook = {
       id: "n1",

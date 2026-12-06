@@ -14,6 +14,8 @@ type Session = {
   waitEvent: string | null;
   seconds: number | null;
   query: string | null;
+  /** When the server session started: with the pid, names the session. */
+  backendStart: number;
 };
 type Lock = {
   blockedPid: number;
@@ -78,10 +80,20 @@ export default function MonitorModal(p: {
     return () => clearInterval(id);
   }, [auto, refresh]);
 
-  const act = async (pid: number, terminate: boolean) => {
+  const act = async (s: Session, terminate: boolean, confirm?: string) => {
+    const pid = s.pid;
     try {
-      const ok = await invoke<boolean>("pg_admin_backend", { pid, terminate });
-      p.onToast(ok ? `${terminate ? "Terminated" : "Cancelled"} pid ${pid}` : `pid ${pid} not affected`);
+      const ok = await invoke<boolean>("pg_admin_backend", {
+        pid,
+        backendStart: s.backendStart,
+        terminate,
+        confirm: confirm ?? null,
+      });
+      p.onToast(
+        ok
+          ? `${terminate ? "Terminated" : "Cancelled"} pid ${pid}`
+          : `pid ${pid} not affected`,
+      );
       void refresh();
     } catch (e) {
       p.onToast(String(e).slice(0, 70));
@@ -90,7 +102,10 @@ export default function MonitorModal(p: {
 
   const hitRatio =
     data && data.db.blocksHit + data.db.blocksRead > 0
-      ? ((data.db.blocksHit / (data.db.blocksHit + data.db.blocksRead)) * 100).toFixed(1)
+      ? (
+          (data.db.blocksHit / (data.db.blocksHit + data.db.blocksRead)) *
+          100
+        ).toFixed(1)
       : "—";
 
   const stats: [string, string][] = data
@@ -109,8 +124,16 @@ export default function MonitorModal(p: {
       <div className="modal explain-modal" style={{ width: 900 }}>
         <ModalHead
           title={
-            <span style={{ display: "inline-flex", gap: 10, alignItems: "center" }}>
-              <span className="chip" style={{ color: "var(--tn-accent)", background: "var(--tn-as)" }}>
+            <span
+              style={{ display: "inline-flex", gap: 10, alignItems: "center" }}
+            >
+              <span
+                className="chip"
+                style={{
+                  color: "var(--tn-accent)",
+                  background: "var(--tn-as)",
+                }}
+              >
                 MONITOR
               </span>{" "}
               {/* The space is for the dialog's name ("MONITOR Server activity");
@@ -122,7 +145,10 @@ export default function MonitorModal(p: {
         />
         <div className="modal-body" style={{ maxHeight: "68vh" }}>
           {err && <div className="error-box">{err}</div>}
-          <div className="meta-grid" style={{ gridTemplateColumns: "repeat(6, 1fr)" }}>
+          <div
+            className="meta-grid"
+            style={{ gridTemplateColumns: "repeat(6, 1fr)" }}
+          >
             {stats.map(([l, v]) => (
               <div key={l} className="meta-cell">
                 <div className="ml">{l}</div>
@@ -136,15 +162,34 @@ export default function MonitorModal(p: {
               label="Activity views"
               idBase="monitor"
               tabs={[
-                ["sessions", `Sessions ${data ? `(${data.sessions.length})` : ""}`],
-                ["locks", `Blocking locks ${data ? `(${data.locks.length})` : ""}`],
+                [
+                  "sessions",
+                  `Sessions ${data ? `(${data.sessions.length})` : ""}`,
+                ],
+                [
+                  "locks",
+                  `Blocking locks ${data ? `(${data.locks.length})` : ""}`,
+                ],
               ]}
               active={tab}
               onSelect={setTab}
             />
             <div style={{ flex: 1 }} />
-            <label className="muted" style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 11.5 }}>
-              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> auto-refresh
+            <label
+              className="muted"
+              style={{
+                display: "inline-flex",
+                gap: 6,
+                alignItems: "center",
+                fontSize: 11.5,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={auto}
+                onChange={(e) => setAuto(e.target.checked)}
+              />{" "}
+              auto-refresh
             </label>
             <button className="btn" onClick={refresh}>
               Refresh
@@ -161,24 +206,51 @@ export default function MonitorModal(p: {
                 <span style={{ flex: 1 }}>query</span>
                 <span style={{ width: 120 }} />
               </div>
-              {data?.sessions.length === 0 && <div className="note muted" style={{ padding: 12 }}>No other sessions.</div>}
+              {data?.sessions.length === 0 && (
+                <div className="note muted" style={{ padding: 12 }}>
+                  No other sessions.
+                </div>
+              )}
               {data?.sessions.map((s) => (
                 <div key={s.pid} className="mon-row">
-                  <span style={{ width: 60 }} className="mono">{s.pid}</span>
+                  <span style={{ width: 60 }} className="mono">
+                    {s.pid}
+                  </span>
                   <span style={{ width: 90 }}>
-                    <span className={`state-badge ${s.state === "active" ? "act" : ""}`}>{s.state ?? "—"}</span>
+                    <span
+                      className={`state-badge ${s.state === "active" ? "act" : ""}`}
+                    >
+                      {s.state ?? "—"}
+                    </span>
                   </span>
                   <span style={{ width: 70 }} className="mono muted">
                     {s.seconds != null ? `${s.seconds}s` : "—"}
                   </span>
-                  <span style={{ width: 110 }} className="mono muted" title={`${s.waitType ?? ""}/${s.waitEvent ?? ""}`}>
+                  <span
+                    style={{ width: 110 }}
+                    className="mono muted"
+                    title={`${s.waitType ?? ""}/${s.waitEvent ?? ""}`}
+                  >
                     {s.waitEvent ?? "—"}
                   </span>
-                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} className="mono" title={s.query ?? ""}>
+                  <span
+                    style={{
+                      flex: 1,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                    className="mono"
+                    title={s.query ?? ""}
+                  >
                     {s.query || <em className="muted">idle</em>}
                   </span>
                   <span style={{ width: 120, display: "flex", gap: 6 }}>
-                    <button className="btn" style={{ height: 22, padding: "0 8px", fontSize: 11 }} onClick={() => act(s.pid, false)}>
+                    <button
+                      className="btn"
+                      style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                      onClick={() => act(s, false)}
+                    >
                       Cancel
                     </button>
                     {/* Cancel stops a query; Kill drops someone's whole
@@ -206,14 +278,28 @@ export default function MonitorModal(p: {
                 <span style={{ width: 140 }}>mode</span>
                 <span style={{ flex: 1 }}>object</span>
               </div>
-              {data?.locks.length === 0 && <div className="note muted" style={{ padding: 12 }}>No blocking locks — healthy.</div>}
+              {data?.locks.length === 0 && (
+                <div className="note muted" style={{ padding: 12 }}>
+                  No blocking locks — healthy.
+                </div>
+              )}
               {data?.locks.map((l, i) => (
                 <div key={i} className="mon-row">
-                  <span style={{ width: 80 }} className="mono">{l.blockedPid}</span>
-                  <span style={{ width: 120 }} className="muted">{l.blockedUser ?? "—"}</span>
-                  <span style={{ width: 120 }} className="mono">{l.lockType}</span>
-                  <span style={{ width: 140 }} className="mono muted">{l.mode ?? "—"}</span>
-                  <span style={{ flex: 1 }} className="mono">{l.object}</span>
+                  <span style={{ width: 80 }} className="mono">
+                    {l.blockedPid}
+                  </span>
+                  <span style={{ width: 120 }} className="muted">
+                    {l.blockedUser ?? "—"}
+                  </span>
+                  <span style={{ width: 120 }} className="mono">
+                    {l.lockType}
+                  </span>
+                  <span style={{ width: 140 }} className="mono muted">
+                    {l.mode ?? "—"}
+                  </span>
+                  <span style={{ flex: 1 }} className="mono">
+                    {l.object}
+                  </span>
                 </div>
               ))}
             </div>
@@ -225,10 +311,10 @@ export default function MonitorModal(p: {
           session={confirmKill}
           env={p.env ?? null}
           onCancel={() => setConfirmKill(null)}
-          onConfirm={() => {
-            const pid = confirmKill.pid;
+          onConfirm={(typed) => {
+            const s = confirmKill;
             setConfirmKill(null);
-            void act(pid, true);
+            void act(s, true, typed);
           }}
         />
       )}
@@ -252,21 +338,27 @@ function KillPrompt(p: {
   session: Session;
   env: string | null;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (typed: string) => void;
 }) {
+  // Prod and staging: the core refuses a terminate there without the pid.
+  const guarded = p.env === "prod" || p.env === "staging";
   const prod = p.env === "prod";
   const [typed, setTyped] = useState("");
   // On prod, a click is too cheap. Typing the pid forces the eye onto the
   // number that is actually about to be killed.
-  const armed = !prod || typed.trim() === String(p.session.pid);
+  const armed = !guarded || typed.trim() === String(p.session.pid);
   return (
     <Overlay onClose={p.onCancel} center alert>
       <div className="modal" style={{ width: 460 }}>
-        <ModalHead title={prod ? "Terminate a PRODUCTION backend" : "Terminate backend"} onClose={p.onCancel} />
+        <ModalHead
+          title={prod ? "Terminate a PRODUCTION backend" : "Terminate backend"}
+          onClose={p.onCancel}
+        />
         <div className="modal-body">
           <p style={{ fontSize: 12.5, marginBottom: 10 }}>
-            This ends the session immediately and rolls back whatever it had open. Any uncommitted
-            work in it is lost, and the person running it is not asked.
+            This ends the session immediately and rolls back whatever it had
+            open. Any uncommitted work in it is lost, and the person running it
+            is not asked.
           </p>
           <div className="kv-row">
             <span className="kl">Process</span>
@@ -282,13 +374,22 @@ function KillPrompt(p: {
           </div>
           <div className="kv-row">
             <span className="kl">Running</span>
-            <span className="mono" style={{ maxWidth: 300, overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span
+              className="mono"
+              style={{
+                maxWidth: 300,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
               {p.session.query || "idle"}
             </span>
           </div>
-          {prod && (
+          {guarded && (
             <div className="field" style={{ marginTop: 12 }}>
-              <label htmlFor="kill-confirm">Type the process id to confirm</label>
+              <label htmlFor="kill-confirm">
+                Type the process id to confirm
+              </label>
               <input
                 id="kill-confirm"
                 className="mono"
@@ -300,7 +401,11 @@ function KillPrompt(p: {
             </div>
           )}
           <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-            <button className="btn rollback" disabled={!armed} onClick={p.onConfirm}>
+            <button
+              className="btn rollback"
+              disabled={!armed}
+              onClick={() => p.onConfirm(typed.trim())}
+            >
               Terminate pid {p.session.pid}
             </button>
             <button className="btn" onClick={p.onCancel}>

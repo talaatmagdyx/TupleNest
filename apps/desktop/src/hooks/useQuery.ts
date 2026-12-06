@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { activeTabOwner, approve, needsConfirmation } from "../lib/exec";
 import type { QueryResult } from "../ipc/types";
 import type { RunEnd } from "../lib/notify";
-import { commandVerb, needsGuard, paramCount, STOPPED_AT_LIMIT, totalRowsText, writeReason } from "../lib/sql";
+import {
+  commandVerb,
+  needsGuard,
+  paramCount,
+  STOPPED_AT_LIMIT,
+  totalRowsText,
+  writeReason,
+} from "../lib/sql";
 import { markResult, markRunAbandoned, markRunStart } from "../lib/perf";
 
 /** The backend prefixes a lost session with this; nothing else does. */
@@ -42,8 +50,11 @@ const NOT_FIXABLE = [
  * statement.
  */
 export function isFixableError(message: string | null): boolean {
-  if (!message || isConnectionLost(message) || isCancelled(message)) return false;
-  const m = /\[(?:SQLSTATE ([0-9A-Z]{5})|(SQLITE_[A-Z_]+))\]/.exec(firstLine(message));
+  if (!message || isConnectionLost(message) || isCancelled(message))
+    return false;
+  const m = /\[(?:SQLSTATE ([0-9A-Z]{5})|(SQLITE_[A-Z_]+))\]/.exec(
+    firstLine(message),
+  );
   if (!m) return false;
   const code = m[1] ?? m[2];
   return !NOT_FIXABLE.some((re) => re.test(code));
@@ -77,6 +88,8 @@ export type RunOptions = {
   force?: boolean;
   /** Bound $1..$n values. `undefined` means "not asked yet". */
   params?: unknown[];
+  /** Who is running it (`tab:<id>`); the active tab when not given. */
+  owner?: string;
   /** Run it as a dry run (`pg_dry_run`): executed, then rolled back. The
    *  guard and the parameters are asked for exactly as for Run. */
   dryRun?: boolean;
@@ -116,7 +129,10 @@ export function dryRunLabel(r: QueryResult): string {
  * completed", or null for a write of rows (and when the statement is not
  * known), which is told as a count instead.
  */
-export function completedText(r: QueryResult, sql: string | undefined): string | null {
+export function completedText(
+  r: QueryResult,
+  sql: string | undefined,
+): string | null {
   if (r.columns.length > 0 || r.dryRun || sql === undefined) return null;
   const verb = commandVerb(sql);
   return verb ? `${verb} completed` : null;
@@ -133,7 +149,9 @@ export function statusText(r: QueryResult, sql?: string): string {
   }
   // Say when the grid is holding less than the query returned, or the row
   // count and the scrollable rows silently disagree.
-  const kept = r.truncated ? ` (first ${r.storedRows.toLocaleString()} kept for scrolling)` : "";
+  const kept = r.truncated
+    ? ` (first ${r.storedRows.toLocaleString()} kept for scrolling)`
+    : "";
   const stopped = r.totalKnown === false ? ` ${STOPPED_AT_LIMIT}` : "";
   return `${totalRowsText(r)} row(s) in ${r.elapsedMs}ms${stopped}${kept}`;
 }
@@ -161,9 +179,13 @@ export function isCancelled(message: string): boolean {
  * title, or that it was cancelled. Short on purpose — the full report is on
  * screen for anyone who goes to read it.
  */
-export function announceText(outcome: { result: QueryResult; sql?: string } | { error: string }): string {
+export function announceText(
+  outcome: { result: QueryResult; sql?: string } | { error: string },
+): string {
   if ("error" in outcome) {
-    return isCancelled(outcome.error) ? "Cancelled" : `Error: ${firstLine(outcome.error)}`;
+    return isCancelled(outcome.error)
+      ? "Cancelled"
+      : `Error: ${firstLine(outcome.error)}`;
   }
   const r = outcome.result;
   if (r.dryRun) return dryRunLabel(r);
@@ -204,7 +226,9 @@ export type Query = {
  * clock): the long-run notification listens here. Not told about a run that
  * was stopped from mattering (`stale`) or never started.
  */
-export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query {
+export function useQuery(
+  onRunEnd?: (e: RunEnd) => void | Promise<void>,
+): Query {
   const ended = useRef(onRunEnd);
   useEffect(() => {
     ended.current = onRunEnd;
@@ -244,97 +268,154 @@ export function useQuery(onRunEnd?: (e: RunEnd) => void | Promise<void>): Query 
     setRanParams(undefined);
   }, []);
 
-  const run = useCallback(async (sql: string, opts: RunOptions): Promise<RunOutcome> => {
-    if (!sql.trim()) return { kind: "blocked", reason: "empty" };
+  const run = useCallback(
+    async (sql: string, opts: RunOptions): Promise<RunOutcome> => {
+      if (!sql.trim()) return { kind: "blocked", reason: "empty" };
 
-    // Order matters. The guard asks "do you mean to touch every row?", which
-    // has to be answered before we go looking for placeholders to bind.
-    // A dry run on production asks too: it really executes (locks, triggers,
-    // sequences, calls out of the database) before it is rolled back.
-    if (
-      !opts.force &&
-      (needsGuard(sql, opts.env) ||
-        (!opts.dryRun && writeReason(sql, opts.env)) ||
-        (opts.dryRun && opts.env === "prod"))
-    ) {
-      return { kind: "needs-guard" };
-    }
+      // Order matters. The guard asks "do you mean to touch every row?", which
+      // has to be answered before we go looking for placeholders to bind.
+      // A dry run on production asks too: it really executes (locks, triggers,
+      // sequences, calls out of the database) before it is rolled back.
+      if (
+        !opts.force &&
+        (needsGuard(sql, opts.env) ||
+          (!opts.dryRun && writeReason(sql, opts.env)) ||
+          (opts.dryRun && opts.env === "prod"))
+      ) {
+        return { kind: "needs-guard" };
+      }
 
-    const pc = paramCount(sql);
-    if (pc > 0 && opts.params === undefined) return { kind: "needs-params", count: pc };
+      const pc = paramCount(sql);
+      if (pc > 0 && opts.params === undefined)
+        return { kind: "needs-params", count: pc };
 
-    // Cmd+Enter used to start a second pg_query alongside the first: the
-    // later response won, and the first one's finish cleared the spinner
-    // while the second was still running.
-    if (busy.current) return { kind: "blocked", reason: "busy" };
-    busy.current = true;
-    const mine = ++token.current;
+      // Cmd+Enter used to start a second pg_query alongside the first: the
+      // later response won, and the first one's finish cleared the spinner
+      // while the second was still running.
+      if (busy.current) return { kind: "blocked", reason: "busy" };
+      busy.current = true;
+      const mine = ++token.current;
 
-    let t0 = Date.now();
-    try {
-      // Still busy while it is asked: a second Run meanwhile is refused, as
-      // it would be during the run itself.
-      if (opts.precheck && !(await opts.precheck(sql, opts.params))) {
-        return mine === token.current ? { kind: "declined" } : { kind: "blocked", reason: "stale" };
+      let t0 = Date.now();
+      try {
+        // Still busy while it is asked: a second Run meanwhile is refused, as
+        // it would be during the run itself.
+        if (opts.precheck && !(await opts.precheck(sql, opts.params))) {
+          return mine === token.current
+            ? { kind: "declined" }
+            : { kind: "blocked", reason: "stale" };
+        }
+        if (mine !== token.current) return { kind: "blocked", reason: "stale" };
+        setRunning(true);
+        setStatus(null);
+        // Timed from here: a heavy-query question is not the run's time.
+        t0 = Date.now();
+        markRunStart();
+        // Confirmed by the user (the guard said yes): the core wants that
+        // confirmation with the statement, bound to exactly this one.
+        const approval = opts.force
+          ? await approve(sql, opts.params, opts.dryRun === true)
+          : null;
+        const r = await invoke<QueryResult>(
+          opts.dryRun ? "pg_dry_run" : "pg_query",
+          {
+            sql,
+            params: opts.params ?? null,
+            ...(opts.noTimeout && !opts.dryRun ? { noTimeout: true } : {}),
+            approval,
+            owner: opts.owner ?? activeTabOwner(),
+          },
+        );
+        if (mine !== token.current) return { kind: "blocked", reason: "stale" };
+        markResult(r.columns.length > 0 && r.storedRows > 0);
+        // A script's DDL after its SELECT leaves the SELECT's rows in the grid:
+        // the backend keeps that store too (a result without rows never
+        // replaces it), so the two still agree.
+        const keep =
+          opts.keepRows === true && r.columns.length === 0 && hasRows.current;
+        if (!keep) {
+          hasRows.current = r.columns.length > 0;
+          setResult(r);
+          setRanSql(sql);
+          setRanParams(opts.params);
+          setEpoch((n) => n + 1);
+        }
+        setLastError(null);
+        setStatus({
+          icon: "✓",
+          text: statusText(r, sql),
+          color: "var(--tn-success)",
+        });
+        setAnnouncement({ n: mine, text: announceText({ result: r, sql }) });
+        if (!opts.quietEnd)
+          void ended.current?.({
+            kind: "query",
+            ms: Date.now() - t0,
+            outcome: "ok",
+            result: r,
+          });
+        return { kind: "ok", result: r };
+      } catch (e) {
+        if (mine !== token.current) return { kind: "blocked", reason: "stale" };
+        markRunAbandoned();
+        const message = String(e);
+        // The core says this statement asks first on this connection and the
+        // window had not asked: ask now, exactly as if the window had decided.
+        if (needsConfirmation(message) && !opts.force) {
+          setRunning(false);
+          return { kind: "needs-guard" };
+        }
+        // A failed run must not leave the previous result on screen next to an
+        // error — that reads as "this is what your query returned".
+        hasRows.current = false;
+        setResult(null);
+        setLastError(message);
+        // The backend's layout contract: line one is the short title, the rest
+        // is the server's full report (DETAIL, HINT, constraint names). The
+        // one-line status bar gets the title; the error box gets everything.
+        setStatus({
+          icon: "✕",
+          text: firstLine(message),
+          color: "var(--tn-danger)",
+        });
+        setAnnouncement({ n: mine, text: announceText({ error: message }) });
+        if (!opts.quietEnd) {
+          void ended.current?.({
+            kind: "query",
+            ms: Date.now() - t0,
+            outcome: isCancelled(message) ? "cancelled" : "failed",
+          });
+        }
+        return {
+          kind: "error",
+          message,
+          connectionLost: isConnectionLost(message),
+        };
+      } finally {
+        if (mine === token.current) {
+          busy.current = false;
+          setRunning(false);
+        }
       }
-      if (mine !== token.current) return { kind: "blocked", reason: "stale" };
-      setRunning(true);
-      setStatus(null);
-      // Timed from here: a heavy-query question is not the run's time.
-      t0 = Date.now();
-      markRunStart();
-      const r = await invoke<QueryResult>(opts.dryRun ? "pg_dry_run" : "pg_query", {
-        sql,
-        params: opts.params ?? null,
-        ...(opts.noTimeout && !opts.dryRun ? { noTimeout: true } : {}),
-      });
-      if (mine !== token.current) return { kind: "blocked", reason: "stale" };
-      markResult(r.columns.length > 0 && r.storedRows > 0);
-      // A script's DDL after its SELECT leaves the SELECT's rows in the grid:
-      // the backend keeps that store too (a result without rows never
-      // replaces it), so the two still agree.
-      const keep = opts.keepRows === true && r.columns.length === 0 && hasRows.current;
-      if (!keep) {
-        hasRows.current = r.columns.length > 0;
-        setResult(r);
-        setRanSql(sql);
-        setRanParams(opts.params);
-        setEpoch((n) => n + 1);
-      }
-      setLastError(null);
-      setStatus({ icon: "✓", text: statusText(r, sql), color: "var(--tn-success)" });
-      setAnnouncement({ n: mine, text: announceText({ result: r, sql }) });
-      if (!opts.quietEnd) void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: "ok", result: r });
-      return { kind: "ok", result: r };
-    } catch (e) {
-      if (mine !== token.current) return { kind: "blocked", reason: "stale" };
-      markRunAbandoned();
-      const message = String(e);
-      // A failed run must not leave the previous result on screen next to an
-      // error — that reads as "this is what your query returned".
-      hasRows.current = false;
-      setResult(null);
-      setLastError(message);
-      // The backend's layout contract: line one is the short title, the rest
-      // is the server's full report (DETAIL, HINT, constraint names). The
-      // one-line status bar gets the title; the error box gets everything.
-      setStatus({ icon: "✕", text: firstLine(message), color: "var(--tn-danger)" });
-      setAnnouncement({ n: mine, text: announceText({ error: message }) });
-      if (!opts.quietEnd) {
-        void ended.current?.({ kind: "query", ms: Date.now() - t0, outcome: isCancelled(message) ? "cancelled" : "failed" });
-      }
-      return { kind: "error", message, connectionLost: isConnectionLost(message) };
-    } finally {
-      if (mine === token.current) {
-        busy.current = false;
-        setRunning(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const cancel = useCallback(async () => {
     await invoke("pg_cancel").catch(() => {});
   }, []);
 
-  return { running, result, lastError, ranSql, ranParams, epoch, status, announcement, run, cancel, reset };
+  return {
+    running,
+    result,
+    lastError,
+    ranSql,
+    ranParams,
+    epoch,
+    status,
+    announcement,
+    run,
+    cancel,
+    reset,
+  };
 }
