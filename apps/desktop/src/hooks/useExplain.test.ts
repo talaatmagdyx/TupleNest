@@ -82,7 +82,7 @@ describe("useExplain — ANALYZE is not chosen on the user's behalf", () => {
   it("turns ANALYZE on for a plain SELECT", async () => {
     const { result } = renderHook(() => useExplain());
     await run(result, { sql: "select * from users" });
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, sql: expect.stringContaining("ANALYZE") });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, owner: null, sql: expect.stringContaining("ANALYZE") });
   });
 
   it.each([
@@ -96,7 +96,7 @@ describe("useExplain — ANALYZE is not chosen on the user's behalf", () => {
     // an explain becomes a deletion.
     const { result } = renderHook(() => useExplain());
     await run(result, { sql });
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, sql: expect.not.stringContaining("ANALYZE") });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, owner: null, sql: expect.not.stringContaining("ANALYZE") });
     expect(result.current.opts.analyze).toBe(false);
   });
 
@@ -112,7 +112,7 @@ describe("useExplain — ANALYZE is not chosen on the user's behalf", () => {
   ])("leaves ANALYZE off for a query that writes: %s", async (sql) => {
     const { result } = renderHook(() => useExplain());
     await run(result, { sql });
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, sql: expect.not.stringContaining("ANALYZE") });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, owner: null, sql: expect.not.stringContaining("ANALYZE") });
     expect(result.current.opts.analyze).toBe(false);
   });
 
@@ -129,7 +129,7 @@ describe("useExplain — ANALYZE is not chosen on the user's behalf", () => {
     // off in the user's head, and an untimed plan is the lesser product.
     const { result } = renderHook(() => useExplain());
     await run(result, { sql });
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, sql: expect.stringContaining("ANALYZE") });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, owner: null, sql: expect.stringContaining("ANALYZE") });
   });
 
   it("refuses an explicit ANALYZE the guard would stop on a guarded connection", async () => {
@@ -159,20 +159,20 @@ describe("useExplain — ANALYZE is not chosen on the user's behalf", () => {
     const { result } = renderHook(() => useExplain());
     const out = await run(result, { sql: "delete from users", env: "prod" });
     expect(out.kind).toBe("ok");
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, sql: expect.not.stringContaining("ANALYZE") });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, owner: null, sql: expect.not.stringContaining("ANALYZE") });
   });
 
   it("does not guard a plain SELECT on prod", async () => {
     const { result } = renderHook(() => useExplain());
     const out = await run(result, { sql: "select * from users", env: "prod" });
     expect(out.kind).toBe("ok");
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, sql: expect.stringContaining("ANALYZE") });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, owner: null, sql: expect.stringContaining("ANALYZE") });
   });
 
   it("still obeys an explicit ANALYZE on a DELETE — it was asked for", async () => {
     const { result } = renderHook(() => useExplain());
     await run(result, { sql: "delete from users where id = 1", override: opts({ analyze: true }) });
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, sql: expect.stringContaining("ANALYZE") });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", { detached: true, owner: null, sql: expect.stringContaining("ANALYZE") });
   });
 
   it("ignores a MouseEvent handed over by onClick", async () => {

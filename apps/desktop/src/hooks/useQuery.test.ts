@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
-import { announceText, isCancelled, isConnectionLost, isFixableError, statusText, useQuery } from "./useQuery";
+import {
+  announceText,
+  isCancelled,
+  isConnectionLost,
+  isFixableError,
+  statusText,
+  useQuery,
+} from "./useQuery";
 import type { QueryResult } from "../ipc/types";
 
 const invokeMock = vi.mocked(invoke);
@@ -34,9 +41,19 @@ const dev = { env: "dev" as string | null };
 
 describe("isFixableError — only real SQL errors from the engine", () => {
   it("offers a fix for syntax errors and undefined columns", () => {
-    expect(isFixableError('Syntax error [SQLSTATE 42601]\nsyntax error at or near "selec"')).toBe(true);
-    expect(isFixableError('Undefined column [SQLSTATE 42703]\ncolumn "totl" does not exist')).toBe(true);
-    expect(isFixableError("SQL error [SQLITE_ERROR]\nno such column: totl")).toBe(true);
+    expect(
+      isFixableError(
+        'Syntax error [SQLSTATE 42601]\nsyntax error at or near "selec"',
+      ),
+    ).toBe(true);
+    expect(
+      isFixableError(
+        'Undefined column [SQLSTATE 42703]\ncolumn "totl" does not exist',
+      ),
+    ).toBe(true);
+    expect(
+      isFixableError("SQL error [SQLITE_ERROR]\nno such column: totl"),
+    ).toBe(true);
   });
 
   it("does not for the app's refusals, cancels, read-only modes or a lost connection", () => {
@@ -67,48 +84,79 @@ describe("statusText", () => {
   it("says how much was kept when the result was truncated", () => {
     // The grid holds fewer rows than the query returned; not saying so makes
     // the row count and the scrollbar silently disagree.
-    expect(statusText(res({ totalRows: 5000, storedRows: 100, truncated: true }))).toBe(
-      "5,000 row(s) in 12ms (first 100 kept for scrolling)",
-    );
+    expect(
+      statusText(res({ totalRows: 5000, storedRows: 100, truncated: true })),
+    ).toBe("5,000 row(s) in 12ms (first 100 kept for scrolling)");
   });
 
   it("gives a lower bound when the backend stopped reading at the limit", () => {
     expect(
-      statusText(res({ totalRows: 20_000, storedRows: 20_000, truncated: true, totalKnown: false })),
-    ).toBe("20,000+ row(s) in 12ms (stopped at the limit) (first 20,000 kept for scrolling)");
+      statusText(
+        res({
+          totalRows: 20_000,
+          storedRows: 20_000,
+          truncated: true,
+          totalKnown: false,
+        }),
+      ),
+    ).toBe(
+      "20,000+ row(s) in 12ms (stopped at the limit) (first 20,000 kept for scrolling)",
+    );
   });
 
   it("reports rows affected for a write, which returns no columns", () => {
-    expect(statusText(res({ columns: [], rowsAffected: 7 }))).toBe("7 row(s) affected in 12ms");
+    expect(statusText(res({ columns: [], rowsAffected: 7 }))).toBe(
+      "7 row(s) affected in 12ms",
+    );
   });
 
   it("says zero rather than nothing when a write affected none", () => {
-    expect(statusText(res({ columns: [], rowsAffected: null }))).toBe("0 row(s) affected in 12ms");
+    expect(statusText(res({ columns: [], rowsAffected: null }))).toBe(
+      "0 row(s) affected in 12ms",
+    );
   });
 
   it("names what DDL and utility statements did, instead of counting no rows", () => {
     const ddl = res({ columns: [], rowsAffected: 0, elapsedMs: 168 });
-    expect(statusText(ddl, "create index concurrently on t (a)")).toBe("CREATE INDEX completed in 168 ms");
-    expect(statusText(ddl, "VACUUM ANALYZE t")).toBe("VACUUM completed in 168 ms");
-    expect(statusText(ddl, "grant select on t to bob")).toBe("GRANT completed in 168 ms");
+    expect(statusText(ddl, "create index concurrently on t (a)")).toBe(
+      "CREATE INDEX completed in 168 ms",
+    );
+    expect(statusText(ddl, "VACUUM ANALYZE t")).toBe(
+      "VACUUM completed in 168 ms",
+    );
+    expect(statusText(ddl, "grant select on t to bob")).toBe(
+      "GRANT completed in 168 ms",
+    );
   });
 
   it("keeps the count for a write of rows", () => {
     const w = res({ columns: [], rowsAffected: 3 });
-    expect(statusText(w, "update t set a = 1 where id < 4")).toBe("3 row(s) affected in 12ms");
-    expect(statusText(w, "with x as (select 1) delete from t")).toBe("3 row(s) affected in 12ms");
-    expect(statusText(w, "insert into t values (1)")).toBe("3 row(s) affected in 12ms");
+    expect(statusText(w, "update t set a = 1 where id < 4")).toBe(
+      "3 row(s) affected in 12ms",
+    );
+    expect(statusText(w, "with x as (select 1) delete from t")).toBe(
+      "3 row(s) affected in 12ms",
+    );
+    expect(statusText(w, "insert into t values (1)")).toBe(
+      "3 row(s) affected in 12ms",
+    );
   });
 });
 
 describe("completedText in the announcement", () => {
   it("is said to a screen reader as well", () => {
-    expect(announceText({ result: res({ columns: [], rowsAffected: 0 }), sql: "drop table if exists t" })).toBe(
-      "DROP TABLE completed",
-    );
-    expect(announceText({ result: res({ columns: [], rowsAffected: 2 }), sql: "delete from t" })).toBe(
-      "2 rows affected",
-    );
+    expect(
+      announceText({
+        result: res({ columns: [], rowsAffected: 0 }),
+        sql: "drop table if exists t",
+      }),
+    ).toBe("DROP TABLE completed");
+    expect(
+      announceText({
+        result: res({ columns: [], rowsAffected: 2 }),
+        sql: "delete from t",
+      }),
+    ).toBe("2 rows affected");
   });
 });
 
@@ -124,7 +172,12 @@ describe("useQuery — refusing to run", () => {
   it("asks for confirmation before a prod UPDATE with no WHERE", async () => {
     const { result } = renderHook(() => useQuery());
     let out;
-    await act(async () => void (out = await result.current.run("update t set a=1", { env: "prod" })));
+    await act(
+      async () =>
+        void (out = await result.current.run("update t set a=1", {
+          env: "prod",
+        })),
+    );
     expect(out).toEqual({ kind: "needs-guard" });
     expect(invokeMock).not.toHaveBeenCalled();
   });
@@ -134,7 +187,10 @@ describe("useQuery — refusing to run", () => {
     const { result } = renderHook(() => useQuery());
     let out;
     await act(async () => {
-      out = await result.current.run("update t set a=1", { env: "prod", force: true });
+      out = await result.current.run("update t set a=1", {
+        env: "prod",
+        force: true,
+      });
     });
     expect(out).toMatchObject({ kind: "ok" });
   });
@@ -143,16 +199,27 @@ describe("useQuery — refusing to run", () => {
     invokeMock.mockResolvedValue(res());
     const { result } = renderHook(() => useQuery());
     let out;
-    await act(async () => void (out = await result.current.run("update t set a=1", dev)));
+    await act(
+      async () =>
+        void (out = await result.current.run("update t set a=1", dev)),
+    );
     expect(out).toMatchObject({ kind: "needs-guard" });
-    await act(async () => void (out = await result.current.run("alter table t add column c int", dev)));
+    await act(
+      async () =>
+        void (out = await result.current.run(
+          "alter table t add column c int",
+          dev,
+        )),
+    );
     expect(out).toMatchObject({ kind: "ok" });
   });
 
   it("asks for placeholder values before running", async () => {
     const { result } = renderHook(() => useQuery());
     let out;
-    await act(async () => void (out = await result.current.run("select $1, $2", dev)));
+    await act(
+      async () => void (out = await result.current.run("select $1, $2", dev)),
+    );
     expect(out).toEqual({ kind: "needs-params", count: 2 });
     expect(invokeMock).not.toHaveBeenCalled();
   });
@@ -163,7 +230,12 @@ describe("useQuery — refusing to run", () => {
     await act(async () => {
       await result.current.run("select $1", { ...dev, params: [42] });
     });
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { sql: "select $1", params: [42] });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", {
+      sql: "select $1",
+      params: [42],
+      approval: null,
+      owner: null,
+    });
   });
 
   it("guards before it asks for parameters", async () => {
@@ -183,7 +255,12 @@ describe("useQuery — running", () => {
     invokeMock.mockResolvedValue(res());
     const { result } = renderHook(() => useQuery());
     await act(async () => void (await result.current.run("select 1", dev)));
-    expect(invokeMock).toHaveBeenCalledWith("pg_query", { sql: "select 1", params: null });
+    expect(invokeMock).toHaveBeenCalledWith("pg_query", {
+      sql: "select 1",
+      params: null,
+      approval: null,
+      owner: null,
+    });
   });
 
   it("keeps the result, the sql that produced it, and a status", async () => {
@@ -225,7 +302,9 @@ describe("useQuery — failures", () => {
     failOnce("syntax error at or near");
     const { result } = renderHook(() => useQuery());
     let out;
-    await act(async () => void (out = await result.current.run("selct 1", dev)));
+    await act(
+      async () => void (out = await result.current.run("selct 1", dev)),
+    );
     expect(out).toMatchObject({ kind: "error", connectionLost: false });
     expect(result.current.lastError).toContain("syntax error");
     expect(result.current.status).toMatchObject({ icon: "✕" });
@@ -237,16 +316,20 @@ describe("useQuery — failures", () => {
     // bar is one line tall; the error box is where the rest belongs. Losing
     // the report here is how "Database error" became a bug report.
     const full =
-      'Constraint violation [SQLSTATE 23505]\n' +
+      "Constraint violation [SQLSTATE 23505]\n" +
       'duplicate key value violates unique constraint "books_pkey"\n' +
-      'Detail: Key (id)=(1) already exists.\n' +
+      "Detail: Key (id)=(1) already exists.\n" +
       'On: table "books", constraint "books_pkey"';
     failOnce(full);
     const { result } = renderHook(() => useQuery());
     await act(async () => void (await result.current.run("insert…", dev)));
-    expect(result.current.lastError).toContain("Detail: Key (id)=(1) already exists.");
+    expect(result.current.lastError).toContain(
+      "Detail: Key (id)=(1) already exists.",
+    );
     expect(result.current.lastError).toContain('constraint "books_pkey"');
-    expect(result.current.status?.text).toBe("Constraint violation [SQLSTATE 23505]");
+    expect(result.current.status?.text).toBe(
+      "Constraint violation [SQLSTATE 23505]",
+    );
     expect(result.current.status?.text).not.toContain("\n");
   });
 
@@ -267,7 +350,9 @@ describe("useQuery — failures", () => {
     failOnce("Connection lost: server closed the connection unexpectedly");
     const { result } = renderHook(() => useQuery());
     let out;
-    await act(async () => void (out = await result.current.run("select 1", dev)));
+    await act(
+      async () => void (out = await result.current.run("select 1", dev)),
+    );
     expect(out).toMatchObject({ kind: "error", connectionLost: true });
   });
 
@@ -275,7 +360,9 @@ describe("useQuery — failures", () => {
     failOnce('relation "connection lost" does not exist');
     const { result } = renderHook(() => useQuery());
     let out;
-    await act(async () => void (out = await result.current.run("select 1", dev)));
+    await act(
+      async () => void (out = await result.current.run("select 1", dev)),
+    );
     expect(out).toMatchObject({ connectionLost: false });
   });
 
@@ -335,23 +422,31 @@ describe("useQuery — cancel and reset", () => {
 
 describe("isConnectionLost", () => {
   it("recognises the backend's own message", () => {
-    expect(isConnectionLost("Connection lost: server closed the connection")).toBe(true);
+    expect(
+      isConnectionLost("Connection lost: server closed the connection"),
+    ).toBe(true);
   });
 
   it("recognises it through an Error wrapper", () => {
     // Tauri rejects with a bare string today, but a thrown Error anywhere in
     // the chain would stringify to "Error: …" and otherwise slip past — and
     // the cost of missing it is claiming to be connected to a dead server.
-    expect(isConnectionLost("Error: Connection lost: server closed")).toBe(true);
+    expect(isConnectionLost("Error: Connection lost: server closed")).toBe(
+      true,
+    );
   });
 
   it("does not fire on an ordinary error that merely mentions it", () => {
-    expect(isConnectionLost('relation "connection lost" does not exist')).toBe(false);
+    expect(isConnectionLost('relation "connection lost" does not exist')).toBe(
+      false,
+    );
     expect(isConnectionLost("syntax error at or near")).toBe(false);
   });
 
   it("does not fire on a message that only contains the phrase later on", () => {
-    expect(isConnectionLost("hint: Connection lost: is a prefix, not a substring")).toBe(false);
+    expect(
+      isConnectionLost("hint: Connection lost: is a prefix, not a substring"),
+    ).toBe(false);
   });
 });
 
@@ -359,7 +454,9 @@ describe("useQuery — one query at a time, and never a stale one", () => {
   /** A pg_query that stays pending until `finish` is called. */
   const pending = () => {
     let finish!: (r: QueryResult) => void;
-    invokeMock.mockReturnValueOnce(new Promise<QueryResult>((r) => (finish = r)) as never);
+    invokeMock.mockReturnValueOnce(
+      new Promise<QueryResult>((r) => (finish = r)) as never,
+    );
     return (r: QueryResult) => finish(r);
   };
 
@@ -371,7 +468,9 @@ describe("useQuery — one query at a time, and never a stale one", () => {
     let first!: Promise<unknown>;
     act(() => void (first = result.current.run("select 1", dev)));
     let second;
-    await act(async () => void (second = await result.current.run("select 2", dev)));
+    await act(
+      async () => void (second = await result.current.run("select 2", dev)),
+    );
     expect(second).toEqual({ kind: "blocked", reason: "busy" });
     expect(invokeMock).toHaveBeenCalledTimes(1);
     await act(async () => {
@@ -404,25 +503,43 @@ describe("announceText", () => {
   it("counts rows, singular and plural, with separators", () => {
     expect(announceText({ result: res({ totalRows: 42 }) })).toBe("42 rows");
     expect(announceText({ result: res({ totalRows: 1 }) })).toBe("1 row");
-    expect(announceText({ result: res({ totalRows: 12345 }) })).toBe("12,345 rows");
-    expect(announceText({ result: res({ totalRows: 20_000, totalKnown: false }) })).toBe("20,000+ rows");
-    expect(announceText({ result: res({ totalRows: 1, totalKnown: false }) })).toBe("1+ rows");
+    expect(announceText({ result: res({ totalRows: 12345 }) })).toBe(
+      "12,345 rows",
+    );
+    expect(
+      announceText({ result: res({ totalRows: 20_000, totalKnown: false }) }),
+    ).toBe("20,000+ rows");
+    expect(
+      announceText({ result: res({ totalRows: 1, totalKnown: false }) }),
+    ).toBe("1+ rows");
   });
 
   it("counts rows affected for a statement with no columns", () => {
-    expect(announceText({ result: res({ columns: [], rowsAffected: 3 }) })).toBe("3 rows affected");
-    expect(announceText({ result: res({ columns: [], rowsAffected: 1 }) })).toBe("1 row affected");
-    expect(announceText({ result: res({ columns: [], rowsAffected: null }) })).toBe("0 rows affected");
+    expect(
+      announceText({ result: res({ columns: [], rowsAffected: 3 }) }),
+    ).toBe("3 rows affected");
+    expect(
+      announceText({ result: res({ columns: [], rowsAffected: 1 }) }),
+    ).toBe("1 row affected");
+    expect(
+      announceText({ result: res({ columns: [], rowsAffected: null }) }),
+    ).toBe("0 rows affected");
   });
 
   it("gives an error's title line only", () => {
-    expect(announceText({ error: 'relation "nope" does not exist [SQLSTATE 42P01]\nDETAIL: …' })).toBe(
-      'Error: relation "nope" does not exist [SQLSTATE 42P01]',
-    );
+    expect(
+      announceText({
+        error: 'relation "nope" does not exist [SQLSTATE 42P01]\nDETAIL: …',
+      }),
+    ).toBe('Error: relation "nope" does not exist [SQLSTATE 42P01]');
   });
 
   it("says a cancelled statement was cancelled, not that it failed", () => {
-    expect(announceText({ error: "Query cancelled [SQLSTATE 57014]\nThe operation was cancelled." })).toBe("Cancelled");
+    expect(
+      announceText({
+        error: "Query cancelled [SQLSTATE 57014]\nThe operation was cancelled.",
+      }),
+    ).toBe("Cancelled");
     expect(isCancelled("Error: Query cancelled")).toBe(true);
     expect(isCancelled("Statement timed out [SQLSTATE 57014]")).toBe(false);
   });
@@ -448,11 +565,15 @@ describe("useQuery — announcement", () => {
 
   it("announces an error and a cancellation", async () => {
     const { result } = renderHook(() => useQuery());
-    failOnce("syntax error at or near \"selec\"\nLINE 1");
+    failOnce('syntax error at or near "selec"\nLINE 1');
     await act(async () => void (await result.current.run("selec 1", dev)));
-    expect(result.current.announcement!.text).toBe('Error: syntax error at or near "selec"');
+    expect(result.current.announcement!.text).toBe(
+      'Error: syntax error at or near "selec"',
+    );
     failOnce("Query cancelled [SQLSTATE 57014]");
-    await act(async () => void (await result.current.run("select pg_sleep(9)", dev)));
+    await act(
+      async () => void (await result.current.run("select pg_sleep(9)", dev)),
+    );
     expect(result.current.announcement!.text).toBe("Cancelled");
   });
 
@@ -462,5 +583,65 @@ describe("useQuery — announcement", () => {
     await act(async () => void (await result.current.run("select 1", dev)));
     act(() => result.current.reset());
     expect(result.current.announcement).toBeNull();
+  });
+});
+
+describe("useQuery — the core's confirmation", () => {
+  it("asks, rather than showing an error, when the core says the statement asks first", async () => {
+    invokeMock.mockRejectedValueOnce(
+      "Needs confirmation: on this connection this statement asks before it runs, and it came without that confirmation. Nothing was run.",
+    );
+    const { result } = renderHook(() => useQuery());
+    let out: unknown;
+    await act(
+      async () =>
+        void (out = await result.current.run(
+          "delete from t where id = 1",
+          dev,
+        )),
+    );
+    expect(out).toEqual({ kind: "needs-guard" });
+    expect(result.current.lastError).toBeNull();
+  });
+
+  it("sends the confirmation with a confirmed statement, a dry run's as a dry run's", async () => {
+    invokeMock.mockImplementation((async (cmd: string) =>
+      cmd === "pg_approve" ? "tok" : res()) as never);
+    const { result } = renderHook(() => useQuery());
+    await act(
+      async () =>
+        void (await result.current.run("delete from t", {
+          ...dev,
+          force: true,
+          owner: "tab:a",
+        })),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("pg_approve", {
+      sql: "delete from t",
+      params: null,
+      dryRun: false,
+    });
+    expect(invokeMock).toHaveBeenCalledWith(
+      "pg_query",
+      expect.objectContaining({ approval: "tok", owner: "tab:a" }),
+    );
+
+    await act(
+      async () =>
+        void (await result.current.run("delete from t", {
+          ...dev,
+          force: true,
+          dryRun: true,
+        })),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("pg_approve", {
+      sql: "delete from t",
+      params: null,
+      dryRun: true,
+    });
+    expect(invokeMock).toHaveBeenCalledWith(
+      "pg_dry_run",
+      expect.objectContaining({ approval: "tok" }),
+    );
   });
 });

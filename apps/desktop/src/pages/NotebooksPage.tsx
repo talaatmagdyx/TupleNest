@@ -3,16 +3,29 @@ import { invoke } from "@tauri-apps/api/core";
 import ChartView from "../charts/ChartView";
 import { CHART_KINDS, type ChartKind } from "../lib/chart";
 import { renderMarkdown } from "../lib/markdown";
-import { NOTEBOOK_ROWS, newCell, notebookMarkdown, type Cell, type CellResult, type Notebook } from "../lib/notebook";
+import {
+  NOTEBOOK_ROWS,
+  newCell,
+  notebookMarkdown,
+  type Cell,
+  type CellResult,
+  type Notebook,
+} from "../lib/notebook";
 import { FILTERS, baseName, saveText } from "../lib/save";
 import { guardReason, writeReason } from "../lib/sql";
+import { approve, needsConfirmation } from "../lib/exec";
 import { cellText, errText } from "../lib/text";
 import { Guard } from "../overlays/Overlays";
 import type { QueryResult } from "../ipc/types";
 import type { PageContext } from "./context";
 import PageHeader from "./PageHeader";
 
-type Summary = { id: string; name: string; connectionId: string | null; updatedAt: number };
+type Summary = {
+  id: string;
+  name: string;
+  connectionId: string | null;
+  updatedAt: number;
+};
 
 /**
  * SQL notebooks: text, SQL and chart cells in one document.
@@ -29,7 +42,10 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
   const [nb, setNb] = useState<Notebook | null>(null);
   const [dirty, setDirty] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
-  const [guardFor, setGuardFor] = useState<Extract<Cell, { kind: "sql" }> | null>(null);
+  const [guardFor, setGuardFor] = useState<Extract<
+    Cell,
+    { kind: "sql" }
+  > | null>(null);
   const [editing, setEditing] = useState<Set<string>>(new Set());
   const [renaming, setRenaming] = useState<string | null>(null);
 
@@ -57,7 +73,12 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
 
   const create = () => {
     const first = newCell("text", []);
-    setNb({ id: null, name: "Untitled notebook", connectionId: ctx.liveProfile?.id ?? null, cells: [first] });
+    setNb({
+      id: null,
+      name: "Untitled notebook",
+      connectionId: ctx.liveProfile?.id ?? null,
+      cells: [first],
+    });
     setEditing(new Set([first.id]));
     setDirty(true);
   };
@@ -69,7 +90,15 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
   /** Functional, so a run that finishes after more typing patches the
    *  notebook as it is then, not as it was when the run started. */
   const setCell = (id: string, patch: Partial<Cell>) => {
-    setNb((cur) => cur && { ...cur, cells: cur.cells.map((c) => (c.id === id ? ({ ...c, ...patch } as Cell) : c)) });
+    setNb(
+      (cur) =>
+        cur && {
+          ...cur,
+          cells: cur.cells.map((c) =>
+            c.id === id ? ({ ...c, ...patch } as Cell) : c,
+          ),
+        },
+    );
     setDirty(true);
   };
 
@@ -100,15 +129,30 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
 
   const exportMd = async () => {
     if (!nb) return;
-    const path = await saveText(`${nb.name}.md`, notebookMarkdown(nb), FILTERS.md);
+    const path = await saveText(
+      `${nb.name}.md`,
+      notebookMarkdown(nb),
+      FILTERS.md,
+    );
     if (path) toast(`Exported ${baseName(path)}`);
   };
 
-  const owner = nb?.connectionId ? ctx.saved.find((c) => c.id === nb.connectionId) : undefined;
-  const canRun = !!nb && ctx.live && (!nb.connectionId || nb.connectionId === ctx.liveProfile?.id);
+  const owner = nb?.connectionId
+    ? ctx.saved.find((c) => c.id === nb.connectionId)
+    : undefined;
+  const canRun =
+    !!nb &&
+    ctx.live &&
+    (!nb.connectionId || nb.connectionId === ctx.liveProfile?.id);
 
-  const run = async (cell: Extract<Cell, { kind: "sql" }>, confirmed = false) => {
-    if (!confirmed && (guardReason(cell.sql, ctx.env) || writeReason(cell.sql, ctx.env))) {
+  const run = async (
+    cell: Extract<Cell, { kind: "sql" }>,
+    confirmed = false,
+  ) => {
+    if (
+      !confirmed &&
+      (guardReason(cell.sql, ctx.env) || writeReason(cell.sql, ctx.env))
+    ) {
       setGuardFor(cell);
       return;
     }
@@ -116,7 +160,15 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
     let result: CellResult;
     const ranAt = new Date().toISOString();
     try {
-      const r = await invoke<QueryResult>("pg_query", { sql: cell.sql, detached: true, maxRows: NOTEBOOK_ROWS });
+      // A notebook is not an editor tab: the core runs nothing of it while a
+      // tab's transaction is open. Its Run anyway is the confirmation.
+      const r = await invoke<QueryResult>("pg_query", {
+        sql: cell.sql,
+        detached: true,
+        maxRows: NOTEBOOK_ROWS,
+        owner: `notebook:${nb?.id ?? ""}`,
+        approval: confirmed ? await approve(cell.sql, null) : null,
+      });
       const rows = r.rows ?? [];
       result = {
         columns: r.columns,
@@ -126,24 +178,41 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
         ranAt,
       };
     } catch (e) {
+      // The core asks first where the page did not: ask, and run nothing.
+      if (!confirmed && needsConfirmation(String(e))) {
+        setRunning(null);
+        setGuardFor(cell);
+        return;
+      }
       result = { columns: [], rows: [], ranAt, error: errText(e) };
     }
     setRunning(null);
     setCell(cell.id, { result });
   };
 
-  const sqlCells = nb?.cells.filter((c): c is Extract<Cell, { kind: "sql" }> => c.kind === "sql") ?? [];
+  const sqlCells =
+    nb?.cells.filter(
+      (c): c is Extract<Cell, { kind: "sql" }> => c.kind === "sql",
+    ) ?? [];
 
   return (
     <section className="page" aria-label="Notebooks">
       <PageHeader
         title={nb?.name ?? "Notebooks"}
-        sub={dirty ? "unsaved" : "Notes, queries and charts together. Nothing runs until you press Run."}
+        sub={
+          dirty
+            ? "unsaved"
+            : "Notes, queries and charts together. Nothing runs until you press Run."
+        }
         onBack={ctx.back}
         actions={
           <>
             {list && list.length > 0 && (
-              <select aria-label="Open notebook" value={nb?.id ?? ""} onChange={(e) => void open(e.target.value)}>
+              <select
+                aria-label="Open notebook"
+                value={nb?.id ?? ""}
+                onChange={(e) => void open(e.target.value)}
+              >
                 <option value="" disabled>
                   Open a notebook…
                 </option>
@@ -165,7 +234,11 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
                 <button className="btn" onClick={() => void remove()}>
                   Delete
                 </button>
-                <button className="btn primary" disabled={!dirty} onClick={() => void save()}>
+                <button
+                  className="btn primary"
+                  disabled={!dirty}
+                  onClick={() => void save()}
+                >
                   Save
                 </button>
               </>
@@ -188,7 +261,11 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
         >
           <label>
             Notebook name
-            <input autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} />
+            <input
+              autoFocus
+              value={renaming}
+              onChange={(e) => setRenaming(e.target.value)}
+            />
           </label>
           <button className="btn primary" type="submit">
             Rename
@@ -198,10 +275,13 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
 
       {!nb && list && (
         <div className="page-empty">
-          <div className="big">{list.length ? "Open a notebook, or start one" : "No notebooks yet"}</div>
+          <div className="big">
+            {list.length ? "Open a notebook, or start one" : "No notebooks yet"}
+          </div>
           <p>
-            A notebook mixes notes, queries and charts. Each query cell keeps its last {NOTEBOOK_ROWS} rows, so the page
-            reopens as you left it. Nothing runs until you press Run.
+            A notebook mixes notes, queries and charts. Each query cell keeps
+            its last {NOTEBOOK_ROWS} rows, so the page reopens as you left it.
+            Nothing runs until you press Run.
           </p>
         </div>
       )}
@@ -214,7 +294,9 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
               <select
                 aria-label="Connection"
                 value={nb.connectionId ?? ""}
-                onChange={(e) => change({ ...nb, connectionId: e.target.value || null })}
+                onChange={(e) =>
+                  change({ ...nb, connectionId: e.target.value || null })
+                }
               >
                 <option value="">whichever is connected</option>
                 {ctx.saved.map((c) => (
@@ -226,19 +308,33 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
             </label>
             {!canRun && (
               <span className="page-sub" role="status">
-                {ctx.live ? `Connect to ${owner?.name ?? "that connection"} to run cells.` : "Connect to a database to run cells."}
+                {ctx.live
+                  ? `Connect to ${owner?.name ?? "that connection"} to run cells.`
+                  : "Connect to a database to run cells."}
               </span>
             )}
           </div>
 
           {nb.cells.map((c, i) => (
-            <article key={c.id} className={`nb-cell nb-${c.kind}`} aria-label={`Cell ${i + 1}, ${c.kind}`}>
+            <article
+              key={c.id}
+              className={`nb-cell nb-${c.kind}`}
+              aria-label={`Cell ${i + 1}, ${c.kind}`}
+            >
               <header>
-                <span className="nb-kind">{c.kind === "sql" ? "SQL" : c.kind === "text" ? "Text" : "Chart"}</span>
+                <span className="nb-kind">
+                  {c.kind === "sql"
+                    ? "SQL"
+                    : c.kind === "text"
+                      ? "Text"
+                      : "Chart"}
+                </span>
                 {c.kind === "sql" && c.result && (
                   <span className="page-sub">
                     ran {new Date(c.result.ranAt).toLocaleString()}
-                    {c.result.error ? "" : ` · ${c.result.rows.length}${c.result.truncated ? "+" : ""} rows`}
+                    {c.result.error
+                      ? ""
+                      : ` · ${c.result.rows.length}${c.result.truncated ? "+" : ""} rows`}
                   </span>
                 )}
                 <div className="grow" />
@@ -269,7 +365,12 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
                 <button
                   className="btn xs"
                   aria-label={`Delete cell ${i + 1}`}
-                  onClick={() => change({ ...nb, cells: nb.cells.filter((x) => x.id !== c.id) })}
+                  onClick={() =>
+                    change({
+                      ...nb,
+                      cells: nb.cells.filter((x) => x.id !== c.id),
+                    })
+                  }
                 >
                   Delete
                 </button>
@@ -284,7 +385,13 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
                     onChange={(e) => setCell(c.id, { text: e.target.value })}
                   />
                 ) : (
-                  <div className="nb-md">{c.text.trim() ? renderMarkdown(c.text) : <span className="page-sub">Empty text cell</span>}</div>
+                  <div className="nb-md">
+                    {c.text.trim() ? (
+                      renderMarkdown(c.text)
+                    ) : (
+                      <span className="page-sub">Empty text cell</span>
+                    )}
+                  </div>
                 ))}
 
               {c.kind === "sql" && (
@@ -297,8 +404,12 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
                     spellCheck={false}
                     onChange={(e) => setCell(c.id, { sql: e.target.value })}
                   />
-                  {c.result?.error && <div className="dash-error">{c.result.error}</div>}
-                  {c.result && !c.result.error && <ResultTable result={c.result} />}
+                  {c.result?.error && (
+                    <div className="dash-error">{c.result.error}</div>
+                  )}
+                  {c.result && !c.result.error && (
+                    <ResultTable result={c.result} />
+                  )}
                 </>
               )}
 
@@ -314,7 +425,13 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
 
           <div className="nb-add">
             {(["text", "sql", "chart"] as const).map((k) => (
-              <button key={k} className="btn" onClick={() => change({ ...nb, cells: [...nb.cells, newCell(k, nb.cells)] })}>
+              <button
+                key={k}
+                className="btn"
+                onClick={() =>
+                  change({ ...nb, cells: [...nb.cells, newCell(k, nb.cells)] })
+                }
+              >
                 + {k === "sql" ? "SQL" : k === "text" ? "Text" : "Chart"}
               </button>
             ))}
@@ -341,7 +458,11 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
 function ResultTable(p: { result: CellResult }) {
   const r = p.result;
   if (r.columns.length === 0) {
-    return <div className="page-sub">{(r.rowsAffected ?? 0).toLocaleString()} rows affected</div>;
+    return (
+      <div className="page-sub">
+        {(r.rowsAffected ?? 0).toLocaleString()} rows affected
+      </div>
+    );
   }
   return (
     <div className="nb-result">
@@ -406,7 +527,11 @@ function ChartCell(p: {
         </select>
       </div>
       {src?.result && !src.result.error ? (
-        <ChartView kind={p.cell.chart} columns={src.result.columns} rows={src.result.rows} />
+        <ChartView
+          kind={p.cell.chart}
+          columns={src.result.columns}
+          rows={src.result.rows}
+        />
       ) : (
         <div className="page-sub">Run the SQL cell to draw this chart.</div>
       )}

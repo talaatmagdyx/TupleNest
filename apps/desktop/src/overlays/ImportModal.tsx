@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { serverInTransaction } from "../lib/tx";
+import { activeTabOwner, approve } from "../lib/exec";
 import { ModalHead, Overlay } from "./Overlays";
 import type { QueryResult } from "../ipc/types";
 import {
@@ -43,7 +44,7 @@ async function streamRows(
       return bytes ? decoder.decode(bytes, { stream: true }) : decoder.decode();
     } catch {
       throw new Error(
-        "This file is not UTF-8 text. Save it again as UTF-8 (a spreadsheet's \"CSV UTF-8\" option) and try again.",
+        'This file is not UTF-8 text. Save it again as UTF-8 (a spreadsheet\'s "CSV UTF-8" option) and try again.',
       );
     }
   };
@@ -79,9 +80,22 @@ type Props = {
   onClose: () => void;
 };
 
-const TYPES: InferredType[] = ["int8", "numeric", "boolean", "timestamptz", "timestamp", "date", "text"];
+const TYPES: InferredType[] = [
+  "int8",
+  "numeric",
+  "boolean",
+  "timestamptz",
+  "timestamp",
+  "date",
+  "text",
+];
 /** How the summary line names the separator. */
-const DELIMITERS: Record<string, string> = { ",": "comma", "\t": "tab", ";": "semicolon", "|": "pipe" };
+const DELIMITERS: Record<string, string> = {
+  ",": "comma",
+  "\t": "tab",
+  ";": "semicolon",
+  "|": "pipe",
+};
 const BATCH = 500;
 /** Brackets an import inside the user's own transaction. */
 const SAVEPOINT = "tuplenest_import";
@@ -105,7 +119,9 @@ export default function ImportModal(p: Props) {
   /** True when the file held more rows than we sampled — so the UI can avoid
    *  claiming a total it has not counted. */
   const [more, setMore] = useState(false);
-  const [schema, setSchema] = useState(p.schemas.includes("public") ? "public" : p.schemas[0] ?? "public");
+  const [schema, setSchema] = useState(
+    p.schemas.includes("public") ? "public" : (p.schemas[0] ?? "public"),
+  );
   const [target, setTarget] = useState("");
   const [names, setNames] = useState<string[]>([]);
   const [types, setTypes] = useState<InferredType[]>([]);
@@ -160,15 +176,18 @@ export default function ImportModal(p: Props) {
         .toLowerCase()
         .replace(/[^a-z0-9_]+/g, "_")
         .replace(/^_+|_+$/g, "")
-        .slice(0, 63) || "imported"
+        .slice(0, 63) || "imported",
     );
   };
 
-  const columns = useMemo(() => names.map((name, i) => ({ name, type: types[i] })), [names, types]);
+  const columns = useMemo(
+    () => names.map((name, i) => ({ name, type: types[i] })),
+    [names, types],
+  );
 
   const createSql = useMemo(
     () => (table && target ? buildCreateTable(schema, target, columns) : ""),
-    [table, target, schema, columns]
+    [table, target, schema, columns],
   );
 
   const run = async () => {
@@ -181,14 +200,29 @@ export default function ImportModal(p: Props) {
     cancelRef.current = false;
     // `inTx` misses a BEGIN typed in the editor; the server does not.
     const joinExisting = p.inTx || (await serverInTransaction());
+    // The tab that imports; read once. Choosing Import is the confirmation
+    // the core takes for each statement that asks first on this connection.
+    const owner = activeTabOwner();
+    const run = async (sql: string, params: unknown[] | null) =>
+      invoke<QueryResult>("pg_query", {
+        sql,
+        params,
+        owner,
+        approval: await approve(sql, params),
+      });
     let count = 0;
     try {
       // Inside the user's transaction we must not BEGIN, COMMIT or ROLLBACK:
       // that would decide the fate of their work. A savepoint lets a cancel or
       // a failure undo the import — table and rows — and nothing of theirs.
-      if (joinExisting) await invoke("pg_query", { sql: `SAVEPOINT ${SAVEPOINT}`, params: [] });
-      else await invoke("pg_begin");
-      await invoke<QueryResult>("pg_query", { sql: createSql, params: null });
+      if (joinExisting)
+        await invoke("pg_query", {
+          sql: `SAVEPOINT ${SAVEPOINT}`,
+          params: [],
+          owner,
+        });
+      else await invoke("pg_begin", { owner });
+      await run(createSql, null);
 
       // The file is read again rather than kept from the preview: that is the
       // point. At most BATCH rows are held at once, so peak memory is set by
@@ -200,7 +234,7 @@ export default function ImportModal(p: Props) {
       const flush = async () => {
         if (!pending.length) return;
         const ins = buildInsert(schema, target, columns, pending);
-        await invoke<QueryResult>("pg_query", { sql: ins.sql, params: ins.params });
+        await run(ins.sql, ins.params);
         count += pending.length;
         setInserted(count);
         pending = [];
@@ -222,14 +256,22 @@ export default function ImportModal(p: Props) {
         return !cancelRef.current;
       });
       // A cancel must not write the batch still pending.
-      if (cancelRef.current) throw new Error("Import cancelled — nothing was written.");
+      if (cancelRef.current)
+        throw new Error("Import cancelled — nothing was written.");
       await flush();
 
-      if (joinExisting) await invoke("pg_query", { sql: `RELEASE SAVEPOINT ${SAVEPOINT}`, params: [] });
-      else await invoke("pg_commit");
+      if (joinExisting)
+        await invoke("pg_query", {
+          sql: `RELEASE SAVEPOINT ${SAVEPOINT}`,
+          params: [],
+          owner,
+        });
+      else await invoke("pg_commit", { owner });
       // Inside the user's own transaction nothing is committed yet: saying
       // "Imported" there let them close the window and lose it.
-      const skipped = blank ? ` (${blank.toLocaleString()} blank ${blank === 1 ? "line" : "lines"} skipped)` : "";
+      const skipped = blank
+        ? ` (${blank.toLocaleString()} blank ${blank === 1 ? "line" : "lines"} skipped)`
+        : "";
       p.onDone(
         joinExisting
           ? `Imported ${count.toLocaleString()} rows into ${schema}.${target}${skipped} inside your open transaction — commit it to keep them`
@@ -242,10 +284,18 @@ export default function ImportModal(p: Props) {
       try {
         if (joinExisting) {
           // Undo the import and only the import; their transaction stays usable.
-          await invoke("pg_query", { sql: `ROLLBACK TO SAVEPOINT ${SAVEPOINT}`, params: [] });
-          await invoke("pg_query", { sql: `RELEASE SAVEPOINT ${SAVEPOINT}`, params: [] });
+          await invoke("pg_query", {
+            sql: `ROLLBACK TO SAVEPOINT ${SAVEPOINT}`,
+            params: [],
+            owner,
+          });
+          await invoke("pg_query", {
+            sql: `RELEASE SAVEPOINT ${SAVEPOINT}`,
+            params: [],
+            owner,
+          });
         } else {
-          await invoke("pg_rollback");
+          await invoke("pg_rollback", { owner });
         }
       } catch {
         /* session may be gone; the original error is what matters */
@@ -305,10 +355,14 @@ export default function ImportModal(p: Props) {
               <div className="imp-drop-in">
                 <div className="imp-big">Choose a CSV or TSV file</div>
                 <p className="intel-note">
-                  Parsed on your machine — nothing leaves the app until you press Import.
+                  Parsed on your machine — nothing leaves the app until you
+                  press Import.
                 </p>
                 <div className="intel-row" style={{ justifyContent: "center" }}>
-                  <button className="btn primary" onClick={() => fileRef.current?.click()}>
+                  <button
+                    className="btn primary"
+                    onClick={() => fileRef.current?.click()}
+                  >
                     Choose file…
                   </button>
                   <select
@@ -332,20 +386,31 @@ export default function ImportModal(p: Props) {
               <div className="intel-row imp-summary">
                 <span className="imp-file">{fileName}</span>
                 <span className="imp-count">
-                  {more ? `first ${table.rows.length.toLocaleString()} rows sampled` : `${table.rows.length.toLocaleString()} rows`}
+                  {more
+                    ? `first ${table.rows.length.toLocaleString()} rows sampled`
+                    : `${table.rows.length.toLocaleString()} rows`}
                 </span>
                 <span className="imp-meta">
                   UTF-8 · {DELIMITERS[delimiter]} · header row · {names.length}{" "}
                   {names.length === 1 ? "column" : "columns"}
                 </span>
                 <div className="grow" />
-                <button className="btn" onClick={() => setTable(null)} disabled={busy}>
+                <button
+                  className="btn"
+                  onClick={() => setTable(null)}
+                  disabled={busy}
+                >
                   Choose another
                 </button>
               </div>
 
               <div className="intel-row">
-                <select className="intel-input" style={{ flex: "0 0 170px" }} value={schema} onChange={(e) => setSchema(e.target.value)}>
+                <select
+                  className="intel-input"
+                  style={{ flex: "0 0 170px" }}
+                  value={schema}
+                  onChange={(e) => setSchema(e.target.value)}
+                >
                   {p.schemas.map((s) => (
                     <option key={s}>{s}</option>
                   ))}
@@ -364,15 +429,20 @@ export default function ImportModal(p: Props) {
               {isProd && (
                 <div className="er-warn">
                   <strong>Production.</strong> This creates a table and writes{" "}
-                  {more ? "every row in this file" : `${table.rows.length.toLocaleString()} rows`} to a live
-                  database.
+                  {more
+                    ? "every row in this file"
+                    : `${table.rows.length.toLocaleString()} rows`}{" "}
+                  to a live database.
                 </div>
               )}
 
               <div className="imp-cols">
                 {names.map((n, i) => (
                   <div key={i} className="imp-col">
-                    <span className="imp-src" title={displayCell(table.header[i])}>
+                    <span
+                      className="imp-src"
+                      title={displayCell(table.header[i])}
+                    >
                       {displayCell(table.header[i])}
                     </span>
                     <input
@@ -380,14 +450,22 @@ export default function ImportModal(p: Props) {
                       spellCheck={false}
                       autoComplete="off"
                       value={n}
-                      onChange={(e) => setNames((a) => a.map((x, j) => (j === i ? e.target.value : x)))}
+                      onChange={(e) =>
+                        setNames((a) =>
+                          a.map((x, j) => (j === i ? e.target.value : x)),
+                        )
+                      }
                     />
                     <select
                       className="intel-input"
                       style={{ flex: "0 0 120px" }}
                       value={types[i]}
                       onChange={(e) =>
-                        setTypes((a) => a.map((x, j) => (j === i ? (e.target.value as InferredType) : x)))
+                        setTypes((a) =>
+                          a.map((x, j) =>
+                            j === i ? (e.target.value as InferredType) : x,
+                          ),
+                        )
                       }
                     >
                       {TYPES.map((t) => (
@@ -406,7 +484,9 @@ export default function ImportModal(p: Props) {
                           column it becomes. */}
                       {names.map((n, i) => (
                         <th key={i} scope="col">
-                          <span className="imp-from">{displayCell(table.header[i])}</span>
+                          <span className="imp-from">
+                            {displayCell(table.header[i])}
+                          </span>
                           <span className="imp-to">→ {n}</span>
                         </th>
                       ))}
@@ -440,10 +520,14 @@ export default function ImportModal(p: Props) {
           <div className="modal-foot">
             {busy ? (
               <span className="er-note">
-                Read {progress.toFixed(0)}% of the file · {inserted.toLocaleString()} rows inserted…
+                Read {progress.toFixed(0)}% of the file ·{" "}
+                {inserted.toLocaleString()} rows inserted…
               </span>
             ) : (
-              <span className="er-note">Runs in one transaction — any failure rolls back the whole import.</span>
+              <span className="er-note">
+                Runs in one transaction — any failure rolls back the whole
+                import.
+              </span>
             )}
             <div className="grow" />
             <button
@@ -462,7 +546,11 @@ export default function ImportModal(p: Props) {
               onClick={run}
               disabled={busy || !target.trim() || names.some((n) => !n.trim())}
             >
-              {busy ? "Importing…" : more ? "Import all rows" : `Import ${table.rows.length.toLocaleString()} rows`}
+              {busy
+                ? "Importing…"
+                : more
+                  ? "Import all rows"
+                  : `Import ${table.rows.length.toLocaleString()} rows`}
             </button>
           </div>
         )}

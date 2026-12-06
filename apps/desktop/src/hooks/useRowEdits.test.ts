@@ -139,7 +139,8 @@ describe("useRowEdits — applying on its own", () => {
     stage(result, edit());
     const out = await apply(result);
     expect(out).toEqual({ kind: "applied", count: 1 });
-    expect(cmds()).toEqual(["pg_in_transaction", "pg_begin", "pg_query", "pg_commit"]);
+    // The confirmation for the write is fetched just before it is sent.
+    expect(cmds()).toEqual(["pg_in_transaction", "pg_begin", "pg_approve", "pg_query", "pg_commit"]);
   });
 
   it("sends the values as parameters, not as SQL text", async () => {

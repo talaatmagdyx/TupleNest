@@ -225,6 +225,13 @@ pub struct PgState {
     /// unconfirmed (its restore failed or could not be read back). The next
     /// statement re-applies and checks it first; see `ensure_timeout`.
     timeout_unsure: std::sync::atomic::AtomicBool,
+    /// Confirmations the window obtained for statements that ask first
+    /// (`pg_approve`); each is used once (see `take_approval`).
+    approvals: StdMutex<Vec<Approval>>,
+    /// The execution context (an editor tab, `tab:<id>`) whose transaction
+    /// is open on this session, if any. The window shows it; the checks are
+    /// here (see `check_tx_owner`).
+    tx_owner: StdMutex<Option<String>>,
 }
 
 impl PgState {
@@ -282,6 +289,8 @@ impl PgState {
             generation: std::sync::atomic::AtomicU64::new(0),
             session_timeout: StdMutex::new(SessionTimeout::default()),
             timeout_unsure: std::sync::atomic::AtomicBool::new(false),
+            approvals: StdMutex::new(Vec::new()),
+            tx_owner: StdMutex::new(None),
         }
     }
 
@@ -659,6 +668,7 @@ fn lost_or_error(state: &PgState, slot: &mut Option<Session>, e: &DriverError) -
     if let Ok(mut k) = state.live_key.lock() {
         *k = None;
     }
+    forget_session_context(state);
     tracing::warn!(
         component = "pg",
         "session marked broken after network error"
@@ -1244,6 +1254,7 @@ async fn install_session(
     state
         .timeout_unsure
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    forget_session_context(state);
     let old = state
         .result
         .lock()
@@ -1293,6 +1304,7 @@ pub async fn pg_disconnect(state: tauri::State<'_, PgState>) -> Result<(), Strin
     // Dropping the tunnel closes the SSH session.
     *state.tunnel.lock().map_err(|_| "tunnel lock poisoned")? = None;
     *state.live_key.lock().map_err(|_| "key lock poisoned")? = None;
+    forget_session_context(&state);
     drop(slot);
     if let Some(old) = old {
         drop(old);
@@ -2654,6 +2666,8 @@ pub async fn pg_query(
     detached: Option<bool>,
     max_rows: Option<usize>,
     no_timeout: Option<bool>,
+    approval: Option<String>,
+    owner: Option<String>,
 ) -> Result<QueryResultOut, String> {
     run_query(
         &app,
@@ -2663,6 +2677,8 @@ pub async fn pg_query(
         detached.unwrap_or(false),
         max_rows,
         no_timeout.unwrap_or(false),
+        approval.as_deref(),
+        owner.as_deref(),
     )
     .await
 }
@@ -2689,7 +2705,8 @@ pub async fn pg_query_read(
         ));
     }
     let cap = max_rows.unwrap_or(READ_ROW_CAP).min(READ_ROW_CAP);
-    run_query(&app, &state, sql, None, true, Some(cap), false).await
+    // No owner: a dashboard waits while a tab's transaction is open.
+    run_query(&app, &state, sql, None, true, Some(cap), false, None, None).await
 }
 
 /// Rows of an app-internal statement (a `SET`), thrown away.
@@ -2868,6 +2885,194 @@ fn is_rollback(sql: &str) -> bool {
     ) && !words.iter().skip(1).any(|w| w == "to" || w == "prepared")
 }
 
+/// A confirmation for one statement, from `pg_approve`.
+struct Approval {
+    token: String,
+    sql: String,
+    params: String,
+    dry_run: bool,
+    generation: u64,
+    env: Option<String>,
+    issued: std::time::Instant,
+}
+
+/// How long a confirmation stays usable: long enough for the window to send
+/// the statement, too short to be kept for later.
+const APPROVAL_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What a statement sent without its confirmation is refused with. The
+/// window recognises the prefix and asks, as if it had asked itself.
+pub const NEEDS_CONFIRMATION: &str = "Needs confirmation:";
+
+/// The session is gone or replaced: what was confirmed for it, and whose
+/// transaction it held, go with it.
+fn forget_session_context(state: &PgState) {
+    if let Ok(mut a) = state.approvals.lock() {
+        a.clear();
+    }
+    if let Ok(mut o) = state.tx_owner.lock() {
+        *o = None;
+    }
+}
+
+fn params_key(params: &Option<Vec<serde_json::Value>>) -> String {
+    serde_json::to_string(params).unwrap_or_default()
+}
+
+/*
+ * A confirmation for one statement that asks first (see
+ * `guard::needs_confirmation`): issued after the user answered the window's
+ * dialog, bound to the exact SQL and parameters, to dry run or run, to this
+ * session (its generation) and its environment, and used once within
+ * `APPROVAL_TTL`. None when the statement does not ask, so the window need
+ * not know the policy to use it.
+ *
+ * It stops the app's own paths from running such a statement unasked, and a
+ * dry run's confirmation from running it for real. It is not proof against
+ * a compromised WebView, which could call this itself: the database role is
+ * that boundary.
+ */
+#[tauri::command]
+pub async fn pg_approve(
+    state: tauri::State<'_, PgState>,
+    sql: String,
+    params: Option<Vec<serde_json::Value>>,
+    dry_run: Option<bool>,
+) -> Result<Option<String>, String> {
+    let guard = state.session.lock().await;
+    guard.as_ref().ok_or("not connected")?;
+    let dry_run = dry_run.unwrap_or(false);
+    let (_, env) = session_identity(&state);
+    if !crate::guard::needs_confirmation(&sql, env.as_deref(), dry_run) {
+        return Ok(None);
+    }
+    let token = ExecutionId::new().to_string();
+    let mut approvals = state
+        .approvals
+        .lock()
+        .map_err(|_| "approval lock poisoned")?;
+    approvals.retain(|a| a.issued.elapsed() < APPROVAL_TTL);
+    // A script confirms one statement at a time; a few dozen outstanding
+    // is already more than any path in the window asks for at once.
+    if approvals.len() >= 256 {
+        approvals.remove(0);
+    }
+    approvals.push(Approval {
+        token: token.clone(),
+        sql,
+        params: params_key(&params),
+        dry_run,
+        generation: state.current_generation(),
+        env,
+        issued: std::time::Instant::now(),
+    });
+    Ok(Some(token))
+}
+
+/// Uses up the confirmation `token` if it is for exactly this statement on
+/// this session; true when it was.
+fn take_approval(
+    state: &PgState,
+    token: Option<&str>,
+    sql: &str,
+    params: &str,
+    dry_run: bool,
+    env: Option<&str>,
+) -> bool {
+    let Some(token) = token else { return false };
+    let Ok(mut approvals) = state.approvals.lock() else {
+        return false;
+    };
+    let Some(i) = approvals.iter().position(|a| a.token == token) else {
+        return false;
+    };
+    let a = approvals.remove(i);
+    a.sql == sql
+        && a.params == params
+        && a.dry_run == dry_run
+        && a.generation == state.current_generation()
+        && a.env.as_deref() == env
+        && a.issued.elapsed() < APPROVAL_TTL
+}
+
+/// Refuses a statement that asks first unless it carries its confirmation.
+fn check_confirmed(
+    state: &PgState,
+    sql: &str,
+    params: &str,
+    dry_run: bool,
+    approval: Option<&str>,
+) -> Result<(), String> {
+    let (_, env) = session_identity(state);
+    if !crate::guard::needs_confirmation(sql, env.as_deref(), dry_run)
+        || take_approval(state, approval, sql, params, dry_run, env.as_deref())
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{NEEDS_CONFIRMATION} on this connection this statement asks before it runs, and it \
+         came without that confirmation. Nothing was run."
+    ))
+}
+
+/// Is `owner` an editor tab (`tab:<id>`), rather than a notebook or another
+/// part of the app?
+fn is_editor_tab(owner: &str) -> bool {
+    owner.starts_with("tab:")
+}
+
+/*
+ * Transaction ownership. A transaction belongs to the editor tab that began
+ * it (Begin, a typed BEGIN, or a dry run whose rollback failed). Tabs share
+ * one session, as psql's do, so another tab may still run an ordinary
+ * statement in it — but not end it, start another, or dry-run in it. A
+ * notebook or a dashboard runs nothing while a tab's transaction is open:
+ * its statement would land in that transaction, and one that failed would
+ * abort the tab's work.
+ */
+fn check_tx_owner(
+    state: &PgState,
+    caller: Option<&str>,
+    sql: &str,
+    dry_run: bool,
+) -> Result<(), String> {
+    let Some(owner) = state.tx_owner.lock().ok().and_then(|o| o.clone()) else {
+        return Ok(());
+    };
+    if caller == Some(owner.as_str()) {
+        return Ok(());
+    }
+    let tab = caller.is_some_and(is_editor_tab);
+    if tab && !dry_run && !is_transaction_control(sql) {
+        return Ok(());
+    }
+    Err(if tab {
+        "Not run: the open transaction belongs to another tab. Commit or roll it back from \
+         that tab first."
+            .into()
+    } else {
+        "Not run: a transaction is open in an editor tab. This runs again once that \
+         transaction is committed or rolled back."
+            .into()
+    })
+}
+
+/// After a statement that may have opened or ended a transaction, take the
+/// server's word for it: a transaction now open belongs to whoever opened
+/// it; none open means no owner.
+async fn resync_tx_owner(state: &PgState, session: &Session, caller: Option<&str>) {
+    let Ok(open) = session.server_in_transaction().await else {
+        return;
+    };
+    if let Ok(mut owner) = state.tx_owner.lock() {
+        if !open {
+            *owner = None;
+        } else if owner.is_none() {
+            *owner = caller.map(str::to_owned);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_query(
     app: &tauri::AppHandle,
@@ -2877,6 +3082,8 @@ async fn run_query(
     detached: bool,
     max_rows: Option<usize>,
     no_timeout: bool,
+    approval: Option<&str>,
+    owner: Option<&str>,
 ) -> Result<QueryResultOut, String> {
     let cap = match max_rows {
         Some(n) if detached => n.clamp(1, RESULT_STORE_CAP),
@@ -2909,6 +3116,8 @@ async fn run_query(
         .lock()
         .map(|t| t.clone())
         .unwrap_or_default();
+    check_tx_owner(state, owner, &sql, false)?;
+    check_confirmed(state, &sql, &params_key(&params), false, approval)?;
     ensure_timeout(state, session, &sql).await?;
     let lifted = if no_timeout {
         lift_timeout(session, timeout.ms, &sql).await?
@@ -2943,6 +3152,9 @@ async fn run_query(
         row_limit: cap as u64,
     };
     let outcome = session.execute(request, &sink).await;
+    if outcome.is_ok() && is_transaction_control(&sql) {
+        resync_tx_owner(state, session, owner).await;
+    }
     if let Some(ms) = lifted {
         // A session that has gone is dropped below; there is nothing to set.
         let gone = matches!(&outcome, Err(e) if matches!(e.category, tuplenest_driver_api::ErrorCategory::Network));
@@ -3151,6 +3363,8 @@ pub async fn pg_dry_run(
     state: tauri::State<'_, PgState>,
     sql: String,
     params: Option<Vec<serde_json::Value>>,
+    approval: Option<String>,
+    owner: Option<String>,
 ) -> Result<DryRunOut, String> {
     let shape = crate::guard::dry_run_shape(&sql).map_err(|why| format!("Not run: {why}"))?;
     let started_wall = std::time::Instant::now();
@@ -3161,6 +3375,16 @@ pub async fn pg_dry_run(
             &tuplenest_driver_api::dry_run::read_only_refusal(),
         ));
     }
+    // A dry run inside a transaction sets a savepoint in it: only the tab
+    // that owns it may. And its confirmation is a dry run's, never a run's.
+    check_tx_owner(&state, owner.as_deref(), &sql, true)?;
+    check_confirmed(
+        &state,
+        &sql,
+        &params_key(&params),
+        true,
+        approval.as_deref(),
+    )?;
     ensure_timeout(&state, session, &sql).await?;
     audit_if_audited(&app, &state, &crate::guard::dry_run_record(&sql)).await?;
 
@@ -3197,6 +3421,12 @@ pub async fn pg_dry_run(
             );
             if e.title == tuplenest_driver_api::dry_run::DRY_RUN_NOT_ROLLED_BACK {
                 tracing::error!(component = "pg", "dry run was not rolled back");
+                // What is left open is this tab's to roll back.
+                if let Ok(mut o) = state.tx_owner.lock() {
+                    if o.is_none() {
+                        *o = owner.clone();
+                    }
+                }
             }
             // A lost connection: the server rolls back what it held open
             // when the connection ends, and the session is closed here as
@@ -4183,14 +4413,23 @@ pub fn pg_metadata_cached(
 // --- Transactions (E1.4) ----------------------------------------------------
 
 #[tauri::command]
-pub async fn pg_begin(state: tauri::State<'_, PgState>) -> Result<(), String> {
+pub async fn pg_begin(
+    state: tauri::State<'_, PgState>,
+    owner: Option<String>,
+) -> Result<(), String> {
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
+    check_tx_owner(&state, owner.as_deref(), "BEGIN", false)?;
     match session
         .begin(tuplenest_driver_api::TransactionOptions::default())
         .await
     {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            if let Ok(mut o) = state.tx_owner.lock() {
+                *o = owner;
+            }
+            Ok(())
+        }
         Err(e) => Err(lost_or_error(&state, &mut guard, &e)),
     }
 }
@@ -4208,20 +4447,33 @@ pub async fn pg_in_transaction(state: tauri::State<'_, PgState>) -> Result<bool,
 }
 
 #[tauri::command]
-pub async fn pg_commit(state: tauri::State<'_, PgState>) -> Result<(), String> {
+pub async fn pg_commit(
+    state: tauri::State<'_, PgState>,
+    owner: Option<String>,
+) -> Result<(), String> {
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
-    match session.commit().await {
+    check_tx_owner(&state, owner.as_deref(), "COMMIT", false)?;
+    let ended = session.commit().await;
+    // A failed COMMIT usually ends the transaction too: ask the server.
+    resync_tx_owner(&state, session, owner.as_deref()).await;
+    match ended {
         Ok(()) => Ok(()),
         Err(e) => Err(lost_or_error(&state, &mut guard, &e)),
     }
 }
 
 #[tauri::command]
-pub async fn pg_rollback(state: tauri::State<'_, PgState>) -> Result<(), String> {
+pub async fn pg_rollback(
+    state: tauri::State<'_, PgState>,
+    owner: Option<String>,
+) -> Result<(), String> {
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
-    match session.rollback().await {
+    check_tx_owner(&state, owner.as_deref(), "ROLLBACK", false)?;
+    let ended = session.rollback().await;
+    resync_tx_owner(&state, session, owner.as_deref()).await;
+    match ended {
         Ok(()) => Ok(()),
         Err(e) => Err(lost_or_error(&state, &mut guard, &e)),
     }
@@ -4841,6 +5093,123 @@ mod tests {
         file.engine = Some("sqlite".into());
         let (_, t) = with_timeout_default(&on, file);
         assert_eq!((t.ms, t.sqlite), (60_000, true));
+    }
+
+    fn approve(
+        state: &PgState,
+        sql: &str,
+        params: &str,
+        dry_run: bool,
+        env: Option<&str>,
+    ) -> String {
+        let token = ExecutionId::new().to_string();
+        state.approvals.lock().unwrap().push(Approval {
+            token: token.clone(),
+            sql: sql.into(),
+            params: params.into(),
+            dry_run,
+            generation: state.current_generation(),
+            env: env.map(str::to_owned),
+            issued: std::time::Instant::now(),
+        });
+        token
+    }
+
+    #[test]
+    fn a_statement_that_asks_first_runs_only_with_its_own_single_use_confirmation() {
+        let state = empty_state();
+        *state.connected_env.lock().unwrap() = Some("prod".into());
+        let del = "delete from orders where id = 1";
+        let none = params_key(&None);
+
+        // No confirmation: refused, with the prefix the window recognises.
+        let e = check_confirmed(&state, del, &none, false, None).unwrap_err();
+        assert!(e.starts_with(NEEDS_CONFIRMATION), "{e}");
+        // A plain read needs none.
+        assert!(check_confirmed(&state, "select 1", &none, false, None).is_ok());
+
+        // Its own confirmation works once.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_ok());
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // Not for another statement, other parameters, or a real run when it
+        // was given for a dry run.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(
+            &state,
+            "delete from orders where id = 2",
+            &none,
+            false,
+            Some(&t)
+        )
+        .is_err());
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(&state, del, "[2]", false, Some(&t)).is_err());
+        let t = approve(&state, del, &none, true, Some("prod"));
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // Not after the session was replaced, nor on another environment.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        state.next_generation();
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+        let t = approve(&state, del, &none, false, Some("staging"));
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // Not once it has expired.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        state.approvals.lock().unwrap()[0].issued = std::time::Instant::now()
+            .checked_sub(APPROVAL_TTL + std::time::Duration::from_secs(1))
+            .unwrap();
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // A new session forgets every confirmation.
+        approve(&state, del, &none, false, Some("prod"));
+        forget_session_context(&state);
+        assert!(state.approvals.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_transaction_belongs_to_its_tab_and_only_that_tab_ends_it() {
+        let state = empty_state();
+        // No transaction: anyone runs anything.
+        assert!(check_tx_owner(&state, None, "select 1", false).is_ok());
+        *state.tx_owner.lock().unwrap() = Some("tab:a".into());
+
+        // The owner does anything.
+        for sql in ["select 1", "COMMIT", "rollback"] {
+            assert!(
+                check_tx_owner(&state, Some("tab:a"), sql, false).is_ok(),
+                "{sql}"
+            );
+        }
+        assert!(check_tx_owner(&state, Some("tab:a"), "delete from t where id = 1", true).is_ok());
+
+        // Another tab shares the session, as in psql, but cannot end the
+        // transaction, open another, or dry-run inside it.
+        assert!(check_tx_owner(&state, Some("tab:b"), "select 1", false).is_ok());
+        for sql in [
+            "COMMIT",
+            "end",
+            "ROLLBACK",
+            "BEGIN",
+            "SAVEPOINT s",
+            "RELEASE s",
+        ] {
+            let e = check_tx_owner(&state, Some("tab:b"), sql, false).unwrap_err();
+            assert!(e.contains("another tab"), "{sql}: {e}");
+        }
+        assert!(check_tx_owner(&state, Some("tab:b"), "delete from t where id = 1", true).is_err());
+
+        // A notebook or a dashboard runs nothing in it.
+        for caller in [Some("notebook:n1"), None] {
+            let e = check_tx_owner(&state, caller, "select 1", false).unwrap_err();
+            assert!(e.contains("open in an editor tab"), "{caller:?}: {e}");
+        }
+
+        // A new session forgets the owner.
+        forget_session_context(&state);
+        assert!(check_tx_owner(&state, None, "select 1", false).is_ok());
     }
 
     #[test]
