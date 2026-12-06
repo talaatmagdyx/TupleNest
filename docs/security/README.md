@@ -29,7 +29,10 @@ the client does.
 | **Type the name** | App | On `prod` and `staging`, an unbounded `UPDATE`/`DELETE`, a `DROP` or a `TRUNCATE` keeps *Run anyway* disabled until you type the target's name | |
 | **Audit before run** | App | On `prod` and `staging`, each statement from the window, and on every connection except `dev` and `test` each statement from MCP, is written to the local audit log before it is sent. If that write fails, the statement isn't sent | The log records what was submitted, not the outcome; the outcome is in history |
 | **History without prod SQL** | App | On `prod`, no SQL text is stored in history. Elsewhere, common secret values are removed. `-- tuplenest:no-history` skips a statement | Doesn't apply to the audit log, which keeps prod and staging SQL by design |
-| **Transaction ownership** | App | A transaction belongs to the tab that began it. Another tab can't commit it, and closing a tab mid-transaction asks | |
+| **Confirmations checked in the core** | App | A write the guard would ask about on `prod` and `staging` is refused by the app's core unless the window asked first: the answer is a single-use approval for that exact statement and connection, valid for two minutes | A compromised window can still ask for approval; the dialog is the check |
+| **Transaction ownership** | App | A transaction belongs to the tab that began it. The core refuses Commit or Rollback from another tab, a notebook or a dashboard, and closing a tab mid-transaction asks | |
+| **Session monitor actions** | App + database | Cancel and Terminate name the session by PID and start time, checked in one statement, so a reused PID is never hit. On `prod` and `staging` Terminate needs the PID typed, and both are audited before they run | |
+| **Cut values** | App | A value too large to show whole is shown cut, and a result holding one can't be edited, exported or copied | |
 | **Reviewed row edits** | App | Grid edits become `UPDATE` statements you read before they are sent, keyed on the full primary key or `rowid` | |
 | **Row limit** | App | A result keeps at most 20,000 rows, and a plain read stops there | |
 | **TLS** | Connection | `verify-full` is the default for new PostgreSQL connections and fails closed | You can choose a weaker mode per connection |

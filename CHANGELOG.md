@@ -5,7 +5,17 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.4] — release candidate, not yet published
+
+Moves safety checks into the app's core, binds transactions and admin
+actions to where they were started, and makes partial results say so.
+
 ### Changed
+
+- **Confirmations are enforced by the app's core.** A write on prod or staging that needs your OK is refused unless the window asked you first and you said yes; the approval is single-use and expires after two minutes.
+- **A transaction belongs to the tab that opened it.** Commit and Rollback from another tab, a notebook or a dashboard are refused, and the prompts on disconnect name the tab that holds it.
+- **Cancel and Terminate in the session monitor** act only on the session you picked (checked by its PID and start time), ask you to type the PID to terminate on prod and staging, and are written to the audit log before they run.
+- **MCP `list_connections` no longer gives the host, port or full file path**, only the database or file name.
 
 - **A dry run on production asks first**, with one click, because it really executes: it takes locks, fires triggers, advances sequences, and calls out of the database aren't undone. The result now also says that trigger and cascade changes aren't in the count, and that Run for real may change a different number of rows.
 
@@ -14,6 +24,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **A dry run whose rollback fails can't be committed.** If both rollbacks fail on a connection that is still open, nothing else runs on it, Commit included, until a Rollback succeeds or you disconnect. Before, Commit was one click away.
 - **Dry runs no longer send every returned row over the network.** The preview is limited on the server while the count stays exact: dry-running an `UPDATE` of 200,000 rows of 2 KB went from 6.9 s to 1.7 s, and 1,000,000 narrow rows from 3.9 s to 3.0 s.
 - **SQLite dry runs catch deferred foreign keys** that would fail at COMMIT, as PostgreSQL dry runs already do.
+- **A dry run that can't be rolled back says so**, with what is known about the transaction, instead of a generic error.
+- **The query time limit is always back in place after Run without timeout.** If the app can't confirm the limit was restored, nothing but Rollback runs until it can.
+- **Values cut for display are never used as data.** A result with cut values can't be edited, exported or copied, and the grid says why.
+- **A result too large for the disk stops cleanly.** If the temporary file can't be written, the rows so far are kept and the grid says the result is partial, instead of memory growing without limit.
+- **Test connection tries every address** a host resolves to, as connecting does, so a host with an unreachable IPv6 address no longer fails the test.
 
 ## [0.2.3] — 2026-12-03
 
