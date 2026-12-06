@@ -129,6 +129,12 @@ pub struct ExecutionSummary {
     pub duration_ms: u64,
     /// Server notices/warnings emitted during execution.
     pub messages: Vec<String>,
+    /// Cells of the returned rows that were cut, or replaced by a
+    /// placeholder, because they were too large to keep whole. Their values
+    /// are display text, not the data: nothing may treat them as the data
+    /// (an export, a generated INSERT, a row edit).
+    #[serde(default)]
+    pub cells_truncated: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

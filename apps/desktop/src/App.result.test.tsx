@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { CONNECTION, backend, type Backend } from "./test/backend";
@@ -18,7 +24,10 @@ const mount = async () => {
   return user;
 };
 
-const palette = async (user: ReturnType<typeof userEvent.setup>, term: string) => {
+const palette = async (
+  user: ReturnType<typeof userEvent.setup>,
+  term: string,
+) => {
   await user.keyboard("{Meta>}k{/Meta}");
   await user.type(await screen.findByPlaceholderText(/type a command/i), term);
   await user.keyboard("{Enter}");
@@ -31,7 +40,10 @@ const connected = async () => {
   return user;
 };
 
-const run = async (user: ReturnType<typeof userEvent.setup>, sql = "select kind, n from t") => {
+const run = async (
+  user: ReturnType<typeof userEvent.setup>,
+  sql = "select kind, n from t",
+) => {
   const ta = screen.getByRole("textbox", { name: /sql editor/i });
   await user.click(ta);
   await user.clear(ta);
@@ -65,7 +77,9 @@ describe("App — copying the result", () => {
     const csv = within(menu).getAllByRole("menuitem", { name: /^CSV/ });
     await user.click(csv[csv.length - 1]);
     expect(await screen.findByText("CSV copied — 2 rows")).toBeInTheDocument();
-    expect(be.sent("copy_result_text")).toEqual([{ kind: "csv", mode: "spreadsheet-safe", limit: 2 }]);
+    expect(be.sent("copy_result_text")).toEqual([
+      { kind: "csv", mode: "spreadsheet-safe", limit: 2 },
+    ]);
   });
 
   it("copies as markdown too", async () => {
@@ -100,7 +114,9 @@ describe("App — exporting the result", () => {
     // Two places say it now, and both should: the toast at export time, and
     // the footer, which is the number someone reads to decide whether they
     // have seen everything. `findAllBy` rather than `findBy` for that reason.
-    expect(await screen.findAllByText(/2 of 4,213,662 rows \(truncated\)/)).not.toHaveLength(0);
+    expect(
+      await screen.findAllByText(/2 of 4,213,662 rows \(truncated\)/),
+    ).not.toHaveLength(0);
   });
 
   it("gives no exact total when the backend stopped reading at the limit", async () => {
@@ -119,13 +135,51 @@ describe("App — exporting the result", () => {
     }));
     const user = await connected();
     await run(user);
-    expect(await screen.findByText(/showing first 2 of 2\+ rows \(stopped at the limit\)/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /showing first 2 of 2\+ rows \(stopped at the limit\)/,
+      ),
+    ).toBeInTheDocument();
     const menu = await exportMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "CSV .csv" }));
-    expect(await screen.findAllByText(/2\+ rows \(stopped at the limit\)/)).not.toHaveLength(0);
+    expect(
+      await screen.findAllByText(/2\+ rows \(stopped at the limit\)/),
+    ).not.toHaveLength(0);
     expect(screen.queryByText(/\(truncated\)/)).toBeNull();
   });
 
+  it("says when values were cut for display, and that the result is not edited, exported or copied", async () => {
+    be.on("pg_query", () => ({
+      columns: [{ name: "body", dbType: "text" }],
+      totalRows: 1,
+      storedRows: 1,
+      truncated: false,
+      rowsAffected: null,
+      cellsTruncated: 1,
+    }));
+    const user = await connected();
+    await run(user);
+    const note = await screen.findByText(
+      /1 value was too large to show whole and is cut/,
+    );
+    expect(note).toHaveTextContent(/can.t be edited, exported or copied/);
+  });
+
+  it("says the result is partial when the disk refused the rest", async () => {
+    be.on("pg_query", () => ({
+      columns: [{ name: "body", dbType: "text" }],
+      totalRows: 5,
+      storedRows: 1,
+      truncated: true,
+      rowsAffected: null,
+      spillFailed: true,
+    }));
+    const user = await connected();
+    await run(user);
+    expect(
+      await screen.findByText(/disk could not hold the rest of this result/),
+    ).toBeInTheDocument();
+  });
 
   it("does not cry truncation on a complete export", async () => {
     const user = await connected();
@@ -142,7 +196,9 @@ describe("App — exporting the result", () => {
     const user = await connected();
     await run(user);
     const menu = await exportMenu(user);
-    await user.click(within(menu).getByRole("menuitem", { name: "JSON .json" }));
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "JSON .json" }),
+    );
     expect(await screen.findByText(/Export failed/)).toBeInTheDocument();
   });
 
@@ -164,11 +220,16 @@ describe("App — exporting the result", () => {
     const user = await connected();
     await run(user);
     const menu = await exportMenu(user);
-    await user.click(within(menu).getByRole("menuitem", { name: "Markdown .md" }));
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Markdown .md" }),
+    );
     await waitFor(() => expect(be.sent("export_finish")).toHaveLength(1));
     const begun = be.sent("export_begin")[0] as { extensions: string[] };
     expect(begun.extensions).toEqual(["md"]);
-    expect(be.sent("export_result_page")[0]).toMatchObject({ kind: "md", offset: 0 });
+    expect(be.sent("export_result_page")[0]).toMatchObject({
+      kind: "md",
+      offset: 0,
+    });
   });
 
   it("opens the save panel before formatting anything", async () => {
@@ -182,7 +243,10 @@ describe("App — exporting the result", () => {
     const before = be.calls().length;
     await user.click(within(menu).getByRole("menuitem", { name: "CSV .csv" }));
     await waitFor(() => expect(be.sent("export_finish")).toHaveLength(1));
-    const order = be.calls().slice(before).filter((c) => c.startsWith("export_"));
+    const order = be
+      .calls()
+      .slice(before)
+      .filter((c) => c.startsWith("export_"));
     expect(order[0]).toBe("export_begin");
   });
 
@@ -198,7 +262,10 @@ describe("App — exporting the result", () => {
       truncated: false,
       rowsAffected: null,
     }));
-    be.on("export_result_page", (a) => new Promise((resolve) => setTimeout(() => resolve(a.limit), 20)));
+    be.on(
+      "export_result_page",
+      (a) => new Promise((resolve) => setTimeout(() => resolve(a.limit), 20)),
+    );
   };
 
   it("stops on Cancel and removes what it had written", async () => {
@@ -211,7 +278,9 @@ describe("App — exporting the result", () => {
     const menu = await exportMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "CSV .csv" }));
 
-    await user.click(await screen.findByRole("button", { name: "Cancel export" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Cancel export" }),
+    );
     await waitFor(() => expect(be.sent("export_abort")).toHaveLength(1));
     expect(be.sent("export_finish")).toHaveLength(0);
     expect(await screen.findByText(/Export cancelled/)).toBeInTheDocument();
@@ -226,7 +295,9 @@ describe("App — exporting the result", () => {
     await run(user);
     const menu = await exportMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "CSV .csv" }));
-    expect(await screen.findByText(/Exporting [\d,]+ of 9,000 rows/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Exporting [\d,]+ of 9,000 rows/),
+    ).toBeInTheDocument();
     // Let it finish before the test ends. Testing-library unmounts the tree
     // between tests but cannot stop an in-flight promise chain, and a nine-page
     // export left running keeps calling `invoke` — into the *next* test's fake
@@ -240,7 +311,11 @@ describe("App — exporting the result", () => {
     const menu = await exportMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "CSV .csv" }));
     await waitFor(() => expect(be.sent("export_finish")).toHaveLength(1));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel export" })).toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Cancel export" }),
+      ).toBeNull(),
+    );
   });
 
   it("does no work at all when the save panel is cancelled", async () => {

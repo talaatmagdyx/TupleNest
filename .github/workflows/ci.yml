@@ -282,6 +282,19 @@ jobs:
         # `--include-ignored`, or this job re-runs exactly the tests the job
         # above already ran and proves nothing.
         run: cargo test -p tuplenest-driver-postgres -- --include-ignored
+      # The app's own live tests: approvals, transaction ownership, timeout
+      # restore, session admin, MCP and backup. pg_dump refuses a server newer
+      # than itself, so the client is 17 for every server in the matrix.
+      - name: PostgreSQL 17 client tools
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+      - name: App live tests against a real server
+        # The OS keychain contract runs in the rust jobs above, not here.
+        run: cargo test -p tuplenest-desktop -- --ignored --skip live_os_keychain_contract
   # SSH tunnels, against a real sshd.
   #
   # `ssh-core` had **zero** effective coverage: its only three tests were

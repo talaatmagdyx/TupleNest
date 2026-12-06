@@ -623,6 +623,7 @@ impl SqliteSession {
                 more_rows: pumped.more_rows,
                 duration_ms: started.elapsed().as_millis() as u64,
                 messages: Vec::new(),
+                cells_truncated: 0,
             },
             extra,
         ))
@@ -825,6 +826,7 @@ impl DatabaseSession for SqliteSession {
                 more_rows: false,
                 duration_ms: started.elapsed().as_millis() as u64,
                 messages: Vec::new(),
+                cells_truncated: 0,
             });
         }
         let read_only = self.read_only;

@@ -87,6 +87,7 @@ impl Session for FakeSession {
             more_rows: delivered < self.rows as u64,
             duration_ms: 1,
             messages: vec![],
+            cells_truncated: 0,
         })
     }
 }
@@ -430,8 +431,9 @@ async fn the_listing_shows_no_secrets() {
     assert_eq!(c["environment"], "prod");
     assert_eq!(c["access"], "read_only");
     assert_eq!(c["engine"], "postgresql");
-    assert_eq!(c["host"], "p.internal");
+    assert!(c.get("host").is_none() && c.get("port").is_none(), "{c}");
     let text = list.to_string();
+    assert!(!text.contains("p.internal"), "no host: {text}");
     assert!(!text.contains("tn-secret"), "{text}");
     assert!(!text.contains("pw-p"), "{text}");
     assert!(!text.contains("ops"), "no user name: {text}");
@@ -1012,6 +1014,7 @@ async fn results_stop_at_the_byte_cap_and_say_so() {
                 more_rows: false,
                 duration_ms: 1,
                 messages: vec![],
+                cells_truncated: 0,
             })
         }
     }
@@ -1329,6 +1332,29 @@ async fn live_read_only_reads_and_refuses_writes() {
     .await;
     assert!(!err, "{out}");
     assert_eq!(out["rows"], json!([[42, "a"]]));
+    assert_eq!(out["cellsTruncated"], 0);
+
+    // Text over the cell cap is past the byte cap too: the row is left out
+    // and the result says it is truncated.
+    let (out, err) = call(
+        &mut s,
+        "run_query",
+        json!({"connection": "ro", "sql": "select repeat('x', 2000000) as big"}),
+    )
+    .await;
+    assert!(!err, "{out}");
+    assert_eq!(out["truncated"], true);
+    assert_eq!(out["rows"], json!([]));
+    // A large BYTEA comes back as a cut preview, and says so.
+    let (out, err) = call(
+        &mut s,
+        "run_query",
+        json!({"connection": "ro", "sql": "select decode(repeat('ab', 2000000), 'hex') as big"}),
+    )
+    .await;
+    assert!(!err, "{}", &out.to_string()[..200]);
+    assert_eq!(out["cellsTruncated"], 1);
+    assert_eq!(out["rowCount"], 1);
 
     let (out, err) = call(
         &mut s,
@@ -1482,10 +1508,8 @@ async fn sqlite_tools_list_describe_query_and_explain() {
 
     let (out, _) = call(&mut s, "list_connections", json!({})).await;
     assert_eq!(out["connections"][0]["engine"], "sqlite");
-    assert!(out["connections"][0]["path"]
-        .as_str()
-        .unwrap()
-        .ends_with("app.db"));
+    assert_eq!(out["connections"][0]["file"], "app.db");
+    assert!(out["connections"][0].get("path").is_none());
     assert!(out["connections"][0].get("host").is_none());
 
     let (out, err) = call(&mut s, "list_schemas", json!({"connection": "lite"})).await;
@@ -1764,4 +1788,247 @@ async fn live_a_cancel_from_the_client_stops_the_running_statement() {
     assert_eq!(reply["id"], 5);
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// A long run of the app's backend paths against a real server, for a soak:
+/// connect and disconnect, reads into a spilling result store, cancel,
+/// transactions committed and rolled back, dry runs, catalog reads, and MCP
+/// requests. Returns at once unless TUPLENEST_SOAK_SECS is set, so CI's live
+/// run is unaffected. Prints a progress line a minute; an external sampler
+/// records the process's memory, threads and files.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*) and TUPLENEST_SOAK_SECS"]
+async fn live_soak() {
+    use crate::engine::Session;
+    use tuplenest_driver_api::{DatabaseSession, DmlVerb, DryRunRequest, MetadataRequest};
+    let Some(secs) = std::env::var("TUPLENEST_SOAK_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+    let config = || tuplenest_driver_api::ConnectionConfig {
+        driver_id: "postgres".into(),
+        name: "soak".into(),
+        environment: tuplenest_driver_api::Environment::Dev,
+        read_only: false,
+        host: env("TUPLENEST_TEST_PG_HOST", "localhost"),
+        port: env("TUPLENEST_TEST_PG_PORT", "5432").parse().unwrap(),
+        database: env("TUPLENEST_TEST_PG_DB", "postgres"),
+        username: env("TUPLENEST_TEST_PG_USER", "postgres"),
+        secret_ref: None,
+        tls_mode: tuplenest_driver_api::TlsMode::Disabled,
+        tls_ca_path: None,
+        options: Default::default(),
+        default_statement_timeout_ms: 30_000,
+    };
+    let pw = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+    let connect = || async {
+        let s: Session = tuplenest_driver_postgres::PostgresDriver
+            .connect_concrete_with_password(config(), pw.as_deref())
+            .await
+            .unwrap()
+            .into();
+        s
+    };
+    let req = |sql: &str| QueryRequest {
+        execution_id: ExecutionId::new(),
+        sql: sql.into(),
+        params: vec![],
+        row_limit: 20_000,
+    };
+    struct Rows(StdMutex<tuplenest_result_stream::RowStore>);
+    #[async_trait]
+    impl BatchSink for Rows {
+        async fn deliver(&self, batch: RowBatch) -> Result<(), Box<DriverError>> {
+            let mut s = self.0.lock().unwrap();
+            for row in batch.rows {
+                let mut buf = Vec::new();
+                crate::pg::write_row(&mut buf, &row);
+                s.push(std::str::from_utf8(&buf).unwrap());
+            }
+            Ok(())
+        }
+    }
+    struct Null;
+    #[async_trait]
+    impl BatchSink for Null {
+        async fn deliver(&self, _: RowBatch) -> Result<(), Box<DriverError>> {
+            Ok(())
+        }
+    }
+
+    // MCP over the same server.
+    let mstore = Arc::new(StdMutex::new(Store::open_in_memory().unwrap()));
+    let keychain = Arc::new(MemoryStore::new());
+    let secret_ref = pw
+        .clone()
+        .map(|p| keychain.set(Secret::new(p)).unwrap().key().to_string());
+    {
+        let c = config();
+        let s = mstore.lock().unwrap();
+        s.connection_upsert(&ConnectionRecord {
+            id: "soak".into(),
+            name: "soak".into(),
+            engine: "postgres".into(),
+            environment: Some("dev".into()),
+            color: None,
+            read_only: false,
+            host: c.host,
+            port: c.port,
+            database: c.database,
+            username: c.username,
+            secret_ref,
+            tls_mode: "disabled".into(),
+            tls_ca_path: None,
+            ssh_json: None,
+            options_json: None,
+            statement_timeout_ms: 0,
+        })
+        .unwrap();
+        s.mcp_access_set("soak", McpAccess::ReadOnly).unwrap();
+    }
+    let mut mcp = McpServer::new(mstore, keychain, Arc::new(super::backend::DriverConnector));
+
+    let mut setup = connect().await;
+    setup
+        .execute(
+            req("CREATE TABLE IF NOT EXISTS tn_soak (id bigserial primary key, v int not null)"),
+            &Null,
+        )
+        .await
+        .unwrap();
+    drop(setup);
+
+    let started = std::time::Instant::now();
+    let mut last = started;
+    let (mut iters, mut errors) = (0u64, 0u64);
+    while started.elapsed().as_secs() < secs {
+        let mut s = connect().await;
+        let mut ok = true;
+        // Name the step that failed, so a failure can be classified.
+        macro_rules! step {
+            ($name:expr, $e:expr) => {{
+                let good: bool = $e;
+                if !good {
+                    println!(
+                        "SOAK fail step={} t={}s",
+                        $name,
+                        started.elapsed().as_secs()
+                    );
+                }
+                ok &= good;
+            }};
+        }
+        // A read into a store small enough to spill to a temp file.
+        let store = Rows(StdMutex::new(
+            tuplenest_result_stream::RowStore::new(20_000).with_layout(16 * 1024, 64 * 1024),
+        ));
+        step!(
+            "read",
+            s.execute(
+                req("SELECT * FROM generate_series(1, 20000) g, md5(g::text) m"),
+                &store,
+            )
+            .await
+            .is_ok()
+        );
+        step!("spilled", store.0.lock().unwrap().spilled());
+        drop(store);
+        // Cancel a slow statement.
+        let cancel = s.cancel_handle();
+        let killer = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = cancel.cancel().await;
+        });
+        step!(
+            "cancel",
+            s.execute(req("SELECT pg_sleep(5)"), &Null).await.is_err()
+        );
+        let _ = killer.await;
+        // Transactions, rolled back and committed.
+        for commit in [false, true] {
+            step!("begin", s.begin(Default::default()).await.is_ok());
+            step!(
+                "insert",
+                s.execute(req("INSERT INTO tn_soak (v) VALUES (1)"), &Null)
+                    .await
+                    .is_ok()
+            );
+            step!(
+                "end-tx",
+                if commit {
+                    s.commit().await
+                } else {
+                    s.rollback().await
+                }
+                .is_ok()
+            );
+        }
+        step!(
+            "delete",
+            s.execute(req("DELETE FROM tn_soak"), &Null).await.is_ok()
+        );
+        // A dry run.
+        let sql = "UPDATE tn_soak SET v = v + 1";
+        step!(
+            "dry-run",
+            s.dry_run(
+                DryRunRequest {
+                    query: req(sql),
+                    verb: DmlVerb::Update,
+                    with_returning: Some(format!("{sql}\nRETURNING *")),
+                },
+                &Null,
+            )
+            .await
+            .is_ok()
+        );
+        // Catalog.
+        step!(
+            "list-schemas",
+            s.metadata(MetadataRequest::ListSchemas).await.is_ok()
+        );
+        step!(
+            "list-objects",
+            s.metadata(MetadataRequest::ListObjects {
+                schema: "public".into(),
+            })
+            .await
+            .is_ok()
+        );
+        drop(s);
+        // MCP.
+        for (tool, args) in [
+            ("list_connections", json!({})),
+            (
+                "list_tables",
+                json!({"connection": "soak", "schema": "public"}),
+            ),
+            (
+                "run_query",
+                json!({"connection": "soak", "sql": "select * from generate_series(1, 300)"}),
+            ),
+        ] {
+            let (_, err) = call(&mut mcp, tool, args).await;
+            step!(tool, !err);
+        }
+        iters += 1;
+        if !ok {
+            errors += 1;
+        }
+        if last.elapsed().as_secs() >= 60 {
+            last = std::time::Instant::now();
+            println!(
+                "SOAK t={}s iters={iters} errors={errors}",
+                started.elapsed().as_secs()
+            );
+        }
+    }
+    println!(
+        "SOAK done t={}s iters={iters} errors={errors}",
+        started.elapsed().as_secs()
+    );
+    assert_eq!(errors, 0);
 }

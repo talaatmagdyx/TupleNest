@@ -644,8 +644,19 @@ impl PostgresSession {
     }
 
     /// Cancel (soft) or terminate (hard) another backend by pid — powers the
-    /// monitoring panel's actions. Returns whether the admin call succeeded.
-    pub async fn admin_backend(&self, pid: i32, terminate: bool) -> Result<bool, Box<DriverError>> {
+    /// monitoring panel's actions. Returns whether the admin call succeeded,
+    /// or None when that session is gone.
+    ///
+    /// `backend_start` (microseconds since the epoch, as `ServerActivity`
+    /// reports it) names the session, not just the pid: a pid is reused once
+    /// its session ends, and the monitor's list can be seconds old. The check
+    /// and the call are one statement, so nothing can come between them.
+    pub async fn admin_backend(
+        &self,
+        pid: i32,
+        backend_start: i64,
+        terminate: bool,
+    ) -> Result<Option<bool>, Box<DriverError>> {
         // Cancelling or ending someone else's session is an effect on the
         // server, and the read-only mode does not stop the functions that do
         // it. A read-only profile does not send them.
@@ -654,17 +665,24 @@ impl PostgresSession {
                 DriverError::new(ErrorCategory::Authorization, READ_ONLY_ADMIN_REFUSAL).into(),
             );
         }
-        let sql = if terminate {
-            "SELECT pg_terminate_backend($1)"
+        let call = if terminate {
+            "pg_terminate_backend($1)"
         } else {
-            "SELECT pg_cancel_backend($1)"
+            "pg_cancel_backend($1)"
         };
+        let sql = format!(
+            "SELECT CASE WHEN EXISTS (
+                 SELECT 1 FROM pg_stat_activity
+                 WHERE pid = $1
+                   AND (EXTRACT(EPOCH FROM backend_start) * 1000000)::bigint = $2
+             ) THEN {call} END"
+        );
         let row = self
             .client
-            .query_typed_one(sql, &[(&pid, Type::INT4)])
+            .query_typed_one(&sql, &[(&pid, Type::INT4), (&backend_start, Type::INT8)])
             .await
             .map_err(normalize_error)?;
-        Ok(row.get::<_, bool>(0))
+        Ok(row.get::<_, Option<bool>>(0))
     }
 
     /// Every role but the built-in `pg_*` ones, with what it may do and what
@@ -1018,12 +1036,22 @@ impl PostgresSession {
         // it gives up instead of queueing writers behind it. `SET LOCAL`
         // ends with the rollback (to the savepoint, too). The statement
         // itself is held to the session's statement timeout.
-        self.client
+        // If this fails part-way (a cancel landing on the SET), the BEGIN or
+        // SAVEPOINT may have run: undo below, as for a failed statement,
+        // rather than return with a transaction left open.
+        let opened = self
+            .client
             .batch_execute(&format!(
                 "{open}; SET LOCAL lock_timeout = '{DRY_RUN_LOCK_TIMEOUT}'"
             ))
-            .await
-            .map_err(normalize_error)?;
+            .await;
+        // In a transaction that has already failed, nothing ran: the BEGIN
+        // or SAVEPOINT was refused outright, and there is nothing to undo.
+        if let Err(e) = &opened {
+            if e.code() == Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION) {
+                return Err(normalize_error(opened.unwrap_err()));
+            }
+        }
         // The preview is limited on the server: the statement runs in full
         // inside a data-modifying CTE (PostgreSQL always runs those to the
         // end), its rows are counted there, and only the first `row_limit`
@@ -1038,7 +1066,9 @@ impl PostgresSession {
             && !starts_with_with(&sql)
             && (verb != DmlVerb::Merge || merge_can_return(self.server_version));
         let counted = CountedSink::new(sink);
-        let ran = if limited {
+        let ran = if let Err(e) = opened {
+            Err(normalize_error(e))
+        } else if limited {
             self.execute(
                 QueryRequest {
                     sql: format!(
@@ -1213,6 +1243,26 @@ struct Pumped {
     rows_returned: u64,
     more_rows: bool,
     rows_affected: Option<u64>,
+    /// Cells cut or replaced by a placeholder (see `cut`).
+    cells_truncated: u64,
+}
+
+thread_local! {
+    /// Cells cut since `count_cuts` began on this thread. Converting a row is
+    /// one synchronous call, so the count read right after it is that row's.
+    static CUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes that a cell's value was cut, or replaced by a placeholder.
+fn cut() {
+    CUTS.with(|c| c.set(c.get() + 1));
+}
+
+/// Runs `f` and says how many cells it cut.
+fn count_cuts<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    CUTS.with(|c| c.set(0));
+    let out = f();
+    (out, CUTS.with(|c| c.replace(0)))
 }
 
 /// Streams rows into the sink in bounded batches. With `cap > 0`, rows past
@@ -1234,6 +1284,7 @@ async fn pump(
     let mut more_rows = false;
     let mut batch_bytes = 0usize;
     let mut counting_only = false;
+    let mut cells_truncated = 0u64;
 
     while let Some(item) = stream.next().await {
         let row = item.map_err(normalize_error)?;
@@ -1258,7 +1309,9 @@ async fn pump(
             continue;
         }
         batch_bytes += row_wire_bytes(&row);
-        buffer.push(convert_row(&row, money));
+        let (cells, cuts) = count_cuts(|| convert_row(&row, money));
+        cells_truncated += cuts;
+        buffer.push(cells);
         if buffer.len() >= BATCH_SIZE || batch_bytes >= BATCH_BYTES {
             batch_bytes = 0;
             sink.deliver(RowBatch {
@@ -1302,6 +1355,7 @@ async fn pump(
         rows_returned,
         more_rows,
         rows_affected,
+        cells_truncated,
     })
 }
 
@@ -1455,6 +1509,7 @@ impl DatabaseSession for PostgresSession {
                 more_rows: false,
                 duration_ms: started.elapsed().as_millis() as u64,
                 messages: Vec::new(),
+                cells_truncated: 0,
             });
         }
 
@@ -1570,6 +1625,7 @@ impl DatabaseSession for PostgresSession {
             more_rows: pumped.more_rows,
             duration_ms: started.elapsed().as_millis() as u64,
             messages: Vec::new(),
+            cells_truncated: pumped.cells_truncated,
         })
     }
 
@@ -1981,7 +2037,8 @@ impl DatabaseSession for PostgresSession {
                         "SELECT pid, usename, datname, application_name, client_addr::text,
                                 state, wait_event_type, wait_event,
                                 EXTRACT(EPOCH FROM (now() - query_start))::bigint AS secs,
-                                left(query, 240) AS query
+                                left(query, 240) AS query,
+                                (EXTRACT(EPOCH FROM backend_start) * 1000000)::bigint AS started
                          FROM pg_stat_activity
                          WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
                          ORDER BY query_start NULLS LAST
@@ -2030,6 +2087,9 @@ impl DatabaseSession for PostgresSession {
                         "waitEvent": r.get::<_, Option<String>>(7),
                         "seconds": r.get::<_, Option<i64>>(8),
                         "query": r.get::<_, Option<String>>(9),
+                        // Identifies the session behind the pid: a pid is
+                        // reused once its session ends.
+                        "backendStart": r.get::<_, Option<i64>>(10),
                     })).collect::<Vec<_>>(),
                     "locks": locks.iter().map(|r| serde_json::json!({
                         "blockedPid": r.get::<_, i32>(0),
@@ -3060,6 +3120,7 @@ fn render_raw_bytes(v: &[u8], ty: &Type, money: wire::Money) -> CellValue {
     let cap = MAX_RENDERED_CELL_BYTES / 2;
     if v.len() > cap {
         let dropped = v.len() - cap;
+        cut();
         return CellValue::other(
             format!(
                 "\\x{}… <truncated {dropped} more bytes>",
@@ -3100,6 +3161,7 @@ fn cap_str(s: &str) -> String {
         end -= 1;
     }
     let dropped = s.len() - end;
+    cut();
     format!("{}… <truncated {dropped} more bytes>", &s[..end])
 }
 
@@ -3139,6 +3201,7 @@ fn convert_cell_inner(row: &Row, i: usize, money: wire::Money) -> CellValue {
     if matches!(*ty, Type::BYTEA | Type::JSON | Type::JSONB) {
         let len = raw_len(row, i);
         if len > MAX_RENDERED_CELL_BYTES {
+            cut();
             return CellValue::other(
                 format!(
                     "<{} of {len} bytes — too large to show in a cell>",
@@ -4337,6 +4400,21 @@ mod cell_cap_tests {
             "{}",
             &out[out.len() - 60..]
         );
+    }
+
+    #[test]
+    fn a_cut_cell_is_counted_and_a_whole_one_is_not() {
+        let (_, n) = count_cuts(|| cap_str("short"));
+        assert_eq!(n, 0);
+        let big = "x".repeat(MAX_RENDERED_CELL_BYTES + 10);
+        let (_, n) = count_cuts(|| (cap_str(&big), cap_rendered(big.clone())));
+        assert_eq!(n, 2);
+        let (_, n) =
+            count_cuts(|| cap_cell(CellValue::Text("y".repeat(MAX_RENDERED_CELL_BYTES + 1))));
+        assert_eq!(n, 1, "any rendered value past the cap is cut and counted");
+        // The count is per call: nothing carries over.
+        let (_, n) = count_cuts(|| ());
+        assert_eq!(n, 0);
     }
 
     #[test]

@@ -188,6 +188,14 @@ export type QueryResult = {
   truncated: boolean;
   rowsAffected: number | null;
   elapsedMs: number;
+  /** Cells too large to keep whole: shown cut, or as a placeholder. Their
+   *  text is not the data, so the result is not edited, exported or copied.
+   *  Absent means 0. */
+  cellsTruncated?: number;
+  /** The temporary file for large results could not be written (disk full,
+   *  no temp directory): the rows shown are the first ones and the rest were
+   *  not kept. Absent means false. */
+  spillFailed?: boolean;
   /** Only on a `detached` run: its rows, inline, since the stored result
    *  `pg_rows` pages is left as it was. */
   rows?: unknown[][];

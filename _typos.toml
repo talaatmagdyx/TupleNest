@@ -23,7 +23,8 @@ extend-exclude = [
 [default]
 # CSS unicode-range values (`U+0100-02BA` in the bundled @font-face rules)
 # are hex code points, not words.
-extend-ignore-re = ["U\\+[0-9A-Fa-f?]+(-[0-9A-Fa-f]+)?"]
+# Commit hashes in backticks (`22ba98d`) in audit tables are not words.
+extend-ignore-re = ["U\\+[0-9A-Fa-f?]+(-[0-9A-Fa-f]+)?", "`[0-9a-f]{7,40}`"]
 
 [default.extend-words]
 # `.pn-head`, `.pn-cost` … — the CSS prefix for plan-node, read as "on".

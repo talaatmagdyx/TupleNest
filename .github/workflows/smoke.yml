@@ -101,7 +101,7 @@ jobs:
 
       - name: Install tauri-driver
         if: runner.os == 'Linux'
-        run: cargo install tauri-driver --locked
+        run: cargo install tauri-driver --version 2.2.0 --locked
 
       # `webkit2gtk-driver` is the WebDriver implementation tauri-driver proxies
       # to on Linux; `xvfb` is the fake display that lets a GUI app run on a

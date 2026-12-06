@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { activeTabOwner } from "../lib/exec";
 import type { QueryResult } from "../ipc/types";
 import { hasWriteVerb, looksLikeSelect, needsGuard } from "../lib/sql";
 import { DEFAULT_EXPLAIN, type ExplainOptions } from "../lib/explain-options";
@@ -88,25 +89,41 @@ export function useExplain(serverMajor?: number): Explain {
   const [busy, setBusy] = useState(false);
 
   const run = useCallback(
-    async ({ sql, title, connected, env, override, onStart, catalog }: ExplainRunArgs): Promise<ExplainOutcome> => {
+    async ({
+      sql,
+      title,
+      connected,
+      env,
+      override,
+      onStart,
+      catalog,
+    }: ExplainRunArgs): Promise<ExplainOutcome> => {
       if (!sql.trim()) return { kind: "blocked", reason: "empty" };
       if (!connected) return { kind: "blocked", reason: "disconnected" };
 
       // Ignore anything that isn't really an options object. `onClick={run}`
       // hands over a MouseEvent, which used to sail through as `override` and
       // throw on `format.toUpperCase()` — the button silently did nothing.
-      const valid = override && typeof (override as ExplainOptions).format === "string";
+      const valid =
+        override && typeof (override as ExplainOptions).format === "string";
       const o = valid
         ? (override as ExplainOptions)
         : { ...opts, analyze: looksLikeSelect(sql) && !hasWriteVerb(sql) };
       setOpts(o);
-      if (o.analyze && needsGuard(sql, env ?? null)) return { kind: "blocked", reason: "guard" };
+      if (o.analyze && needsGuard(sql, env ?? null))
+        return { kind: "blocked", reason: "guard" };
       // The plan parser and index advisor are a chunk of their own, read from
       // disk the first time a plan is asked for rather than at startup.
-      const [{ buildExplain, explainLabel, optionIssues, parsePlan, readPlanPayload }, { catalogTypeLookup }] = await Promise.all([
-        loadExplain(),
-        import("../lib/index-advisor"),
-      ]);
+      const [
+        {
+          buildExplain,
+          explainLabel,
+          optionIssues,
+          parsePlan,
+          readPlanPayload,
+        },
+        { catalogTypeLookup },
+      ] = await Promise.all([loadExplain(), import("../lib/index-advisor")]);
       if (optionIssues(o, sql, serverMajor).some((i) => i.level === "error")) {
         return { kind: "blocked", reason: "options" };
       }
@@ -137,7 +154,11 @@ export function useExplain(serverMajor?: number): Explain {
         // that store, so the grid had to be cleared and the last Run's rows
         // were lost just for looking at a plan. FORMAT TEXT is one row per
         // *line* of the plan; a detached run returns all of them.
-        const qr = await invoke<QueryResult>("pg_query", { sql: statement, detached: true });
+        const qr = await invoke<QueryResult>("pg_query", {
+          sql: statement,
+          detached: true,
+          owner: activeTabOwner(),
+        });
         const rows = qr.rows ?? [];
         const raw = readPlanPayload(rows, o.format);
 
@@ -150,12 +171,29 @@ export function useExplain(serverMajor?: number): Explain {
           if (o.format === "text") {
             const { detectPlanFormat } = await import("../lib/explain-text");
             if (detectPlanFormat(raw) === "text") {
-              historyId = recordPlan({ sql, title, source: "run", format: "text", raw, label: explainLabel(o) }).id;
+              historyId = recordPlan({
+                sql,
+                title,
+                source: "run",
+                format: "text",
+                raw,
+                label: explainLabel(o),
+              }).id;
             }
           }
           setExplain((x) =>
             x
-              ? { ...x, raw, nodes: [], stats: [], insights: [], indexSuggestions: [], error: null, ranOpts: o, historyId }
+              ? {
+                  ...x,
+                  raw,
+                  nodes: [],
+                  stats: [],
+                  insights: [],
+                  indexSuggestions: [],
+                  error: null,
+                  ranOpts: o,
+                  historyId,
+                }
               : x,
           );
           return { kind: "ok", root: null };
@@ -164,14 +202,16 @@ export function useExplain(serverMajor?: number): Explain {
         const cell = rows[0]?.[0];
         // `JSON.parse` hands back `any`, which spreads silently. FORMAT JSON
         // is documented to be an array of plan documents.
-        const parsed: unknown = typeof cell === "string" ? (JSON.parse(cell) as unknown) : cell;
-        const root = (Array.isArray(parsed) ? parsed[0] : parsed) as Record<string, unknown>;
+        const parsed: unknown =
+          typeof cell === "string" ? (JSON.parse(cell) as unknown) : cell;
+        const root = (Array.isArray(parsed) ? parsed[0] : parsed) as Record<
+          string,
+          unknown
+        >;
         // Column types turn "might not be indexable" into a decidable question
         // for the advisor; without a catalog it stays on its cautious path.
-        const { nodes, stats, suggestion, insights, indexSuggestions } = parsePlan(
-          parsed,
-          catalog ? catalogTypeLookup(catalog) : undefined,
-        );
+        const { nodes, stats, suggestion, insights, indexSuggestions } =
+          parsePlan(parsed, catalog ? catalogTypeLookup(catalog) : undefined);
         setExplain({
           title,
           sql,
@@ -185,7 +225,14 @@ export function useExplain(serverMajor?: number): Explain {
           raw,
           ranOpts: o,
           // Kept for "Compare with…": in memory, this session only.
-          historyId: recordPlan({ sql, title, source: "run", format: "json", raw, label: explainLabel(o) }).id,
+          historyId: recordPlan({
+            sql,
+            title,
+            source: "run",
+            format: "json",
+            raw,
+            label: explainLabel(o),
+          }).id,
         });
         return { kind: "ok", root };
       } catch (e) {

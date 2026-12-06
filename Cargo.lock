@@ -6146,7 +6146,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tuplenest-connection-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "tokio",
  "tuplenest-driver-api",
@@ -6154,7 +6154,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-credential-store"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "keyring",
  "thiserror 2.0.21",
@@ -6165,7 +6165,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-desktop"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "arboard",
  "async-trait",
@@ -6203,7 +6203,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-driver-api"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-trait",
  "serde",
@@ -6215,7 +6215,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-driver-postgres"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6235,7 +6235,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-driver-sqlite"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-trait",
  "rusqlite",
@@ -6248,7 +6248,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-metadata-cache"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -6257,7 +6257,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-result-stream"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "flate2",
  "tempfile",
@@ -6265,7 +6265,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-ssh-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "russh",
  "tempfile",
@@ -6276,7 +6276,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-telemetry"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "serde",
  "tempfile",
@@ -6287,7 +6287,7 @@ dependencies = [
 
 [[package]]
 name = "tuplenest-workspace-store"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rusqlite",
  "serde",

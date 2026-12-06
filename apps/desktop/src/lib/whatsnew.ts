@@ -9,6 +9,20 @@
 export type NewsItem = { icon: string; title: string; text: string; tone: "accent" | "info" | "success" | "warn" };
 
 export const RELEASE_NOTES: Record<string, NewsItem[]> = {
+  "0.2.4": [
+    {
+      icon: "◇",
+      title: "Confirmations are checked by the app's core",
+      text: "A write on prod or staging that needs your OK can't run without it, and a transaction can only be committed or rolled back from the tab that opened it.",
+      tone: "success",
+    },
+    {
+      icon: "◷",
+      title: "Safer cancel and terminate",
+      text: "Cancel and Terminate in the session monitor act only on the session you picked, ask on prod and staging, and are recorded in the audit log.",
+      tone: "accent",
+    },
+  ],
   "0.2.3": [
     {
       icon: "◷",

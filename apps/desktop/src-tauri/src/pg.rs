@@ -221,6 +221,17 @@ pub struct PgState {
     /// came from: what "Run without timeout" puts back afterwards, and what a
     /// timeout error names.
     session_timeout: StdMutex<SessionTimeout>,
+    /// A "Run without timeout" left the session's statement timeout
+    /// unconfirmed (its restore failed or could not be read back). The next
+    /// statement re-applies and checks it first; see `ensure_timeout`.
+    timeout_unsure: std::sync::atomic::AtomicBool,
+    /// Confirmations the window obtained for statements that ask first
+    /// (`pg_approve`); each is used once (see `take_approval`).
+    approvals: StdMutex<Vec<Approval>>,
+    /// The execution context (an editor tab, `tab:<id>`) whose transaction
+    /// is open on this session, if any. The window shows it; the checks are
+    /// here (see `check_tx_owner`).
+    tx_owner: StdMutex<Option<String>>,
 }
 
 impl PgState {
@@ -277,6 +288,9 @@ impl PgState {
             tunnel: StdMutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
             session_timeout: StdMutex::new(SessionTimeout::default()),
+            timeout_unsure: std::sync::atomic::AtomicBool::new(false),
+            approvals: StdMutex::new(Vec::new()),
+            tx_owner: StdMutex::new(None),
         }
     }
 
@@ -654,6 +668,7 @@ fn lost_or_error(state: &PgState, slot: &mut Option<Session>, e: &DriverError) -
     if let Ok(mut k) = state.live_key.lock() {
         *k = None;
     }
+    forget_session_context(state);
     tracing::warn!(
         component = "pg",
         "session marked broken after network error"
@@ -1236,6 +1251,10 @@ async fn install_session(
         .session_timeout
         .lock()
         .map_err(|_| "timeout lock poisoned")? = timeout;
+    state
+        .timeout_unsure
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    forget_session_context(state);
     let old = state
         .result
         .lock()
@@ -1285,6 +1304,7 @@ pub async fn pg_disconnect(state: tauri::State<'_, PgState>) -> Result<(), Strin
     // Dropping the tunnel closes the SSH session.
     *state.tunnel.lock().map_err(|_| "tunnel lock poisoned")? = None;
     *state.live_key.lock().map_err(|_| "key lock poisoned")? = None;
+    forget_session_context(&state);
     drop(slot);
     if let Some(old) = old {
         drop(old);
@@ -1451,6 +1471,10 @@ pub struct StoredResult {
     /// order. Kept for the same reason as `order`: a filtered grid pages
     /// through it, and scanning the store once per page would be wasted work.
     filter: Option<(String, Vec<u32>)>,
+    /// Cells the driver cut, or replaced by a placeholder, because they were
+    /// too large (`ExecutionSummary::cells_truncated`). While any are here
+    /// the rows are display text, and nothing exports or copies them.
+    cells_truncated: u64,
 }
 
 /// How the grid wants its rows ordered.
@@ -1647,6 +1671,7 @@ impl<'a> StoreSink<'a> {
                 store: tuplenest_result_stream::RowStore::with_budget(cap, RESULT_STORE_BYTES),
                 order: None,
                 filter: None,
+                cells_truncated: 0,
             }),
             previous,
         }
@@ -1722,6 +1747,12 @@ pub struct QueryResultOut {
     truncated: bool,
     rows_affected: Option<u64>,
     elapsed_ms: u64,
+    /// Cells shown cut or as a placeholder because they were too large:
+    /// display text, not the data. The grid says so and does not edit them.
+    cells_truncated: u64,
+    /// The disk refused part of the result (spill file): the store kept the
+    /// rows before that and stopped, so the result is partial.
+    spill_failed: bool,
     /// A detached run's rows (the first page of them), handed back inline
     /// because they were never put where `pg_rows` could page them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2470,6 +2501,27 @@ pub(crate) fn history_status(e: &tuplenest_driver_api::DriverError) -> &'static 
     }
 }
 
+impl PgState {
+    /// A saved profile's new environment tag, applied to the live session if
+    /// it is that profile's. Confirmations given under the old tag are
+    /// dropped; the transaction and its owner are left as they are.
+    pub fn retag_if_connected(&self, keys: &[Option<String>], env: Option<String>) {
+        let live = self.cache_key.lock().ok().and_then(|k| k.clone());
+        if live.is_none() || !keys.iter().any(|k| k.is_some() && *k == live) {
+            return;
+        }
+        if let Ok(mut e) = self.connected_env.lock() {
+            if *e == env {
+                return;
+            }
+            *e = env;
+        }
+        if let Ok(mut a) = self.approvals.lock() {
+            a.clear();
+        }
+    }
+}
+
 /// Who the live session is, for the records: its key and its environment tag.
 fn session_identity(state: &PgState) -> (String, Option<String>) {
     let connection_key = state
@@ -2646,6 +2698,8 @@ pub async fn pg_query(
     detached: Option<bool>,
     max_rows: Option<usize>,
     no_timeout: Option<bool>,
+    approval: Option<String>,
+    owner: Option<String>,
 ) -> Result<QueryResultOut, String> {
     run_query(
         &app,
@@ -2655,6 +2709,8 @@ pub async fn pg_query(
         detached.unwrap_or(false),
         max_rows,
         no_timeout.unwrap_or(false),
+        approval.as_deref(),
+        owner.as_deref(),
     )
     .await
 }
@@ -2681,7 +2737,8 @@ pub async fn pg_query_read(
         ));
     }
     let cap = max_rows.unwrap_or(READ_ROW_CAP).min(READ_ROW_CAP);
-    run_query(&app, &state, sql, None, true, Some(cap), false).await
+    // No owner: a dashboard waits while a tab's transaction is open.
+    run_query(&app, &state, sql, None, true, Some(cap), false, None, None).await
 }
 
 /// Rows of an app-internal statement (a `SET`), thrown away.
@@ -2716,9 +2773,19 @@ async fn set_statement_timeout(session: &mut Session, ms: u64) -> Result<(), Box
  * the SET that puts it back; its ROLLBACK then restores the value the
  * session had before the transaction, which is the same one.
  */
-async fn lift_timeout(session: &mut Session, ms: u64) -> Result<Option<u64>, String> {
+async fn lift_timeout(session: &mut Session, ms: u64, sql: &str) -> Result<Option<u64>, String> {
     if session.engine() != Engine::Postgres {
         return Err("Not run: Run without timeout is for PostgreSQL connections.".into());
+    }
+    // A statement that opens or ends a transaction would carry the lifted
+    // setting across that boundary: after `BEGIN` the restore lands inside
+    // the new transaction, and its ROLLBACK leaves the session at no limit.
+    if is_transaction_control(sql) {
+        return Err(
+            "Not run: Run without timeout is for one statement, not for BEGIN, COMMIT, \
+             ROLLBACK or a SAVEPOINT. Run it normally."
+                .into(),
+        );
     }
     if ms == 0 {
         return Ok(None);
@@ -2732,15 +2799,314 @@ async fn lift_timeout(session: &mut Session, ms: u64) -> Result<Option<u64>, Str
     Ok(Some(ms))
 }
 
-/// Puts the session's timeout back after a lifted statement. A failure is
-/// logged, not the statement's: it has run.
-async fn restore_timeout(session: &mut Session, ms: u64) {
+/// Puts the session's timeout back after a lifted statement and reads it
+/// back from the server. False when that cannot be confirmed: the caller
+/// marks the timeout unsure, and the statement that already ran still
+/// reports its own outcome.
+async fn restore_timeout(session: &mut Session, ms: u64) -> bool {
     if let Err(e) = set_statement_timeout(session, ms).await {
         tracing::warn!(
             component = "pg",
             error = %e.title,
             "could not restore statement_timeout after a run without timeout"
         );
+        return false;
+    }
+    match effective_timeout_ms(session).await {
+        Some(now) if now == ms => true,
+        other => {
+            tracing::warn!(
+                component = "pg",
+                expected_ms = ms,
+                read_back = ?other,
+                "statement_timeout did not read back as restored"
+            );
+            false
+        }
+    }
+}
+
+/// The session's statement timeout as the server reports it, in ms.
+async fn effective_timeout_ms(session: &mut Session) -> Option<u64> {
+    let sink = FirstInt::default();
+    let request = QueryRequest {
+        execution_id: ExecutionId::new(),
+        sql: "SELECT setting::int8 FROM pg_settings WHERE name = 'statement_timeout'".into(),
+        params: vec![],
+        row_limit: 1,
+    };
+    session.execute(request, &sink).await.ok()?;
+    let v = *sink.0.lock().ok()?;
+    v.and_then(|n| u64::try_from(n).ok())
+}
+
+/// The first integer cell of a result.
+#[derive(Default)]
+struct FirstInt(StdMutex<Option<i64>>);
+
+#[async_trait::async_trait]
+impl BatchSink for FirstInt {
+    async fn deliver(&self, batch: RowBatch) -> Result<(), Box<DriverError>> {
+        if let Some(tuplenest_driver_api::CellValue::Int(n)) =
+            batch.rows.first().and_then(|r| r.first())
+        {
+            if let Ok(mut v) = self.0.lock() {
+                v.get_or_insert(*n);
+            }
+        }
+        Ok(())
+    }
+}
+
+/*
+ * Before a statement, when an earlier "Run without timeout" could not
+ * confirm the restore: re-apply the session's timeout and read it back.
+ * Until that succeeds nothing runs but a ROLLBACK (inside a failed
+ * transaction the SET itself is refused, and the ROLLBACK is what lets it
+ * through). Never fails the statement that already ran.
+ */
+async fn ensure_timeout(state: &PgState, session: &mut Session, sql: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if !state.timeout_unsure.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let ms = state
+        .session_timeout
+        .lock()
+        .map(|t| t.ms)
+        .unwrap_or_default();
+    if restore_timeout(session, ms).await {
+        // Inside a transaction a ROLLBACK would undo this SET, so the limit
+        // is in place for now but stays unconfirmed: the next statement
+        // re-applies it, until one finds no transaction open.
+        if matches!(session.server_in_transaction().await, Ok(false)) {
+            state.timeout_unsure.store(false, Ordering::SeqCst);
+        }
+        return Ok(());
+    }
+    if is_rollback(sql) {
+        return Ok(());
+    }
+    Err(format!(
+        "Not run: this connection's statement timeout ({ms} ms) could not be restored after a \
+         run without timeout, and nothing runs without a known limit. If a transaction has \
+         failed, roll it back; otherwise reconnect."
+    ))
+}
+
+/// BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, SAVEPOINT,
+/// RELEASE or PREPARE TRANSACTION, after comments.
+fn is_transaction_control(sql: &str) -> bool {
+    let masked = crate::guard::mask_literals(sql);
+    let mut words = masked.split_whitespace().map(|w| w.to_ascii_lowercase());
+    match words.next().as_deref().map(|w| w.trim_end_matches(';')) {
+        Some(
+            "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release",
+        ) => true,
+        Some("prepare") => words.next().as_deref() == Some("transaction"),
+        _ => false,
+    }
+}
+
+/// A ROLLBACK or ABORT of the whole transaction (not ROLLBACK TO).
+fn is_rollback(sql: &str) -> bool {
+    let masked = crate::guard::mask_literals(sql);
+    let words: Vec<String> = masked
+        .split_whitespace()
+        .take(3)
+        .map(|w| w.trim_end_matches(';').to_ascii_lowercase())
+        .collect();
+    matches!(
+        words.first().map(String::as_str),
+        Some("rollback" | "abort")
+    ) && !words.iter().skip(1).any(|w| w == "to" || w == "prepared")
+}
+
+/// A confirmation for one statement, from `pg_approve`.
+struct Approval {
+    token: String,
+    sql: String,
+    params: String,
+    dry_run: bool,
+    generation: u64,
+    env: Option<String>,
+    issued: std::time::Instant,
+}
+
+/// How long a confirmation stays usable: long enough for the window to send
+/// the statement, too short to be kept for later.
+const APPROVAL_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What a statement sent without its confirmation is refused with. The
+/// window recognises the prefix and asks, as if it had asked itself.
+pub const NEEDS_CONFIRMATION: &str = "Needs confirmation:";
+
+/// The session is gone or replaced: what was confirmed for it, and whose
+/// transaction it held, go with it.
+fn forget_session_context(state: &PgState) {
+    if let Ok(mut a) = state.approvals.lock() {
+        a.clear();
+    }
+    if let Ok(mut o) = state.tx_owner.lock() {
+        *o = None;
+    }
+}
+
+fn params_key(params: &Option<Vec<serde_json::Value>>) -> String {
+    serde_json::to_string(params).unwrap_or_default()
+}
+
+/*
+ * A confirmation for one statement that asks first (see
+ * `guard::needs_confirmation`): issued after the user answered the window's
+ * dialog, bound to the exact SQL and parameters, to dry run or run, to this
+ * session (its generation) and its environment, and used once within
+ * `APPROVAL_TTL`. None when the statement does not ask, so the window need
+ * not know the policy to use it.
+ *
+ * It stops the app's own paths from running such a statement unasked, and a
+ * dry run's confirmation from running it for real. It is not proof against
+ * a compromised WebView, which could call this itself: the database role is
+ * that boundary.
+ */
+#[tauri::command]
+pub async fn pg_approve(
+    state: tauri::State<'_, PgState>,
+    sql: String,
+    params: Option<Vec<serde_json::Value>>,
+    dry_run: Option<bool>,
+) -> Result<Option<String>, String> {
+    let guard = state.session.lock().await;
+    guard.as_ref().ok_or("not connected")?;
+    let dry_run = dry_run.unwrap_or(false);
+    let (_, env) = session_identity(&state);
+    if !crate::guard::needs_confirmation(&sql, env.as_deref(), dry_run) {
+        return Ok(None);
+    }
+    let token = ExecutionId::new().to_string();
+    let mut approvals = state
+        .approvals
+        .lock()
+        .map_err(|_| "approval lock poisoned")?;
+    approvals.retain(|a| a.issued.elapsed() < APPROVAL_TTL);
+    // A script confirms one statement at a time; a few dozen outstanding
+    // is already more than any path in the window asks for at once.
+    if approvals.len() >= 256 {
+        approvals.remove(0);
+    }
+    approvals.push(Approval {
+        token: token.clone(),
+        sql,
+        params: params_key(&params),
+        dry_run,
+        generation: state.current_generation(),
+        env,
+        issued: std::time::Instant::now(),
+    });
+    Ok(Some(token))
+}
+
+/// Uses up the confirmation `token` if it is for exactly this statement on
+/// this session; true when it was.
+fn take_approval(
+    state: &PgState,
+    token: Option<&str>,
+    sql: &str,
+    params: &str,
+    dry_run: bool,
+    env: Option<&str>,
+) -> bool {
+    let Some(token) = token else { return false };
+    let Ok(mut approvals) = state.approvals.lock() else {
+        return false;
+    };
+    let Some(i) = approvals.iter().position(|a| a.token == token) else {
+        return false;
+    };
+    let a = approvals.remove(i);
+    a.sql == sql
+        && a.params == params
+        && a.dry_run == dry_run
+        && a.generation == state.current_generation()
+        && a.env.as_deref() == env
+        && a.issued.elapsed() < APPROVAL_TTL
+}
+
+/// Refuses a statement that asks first unless it carries its confirmation.
+fn check_confirmed(
+    state: &PgState,
+    sql: &str,
+    params: &str,
+    dry_run: bool,
+    approval: Option<&str>,
+) -> Result<(), String> {
+    let (_, env) = session_identity(state);
+    if !crate::guard::needs_confirmation(sql, env.as_deref(), dry_run)
+        || take_approval(state, approval, sql, params, dry_run, env.as_deref())
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{NEEDS_CONFIRMATION} on this connection this statement asks before it runs, and it \
+         came without that confirmation. Nothing was run."
+    ))
+}
+
+/// Is `owner` an editor tab (`tab:<id>`), rather than a notebook or another
+/// part of the app?
+fn is_editor_tab(owner: &str) -> bool {
+    owner.starts_with("tab:")
+}
+
+/*
+ * Transaction ownership. A transaction belongs to the editor tab that began
+ * it (Begin, a typed BEGIN, or a dry run whose rollback failed). Tabs share
+ * one session, as psql's do, so another tab may still run an ordinary
+ * statement in it — but not end it, start another, or dry-run in it. A
+ * notebook or a dashboard runs nothing while a tab's transaction is open:
+ * its statement would land in that transaction, and one that failed would
+ * abort the tab's work.
+ */
+fn check_tx_owner(
+    state: &PgState,
+    caller: Option<&str>,
+    sql: &str,
+    dry_run: bool,
+) -> Result<(), String> {
+    let Some(owner) = state.tx_owner.lock().ok().and_then(|o| o.clone()) else {
+        return Ok(());
+    };
+    if caller == Some(owner.as_str()) {
+        return Ok(());
+    }
+    let tab = caller.is_some_and(is_editor_tab);
+    if tab && !dry_run && !is_transaction_control(sql) {
+        return Ok(());
+    }
+    Err(if tab {
+        "Not run: the open transaction belongs to another tab. Commit or roll it back from \
+         that tab first."
+            .into()
+    } else {
+        "Not run: a transaction is open in an editor tab. This runs again once that \
+         transaction is committed or rolled back."
+            .into()
+    })
+}
+
+/// After a statement that may have opened or ended a transaction, take the
+/// server's word for it: a transaction now open belongs to whoever opened
+/// it; none open means no owner.
+async fn resync_tx_owner(state: &PgState, session: &Session, caller: Option<&str>) {
+    let Ok(open) = session.server_in_transaction().await else {
+        return;
+    };
+    if let Ok(mut owner) = state.tx_owner.lock() {
+        if !open {
+            *owner = None;
+        } else if owner.is_none() {
+            *owner = caller.map(str::to_owned);
+        }
     }
 }
 
@@ -2753,6 +3119,8 @@ async fn run_query(
     detached: bool,
     max_rows: Option<usize>,
     no_timeout: bool,
+    approval: Option<&str>,
+    owner: Option<&str>,
 ) -> Result<QueryResultOut, String> {
     let cap = match max_rows {
         Some(n) if detached => n.clamp(1, RESULT_STORE_CAP),
@@ -2785,14 +3153,23 @@ async fn run_query(
         .lock()
         .map(|t| t.clone())
         .unwrap_or_default();
+    // The confirmation is used up first, so one refused for another reason
+    // cannot be held and sent again.
+    check_confirmed(state, &sql, &params_key(&params), false, approval)?;
+    check_tx_owner(state, owner, &sql, false)?;
+    ensure_timeout(state, session, &sql).await?;
     let lifted = if no_timeout {
-        lift_timeout(session, timeout.ms).await?
+        lift_timeout(session, timeout.ms, &sql).await?
     } else {
         None
     };
     if let Err(e) = audit_if_audited(app, state, &sql).await {
         if let Some(ms) = lifted {
-            restore_timeout(session, ms).await;
+            if !restore_timeout(session, ms).await {
+                state
+                    .timeout_unsure
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         return Err(e);
     }
@@ -2814,11 +3191,22 @@ async fn run_query(
         row_limit: cap as u64,
     };
     let outcome = session.execute(request, &sink).await;
+    // Also on error: a COMMIT that fails (an aborted transaction, a deferred
+    // constraint) has still ended the transaction.
+    // And after any error inside a transaction: SQLite ends one itself on
+    // some errors (interrupt, a full disk), and its owner would go stale.
+    let in_owned_tx = state.tx_owner.lock().is_ok_and(|o| o.is_some());
+    if is_transaction_control(&sql) || (outcome.is_err() && in_owned_tx) {
+        resync_tx_owner(state, session, owner).await;
+    }
     if let Some(ms) = lifted {
         // A session that has gone is dropped below; there is nothing to set.
         let gone = matches!(&outcome, Err(e) if matches!(e.category, tuplenest_driver_api::ErrorCategory::Network));
-        if !gone {
-            restore_timeout(session, ms).await;
+        if !gone && !restore_timeout(session, ms).await {
+            // The statement's own outcome stands; the next one re-checks.
+            state
+                .timeout_unsure
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
     let summary = match outcome {
@@ -2898,6 +3286,14 @@ async fn run_query(
         duration_ms = summary.duration_ms,
         "query finished" // NOTE: query text is deliberately not logged
     );
+    if stored.store.spill_failed() {
+        tracing::warn!(
+            component = "pg",
+            kept = stored.store.stored(),
+            "result spill file could not be written; result is partial"
+        );
+    }
+    stored.cells_truncated = summary.cells_truncated;
     let out = result_out(&stored, &summary);
     if detached {
         // The grid's result stays where it is; this one is handed back and
@@ -2938,6 +3334,8 @@ fn result_out(
             || summary.rows_returned > stored.store.stored() as u64,
         rows_affected: summary.rows_affected,
         elapsed_ms: summary.duration_ms,
+        cells_truncated: summary.cells_truncated,
+        spill_failed: stored.store.spill_failed(),
         rows: None,
     }
 }
@@ -2959,6 +3357,24 @@ fn install_result(state: &PgState, stored: StoredResult) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What became of a dry run that failed, said with the error: each case is
+/// stated as what is known, never as a rollback that was not confirmed.
+fn dry_run_outcome(e: &DriverError, lost: bool) -> &'static str {
+    if e.title == tuplenest_driver_api::dry_run::DRY_RUN_NOT_ROLLED_BACK {
+        "Rollback NOT confirmed: the dry run's changes may still be in the open transaction. \
+         Nothing else runs on this connection, Commit included, until it is rolled back."
+    } else if e.title == tuplenest_driver_api::dry_run::UNRESOLVED_TITLE {
+        "Nothing was run."
+    } else if lost {
+        "The dry run was not committed: the server rolls back an open transaction when its \
+         connection ends."
+    } else if e.category == tuplenest_driver_api::ErrorCategory::Cancelled {
+        "The dry run was cancelled and rolled back."
+    } else {
+        "The dry run failed and was rolled back: nothing was changed."
+    }
 }
 
 /// Rows a dry run keeps to show. Enough to check what the change does; the
@@ -3001,6 +3417,8 @@ pub async fn pg_dry_run(
     state: tauri::State<'_, PgState>,
     sql: String,
     params: Option<Vec<serde_json::Value>>,
+    approval: Option<String>,
+    owner: Option<String>,
 ) -> Result<DryRunOut, String> {
     let shape = crate::guard::dry_run_shape(&sql).map_err(|why| format!("Not run: {why}"))?;
     let started_wall = std::time::Instant::now();
@@ -3011,6 +3429,17 @@ pub async fn pg_dry_run(
             &tuplenest_driver_api::dry_run::read_only_refusal(),
         ));
     }
+    // A dry run inside a transaction sets a savepoint in it: only the tab
+    // that owns it may. And its confirmation is a dry run's, never a run's.
+    check_confirmed(
+        &state,
+        &sql,
+        &params_key(&params),
+        true,
+        approval.as_deref(),
+    )?;
+    check_tx_owner(&state, owner.as_deref(), &sql, true)?;
+    ensure_timeout(&state, session, &sql).await?;
     audit_if_audited(&app, &state, &crate::guard::dry_run_record(&sql)).await?;
 
     let sink = StoreSink::new(Some(&state.result), DRY_RUN_ROW_CAP);
@@ -3046,11 +3475,27 @@ pub async fn pg_dry_run(
             );
             if e.title == tuplenest_driver_api::dry_run::DRY_RUN_NOT_ROLLED_BACK {
                 tracing::error!(component = "pg", "dry run was not rolled back");
+                // What is left open is this tab's to roll back.
+                if let Ok(mut o) = state.tx_owner.lock() {
+                    if o.is_none() {
+                        *o = owner.clone();
+                    }
+                }
+            } else if state.tx_owner.lock().is_ok_and(|o| o.is_some()) {
+                // A failed dry run inside the tab's transaction: the server
+                // may have ended that transaction (SQLite does on some errors).
+                if let Some(session) = guard.as_ref() {
+                    resync_tx_owner(&state, session, owner.as_deref()).await;
+                }
             }
             // A lost connection: the server rolls back what it held open
             // when the connection ends, and the session is closed here as
             // for any statement.
-            return Err(lost_or_error(&state, &mut guard, &e));
+            let lost = matches!(e.category, tuplenest_driver_api::ErrorCategory::Network);
+            let mut msg = lost_or_error(&state, &mut guard, &e);
+            msg.push('\n');
+            msg.push_str(dry_run_outcome(&e, lost));
+            return Err(msg);
         }
     };
     let mut stored = sink.inner.into_inner().map_err(|_| "sink lock poisoned")?;
@@ -3074,6 +3519,7 @@ pub async fn pg_dry_run(
         duration_ms = execution.duration_ms,
         "dry run finished and rolled back"
     );
+    stored.cells_truncated = execution.cells_truncated;
     let result = result_out(&stored, execution);
     install_result(&state, stored)?;
     Ok(DryRunOut {
@@ -3165,6 +3611,7 @@ pub fn copy_rows(
 ) -> Result<(String, usize), String> {
     let mut guard = state.result.lock().map_err(|_| "result lock poisoned")?;
     let stored = guard.as_mut().ok_or("no result")?;
+    refuse_cut_cells(stored)?;
     copy_rows_from(stored, spec, cap)
 }
 
@@ -3246,6 +3693,7 @@ pub fn export_page(
 ) -> Result<(String, usize), String> {
     let mut guard = state.result.lock().map_err(|_| "result lock poisoned")?;
     let stored = guard.as_mut().ok_or("no result")?;
+    refuse_cut_cells(stored)?;
     let names: Vec<String> = stored.columns.iter().map(|(n, _)| n.clone()).collect();
     // json and jsonb cells are stored as the document's text. A JSON export
     // nests them, so it needs to know which strings are documents.
@@ -3281,6 +3729,29 @@ pub fn export_page(
         out.push_str(crate::export::suffix(kind, offset + n > 0));
     }
     Ok((out, n))
+}
+
+/*
+ * A result with cut cells is not exported or copied: the cut text, or the
+ * "too large to show" placeholder, would be written as if it were the value
+ * — into a file, a CSV, or an INSERT that would then store it. Refused
+ * whole, with what to do instead, rather than written with a quiet mark.
+ */
+fn refuse_cut_cells(stored: &StoredResult) -> Result<(), String> {
+    match stored.cells_truncated {
+        0 => Ok(()),
+        n => Err(format!(
+            "Not exported: {n} value{s} in this result {were} too large to keep whole and \
+             {are} shown cut (or as a placeholder), so an export or a copy would write \
+             {them} as if {they} were the data. Select narrower values (for example \
+             left(column, 1000)), or export the table with COPY or pg_dump.",
+            s = if n == 1 { "" } else { "s" },
+            were = if n == 1 { "was" } else { "were" },
+            are = if n == 1 { "is" } else { "are" },
+            them = if n == 1 { "it" } else { "them" },
+            they = if n == 1 { "it" } else { "they" },
+        )),
+    }
 }
 
 /// The first `limit` rows as one document, for the clipboard.
@@ -3767,16 +4238,76 @@ pub async fn pg_relationships(
 /// Cancel (soft) or terminate (hard) a backend by pid from the monitor.
 #[tauri::command]
 pub async fn pg_admin_backend(
+    app: tauri::AppHandle,
     state: tauri::State<'_, PgState>,
     pid: i32,
+    backend_start: i64,
     terminate: bool,
+    confirm: Option<String>,
 ) -> Result<bool, String> {
-    let guard = state.session.lock().await;
+    let mut guard = state.session.lock().await;
     let session = guard.as_ref().ok_or("not connected")?;
-    session
-        .admin_backend(pid, terminate)
-        .await
-        .map_err(|e| err_to_string(&e))
+    let (_, env) = session_identity(&state);
+    admin_confirmed(env.as_deref(), pid, terminate, confirm.as_deref())?;
+    // Not inside an open transaction: there `pg_stat_activity` is the
+    // snapshot from the transaction's start, so the session check could pass
+    // for one that has since ended and whose process id was reused; and a
+    // refusal (no privilege) would abort the transaction's work.
+    match session.server_in_transaction().await {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(
+                "Not run: a transaction is open on this connection. Commit or roll it back, \
+                 then cancel or terminate the session."
+                    .into(),
+            )
+        }
+        Err(e) => return Err(lost_or_error(&state, &mut guard, &e)),
+    }
+    // Written before it is sent, on prod and staging, as any statement is.
+    audit_if_audited(&app, &state, &admin_record(pid, backend_start, terminate)).await?;
+    let session = guard.as_ref().ok_or("not connected")?;
+    let done = match session.admin_backend(pid, backend_start, terminate).await {
+        Ok(done) => done,
+        Err(e) => return Err(lost_or_error(&state, &mut guard, &e)),
+    };
+    match done {
+        Some(done) => Ok(done),
+        None => Err(format!(
+            "Process {pid} is no longer the session you chose: it ended, or its process id \
+             now belongs to another session. Nothing was done; refresh the list."
+        )),
+    }
+}
+
+/// Terminating a backend on prod or staging needs its process id typed:
+/// it ends someone's session and rolls back their work. Checked here, not
+/// only in the dialog, so no other caller can skip it. Cancel stops one
+/// statement and asks for nothing more.
+fn admin_confirmed(
+    env: Option<&str>,
+    pid: i32,
+    terminate: bool,
+    confirm: Option<&str>,
+) -> Result<(), String> {
+    let guarded = matches!(env, Some("prod" | "staging"));
+    if terminate && guarded && confirm.map(str::trim) != Some(pid.to_string().as_str()) {
+        return Err(format!(
+            "Not run: terminating a session on {} needs its process id typed to confirm.",
+            env.unwrap_or_default()
+        ));
+    }
+    Ok(())
+}
+
+/// The audit row for an admin call: what is sent, and which session it is for.
+fn admin_record(pid: i32, backend_start: i64, terminate: bool) -> String {
+    let call = if terminate {
+        "pg_terminate_backend"
+    } else {
+        "pg_cancel_backend"
+    };
+    format!("SELECT {call}({pid}) -- session started {backend_start} µs after the epoch")
 }
 
 /// Roles for the users-and-roles page. Read-only: nothing here changes a
@@ -3984,14 +4515,27 @@ pub fn pg_metadata_cached(
 // --- Transactions (E1.4) ----------------------------------------------------
 
 #[tauri::command]
-pub async fn pg_begin(state: tauri::State<'_, PgState>) -> Result<(), String> {
+pub async fn pg_begin(
+    state: tauri::State<'_, PgState>,
+    owner: Option<String>,
+) -> Result<(), String> {
+    // A transaction with no owner would let a notebook or a dashboard run
+    // inside it: whoever begins one names itself.
+    let owner =
+        Some(owner.ok_or("Not run: a transaction needs an owner (the tab that begins it).")?);
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
+    check_tx_owner(&state, owner.as_deref(), "BEGIN", false)?;
     match session
         .begin(tuplenest_driver_api::TransactionOptions::default())
         .await
     {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            if let Ok(mut o) = state.tx_owner.lock() {
+                *o = owner;
+            }
+            Ok(())
+        }
         Err(e) => Err(lost_or_error(&state, &mut guard, &e)),
     }
 }
@@ -4009,20 +4553,33 @@ pub async fn pg_in_transaction(state: tauri::State<'_, PgState>) -> Result<bool,
 }
 
 #[tauri::command]
-pub async fn pg_commit(state: tauri::State<'_, PgState>) -> Result<(), String> {
+pub async fn pg_commit(
+    state: tauri::State<'_, PgState>,
+    owner: Option<String>,
+) -> Result<(), String> {
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
-    match session.commit().await {
+    check_tx_owner(&state, owner.as_deref(), "COMMIT", false)?;
+    let ended = session.commit().await;
+    // A failed COMMIT usually ends the transaction too: ask the server.
+    resync_tx_owner(&state, session, owner.as_deref()).await;
+    match ended {
         Ok(()) => Ok(()),
         Err(e) => Err(lost_or_error(&state, &mut guard, &e)),
     }
 }
 
 #[tauri::command]
-pub async fn pg_rollback(state: tauri::State<'_, PgState>) -> Result<(), String> {
+pub async fn pg_rollback(
+    state: tauri::State<'_, PgState>,
+    owner: Option<String>,
+) -> Result<(), String> {
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("not connected")?;
-    match session.rollback().await {
+    check_tx_owner(&state, owner.as_deref(), "ROLLBACK", false)?;
+    let ended = session.rollback().await;
+    resync_tx_owner(&state, session, owner.as_deref()).await;
+    match ended {
         Ok(()) => Ok(()),
         Err(e) => Err(lost_or_error(&state, &mut guard, &e)),
     }
@@ -4167,6 +4724,114 @@ mod tests {
         Ok(text)
     }
 
+    /// Savepoints and AND CHAIN: the owner follows the server's own state,
+    /// and a timeout restored inside the transaction stays unconfirmed until
+    /// nothing can undo it — ROLLBACK TO SAVEPOINT undoes the SET, COMMIT AND
+    /// CHAIN keeps a transaction open.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*)"]
+    async fn savepoints_and_chained_transactions_keep_owner_and_timeout_honest() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let pw = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+        let mut cfg = live_config();
+        cfg.default_statement_timeout_ms = 200;
+        let mut session: Session = tuplenest_driver_postgres::PostgresDriver
+            .connect_concrete_with_password(cfg, pw.as_deref())
+            .await
+            .unwrap()
+            .into();
+        let state = empty_state();
+        *state.session_timeout.lock().unwrap() = SessionTimeout {
+            ms: 200,
+            ..Default::default()
+        };
+        async fn show(s: &mut Session) -> Option<String> {
+            first_text(s, "SHOW statement_timeout").await.unwrap()
+        }
+
+        // Owner across AND CHAIN.
+        first_text(&mut session, "BEGIN").await.unwrap();
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        for sql in ["COMMIT AND CHAIN", "ROLLBACK AND CHAIN"] {
+            assert!(is_transaction_control(sql), "{sql}");
+            first_text(&mut session, sql).await.unwrap();
+            resync_tx_owner(&state, &session, Some("tab:a")).await;
+            assert_eq!(
+                state.tx_owner.lock().unwrap().as_deref(),
+                Some("tab:a"),
+                "{sql}"
+            );
+        }
+        first_text(&mut session, "ROLLBACK").await.unwrap();
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        assert_eq!(*state.tx_owner.lock().unwrap(), None);
+
+        // Timeout lost, then restored inside a savepoint.
+        state.timeout_unsure.store(true, SeqCst);
+        first_text(&mut session, "SET statement_timeout = 0")
+            .await
+            .unwrap();
+        first_text(&mut session, "BEGIN").await.unwrap();
+        first_text(&mut session, "SAVEPOINT s").await.unwrap();
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert_eq!(show(&mut session).await.as_deref(), Some("200ms"));
+        assert!(state.timeout_unsure.load(SeqCst));
+        first_text(&mut session, "ROLLBACK TO SAVEPOINT s")
+            .await
+            .unwrap();
+        // The SET is undone, and the session knew it might be.
+        assert_eq!(show(&mut session).await.as_deref(), Some("0"));
+        assert!(state.timeout_unsure.load(SeqCst));
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert_eq!(show(&mut session).await.as_deref(), Some("200ms"));
+        first_text(&mut session, "COMMIT AND CHAIN").await.unwrap();
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert!(state.timeout_unsure.load(SeqCst), "still in a transaction");
+        first_text(&mut session, "COMMIT").await.unwrap();
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert!(!state.timeout_unsure.load(SeqCst));
+        assert_eq!(show(&mut session).await.as_deref(), Some("200ms"));
+        // And it really stops a long statement.
+        let e = first_text(&mut session, "SELECT pg_sleep(0.5)::text")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.category,
+            tuplenest_driver_api::ErrorCategory::StatementTimeout
+        );
+    }
+
+    /// A COMMIT that fails has still ended the transaction: the owner is
+    /// cleared, so other tabs and notebooks are not refused afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*)"]
+    async fn a_failed_commit_clears_the_transaction_owner() {
+        let pw = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+        let mut session: Session = tuplenest_driver_postgres::PostgresDriver
+            .connect_concrete_with_password(live_config(), pw.as_deref())
+            .await
+            .unwrap()
+            .into();
+        let state = empty_state();
+        first_text(&mut session, "BEGIN").await.unwrap();
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        assert_eq!(state.tx_owner.lock().unwrap().as_deref(), Some("tab:a"));
+        assert!(first_text(&mut session, "SELECT (1 / 0)::text")
+            .await
+            .is_err());
+        assert!(first_text(&mut session, "COMMIT").await.is_err());
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        assert_eq!(*state.tx_owner.lock().unwrap(), None);
+    }
+
     /// "Run without timeout" against a real server: the server's own
     /// timeout stops a statement; lifted, the same statement runs; put back,
     /// the session has its timeout again — also after a failed transaction,
@@ -4189,9 +4854,10 @@ mod tests {
             tuplenest_driver_api::ErrorCategory::StatementTimeout
         );
 
-        assert_eq!(lift_timeout(&mut session, 200).await, Ok(Some(200)));
+        assert_eq!(lift_timeout(&mut session, 200, sleep).await, Ok(Some(200)));
         first_text(&mut session, sleep).await.unwrap();
-        restore_timeout(&mut session, 200).await;
+        // Restored and read back from the server.
+        assert!(restore_timeout(&mut session, 200).await);
         assert_eq!(
             first_text(&mut session, "SHOW statement_timeout")
                 .await
@@ -4204,12 +4870,64 @@ mod tests {
         // A failed statement inside a transaction: the SET that puts the
         // timeout back is refused, and the ROLLBACK restores it instead.
         first_text(&mut session, "BEGIN").await.unwrap();
-        assert_eq!(lift_timeout(&mut session, 200).await, Ok(Some(200)));
-        assert!(first_text(&mut session, "SELECT (1 / 0)::text")
+        let fails = "SELECT (1 / 0)::text";
+        assert_eq!(lift_timeout(&mut session, 200, fails).await, Ok(Some(200)));
+        assert!(first_text(&mut session, fails).await.is_err());
+        // The restore cannot be confirmed in the failed transaction...
+        assert!(!restore_timeout(&mut session, 200).await);
+        // ...so the session is unsure: nothing but a ROLLBACK runs.
+        let state = empty_state();
+        state
+            .timeout_unsure
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *state.session_timeout.lock().unwrap() = SessionTimeout {
+            ms: 200,
+            ..Default::default()
+        };
+        let refused = ensure_timeout(&state, &mut session, "SELECT 1").await;
+        assert!(refused.unwrap_err().contains("could not be restored"));
+        assert!(ensure_timeout(&state, &mut session, "ROLLBACK")
             .await
-            .is_err());
-        restore_timeout(&mut session, 200).await;
+            .is_ok());
         first_text(&mut session, "ROLLBACK").await.unwrap();
+        // Back outside the transaction the next statement re-applies and
+        // confirms it, and the session is sure again.
+        assert!(ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .is_ok());
+        assert!(!state
+            .timeout_unsure
+            .load(std::sync::atomic::Ordering::SeqCst));
+
+        // Restored inside a healthy transaction, the SET would be undone by
+        // a ROLLBACK, so the session stays unsure until it is outside one.
+        state
+            .timeout_unsure
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        first_text(&mut session, "SET statement_timeout = 0")
+            .await
+            .unwrap();
+        first_text(&mut session, "BEGIN").await.unwrap();
+        assert!(ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .is_ok());
+        assert!(state
+            .timeout_unsure
+            .load(std::sync::atomic::Ordering::SeqCst));
+        first_text(&mut session, "ROLLBACK").await.unwrap();
+        assert!(ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .is_ok());
+        assert_eq!(
+            first_text(&mut session, "SHOW statement_timeout")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("200ms")
+        );
+        assert!(!state
+            .timeout_unsure
+            .load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(
             first_text(&mut session, "SHOW statement_timeout")
                 .await
@@ -4219,7 +4937,30 @@ mod tests {
         );
 
         // A session without a timeout has nothing to lift, and is not sent a SET.
-        assert_eq!(lift_timeout(&mut session, 0).await, Ok(None));
+        assert_eq!(lift_timeout(&mut session, 0, sleep).await, Ok(None));
+        // A statement that opens or ends a transaction is not lifted: its
+        // restore would land on the other side of the boundary.
+        assert!(lift_timeout(&mut session, 200, "begin").await.is_err());
+        assert!(lift_timeout(&mut session, 200, "/* x */ COMMIT;")
+            .await
+            .is_err());
+    }
+
+    /// When the server session `pid` started, as the monitor reports it.
+    async fn backend_started(s: &tuplenest_driver_postgres::PostgresSession, pid: i32) -> i64 {
+        use tuplenest_driver_api::DatabaseSession;
+        let activity = s
+            .metadata(tuplenest_driver_api::MetadataRequest::ServerActivity)
+            .await
+            .unwrap()
+            .payload;
+        activity["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pid"] == pid)
+            .and_then(|r| r["backendStart"].as_i64())
+            .expect("the session is listed")
     }
 
     /// The whole backend path against a real server: terminate the idle live
@@ -4263,7 +5004,7 @@ mod tests {
                 .await
                 .unwrap();
             let pid = sink.0.lock().unwrap().clone().unwrap();
-            pid.parse().unwrap()
+            pid.parse::<i32>().unwrap()
         };
         // An open transaction, as in the audit case: the server rolls it back.
         session
@@ -4274,7 +5015,11 @@ mod tests {
         *state.session.lock().await = Some(session.into());
         let g = state.next_generation();
 
-        assert!(killer.admin_backend(pid, true).await.unwrap());
+        let started = backend_started(&killer, pid).await;
+        assert_eq!(
+            killer.admin_backend(pid, started, true).await.unwrap(),
+            Some(true)
+        );
         let lost = tokio::time::timeout(std::time::Duration::from_secs(5), watch.wait())
             .await
             .unwrap();
@@ -4594,6 +5339,240 @@ mod tests {
         assert_eq!((t.ms, t.sqlite), (60_000, true));
     }
 
+    fn approve(
+        state: &PgState,
+        sql: &str,
+        params: &str,
+        dry_run: bool,
+        env: Option<&str>,
+    ) -> String {
+        let token = ExecutionId::new().to_string();
+        state.approvals.lock().unwrap().push(Approval {
+            token: token.clone(),
+            sql: sql.into(),
+            params: params.into(),
+            dry_run,
+            generation: state.current_generation(),
+            env: env.map(str::to_owned),
+            issued: std::time::Instant::now(),
+        });
+        token
+    }
+
+    #[test]
+    fn a_statement_that_asks_first_runs_only_with_its_own_single_use_confirmation() {
+        let state = empty_state();
+        *state.connected_env.lock().unwrap() = Some("prod".into());
+        let del = "delete from orders where id = 1";
+        let none = params_key(&None);
+
+        // No confirmation: refused, with the prefix the window recognises.
+        let e = check_confirmed(&state, del, &none, false, None).unwrap_err();
+        assert!(e.starts_with(NEEDS_CONFIRMATION), "{e}");
+        // A plain read needs none.
+        assert!(check_confirmed(&state, "select 1", &none, false, None).is_ok());
+
+        // Its own confirmation works once.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_ok());
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // Not for another statement, other parameters, or a real run when it
+        // was given for a dry run.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(
+            &state,
+            "delete from orders where id = 2",
+            &none,
+            false,
+            Some(&t)
+        )
+        .is_err());
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(&state, del, "[2]", false, Some(&t)).is_err());
+        let t = approve(&state, del, &none, true, Some("prod"));
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // Not after the session was replaced, nor on another environment.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        state.next_generation();
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+        let t = approve(&state, del, &none, false, Some("staging"));
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // Not once it has expired.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        state.approvals.lock().unwrap()[0].issued = std::time::Instant::now()
+            .checked_sub(APPROVAL_TTL + std::time::Duration::from_secs(1))
+            .unwrap();
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+
+        // A new session forgets every confirmation.
+        approve(&state, del, &none, false, Some("prod"));
+        forget_session_context(&state);
+        assert!(state.approvals.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_confirmation_is_used_once_even_by_concurrent_requests() {
+        let state = std::sync::Arc::new(empty_state());
+        *state.connected_env.lock().unwrap() = Some("prod".into());
+        let del = "delete from orders where id = 1";
+        let none = params_key(&None);
+        for _ in 0..50 {
+            let t = approve(&state, del, &none, false, Some("prod"));
+            let ok = std::thread::scope(|s| {
+                let runs: Vec<_> = (0..8)
+                    .map(|_| {
+                        let (state, t, none) = (&state, &t, &none);
+                        s.spawn(move || check_confirmed(state, del, none, false, Some(t)).is_ok())
+                    })
+                    .collect();
+                runs.into_iter()
+                    .filter_map(|r| r.join().unwrap().then_some(()))
+                    .count()
+            });
+            assert_eq!(ok, 1);
+        }
+        // A wrong use burns it too: it cannot be retried for the right SQL.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(
+            &state,
+            "delete from orders where id = 2",
+            &none,
+            false,
+            Some(&t)
+        )
+        .is_err());
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+    }
+
+    #[test]
+    fn retagging_the_connected_profile_takes_effect_now() {
+        let state = empty_state();
+        *state.cache_key.lock().unwrap() = Some("k1".into());
+        *state.connected_env.lock().unwrap() = Some("dev".into());
+        let del = "delete from orders where id = 1";
+        let none = params_key(&None);
+        assert!(check_confirmed(&state, del, &none, false, None).is_ok());
+        // Another profile's tag changes nothing here.
+        state.retag_if_connected(&[Some("k2".into()), None], Some("prod".into()));
+        assert!(check_confirmed(&state, del, &none, false, None).is_ok());
+        // This one's does, at once.
+        let t = approve(&state, del, &none, false, Some("dev"));
+        state.retag_if_connected(&[Some("k1".into()), None], Some("prod".into()));
+        assert!(check_confirmed(&state, del, &none, false, None).is_err());
+        assert!(state.approvals.lock().unwrap().is_empty());
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
+    }
+
+    #[test]
+    fn a_transaction_belongs_to_its_tab_and_only_that_tab_ends_it() {
+        let state = empty_state();
+        // No transaction: anyone runs anything.
+        assert!(check_tx_owner(&state, None, "select 1", false).is_ok());
+        *state.tx_owner.lock().unwrap() = Some("tab:a".into());
+
+        // The owner does anything.
+        for sql in ["select 1", "COMMIT", "rollback"] {
+            assert!(
+                check_tx_owner(&state, Some("tab:a"), sql, false).is_ok(),
+                "{sql}"
+            );
+        }
+        assert!(check_tx_owner(&state, Some("tab:a"), "delete from t where id = 1", true).is_ok());
+
+        // Another tab shares the session, as in psql, but cannot end the
+        // transaction, open another, or dry-run inside it.
+        assert!(check_tx_owner(&state, Some("tab:b"), "select 1", false).is_ok());
+        for sql in [
+            "COMMIT",
+            "end",
+            "ROLLBACK",
+            "BEGIN",
+            "SAVEPOINT s",
+            "RELEASE s",
+        ] {
+            let e = check_tx_owner(&state, Some("tab:b"), sql, false).unwrap_err();
+            assert!(e.contains("another tab"), "{sql}: {e}");
+        }
+        assert!(check_tx_owner(&state, Some("tab:b"), "delete from t where id = 1", true).is_err());
+
+        // A notebook or a dashboard runs nothing in it.
+        for caller in [Some("notebook:n1"), None] {
+            let e = check_tx_owner(&state, caller, "select 1", false).unwrap_err();
+            assert!(e.contains("open in an editor tab"), "{caller:?}: {e}");
+        }
+
+        // A new session forgets the owner.
+        forget_session_context(&state);
+        assert!(check_tx_owner(&state, None, "select 1", false).is_ok());
+    }
+
+    #[test]
+    fn transaction_control_and_rollback_are_recognised_after_comments() {
+        for sql in [
+            "BEGIN",
+            "begin;",
+            "-- c\nSTART TRANSACTION",
+            "COMMIT",
+            "end",
+            "ROLLBACK",
+            "abort",
+            "SAVEPOINT a",
+            "RELEASE a",
+            "PREPARE TRANSACTION 'x'",
+        ] {
+            assert!(is_transaction_control(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 1",
+            "PREPARE p AS SELECT 1",
+            "UPDATE t SET begin = 1",
+        ] {
+            assert!(!is_transaction_control(sql), "{sql}");
+        }
+        assert!(is_rollback("rollback;"));
+        assert!(is_rollback("/* x */ ABORT"));
+        assert!(!is_rollback("ROLLBACK TO SAVEPOINT a"));
+        assert!(!is_rollback("ROLLBACK PREPARED 'x'"));
+        assert!(!is_rollback("SELECT 1"));
+    }
+
+    #[test]
+    fn terminating_on_prod_or_staging_needs_the_pid_typed_and_cancel_does_not() {
+        for env in ["prod", "staging"] {
+            assert!(admin_confirmed(Some(env), 42, true, None).is_err());
+            assert!(admin_confirmed(Some(env), 42, true, Some("41")).is_err());
+            assert!(admin_confirmed(Some(env), 42, true, Some(" 42 ")).is_ok());
+            assert!(admin_confirmed(Some(env), 42, false, None).is_ok());
+        }
+        for env in [Some("dev"), Some("test"), None] {
+            assert!(admin_confirmed(env, 42, true, None).is_ok());
+        }
+        assert_eq!(
+            admin_record(42, 1_700_000_000_000_000, true),
+            "SELECT pg_terminate_backend(42) -- session started 1700000000000000 µs after the epoch"
+        );
+    }
+
+    #[test]
+    fn a_failed_dry_run_says_what_became_of_it_and_never_claims_an_unconfirmed_rollback() {
+        use tuplenest_driver_api::{dry_run, DryRunScope, ErrorCategory};
+        let plain = DriverError::new(ErrorCategory::Syntax, "Syntax error");
+        assert!(dry_run_outcome(&plain, false).contains("failed and was rolled back"));
+        let cancelled = DriverError::cancelled();
+        assert!(dry_run_outcome(&cancelled, false).contains("cancelled and rolled back"));
+        let lost = DriverError::new(ErrorCategory::Network, "Connection closed");
+        let said = dry_run_outcome(&lost, true);
+        assert!(said.contains("not committed") && !said.contains("was rolled back"));
+        let unconfirmed = dry_run::not_rolled_back(DryRunScope::Transaction, &lost);
+        let said = dry_run_outcome(&unconfirmed, true);
+        assert!(said.contains("NOT confirmed") && !said.contains("was rolled back"));
+        let refused = dry_run::unresolved_refusal();
+        assert_eq!(dry_run_outcome(&refused, false), "Nothing was run.");
+    }
+
     #[test]
     fn a_saved_password_only_goes_to_its_own_server() {
         // A compromised WebView could send a prod profile's ref with
@@ -4903,6 +5882,7 @@ mod tests {
                 store: tuplenest_result_stream::RowStore::new(10),
                 order: None,
                 filter: None,
+                cells_truncated: 0,
             };
             stored.store.push(&serde_json::json!([1]).to_string());
             StdMutex::new(Some(stored))
@@ -5192,6 +6172,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(10_000).with_layout(128, 2_048),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         let row = |i: usize| serde_json::json!([(i * 7_919) % 3_001, format!("r{i}")]);
         for i in 0..3_000 {
@@ -5237,6 +6218,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(10),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         for row in [
             serde_json::json!(["a", "1.5"]),
@@ -5270,6 +6252,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(10),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         for row in [
             serde_json::json!(["100.00", "b"]),
@@ -5303,6 +6286,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_result_with_cut_cells_is_not_exported_or_copied() {
+        let state = empty_state();
+        let mut stored = filter_fixture();
+        stored.cells_truncated = 2;
+        *state.result.lock().unwrap() = Some(stored);
+        let e = export_document(
+            &state,
+            crate::export::Kind::Csv,
+            crate::export::Mode::Raw,
+            10,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("Not exported: 2 values"), "{e}");
+        let spec: CopyRowsSpec = serde_json::from_value(serde_json::json!({
+            "start": 0, "end": 2, "kind": "insert", "mode": "raw", "table": "t"
+        }))
+        .unwrap();
+        assert!(copy_rows(&state, &spec, 10)
+            .unwrap_err()
+            .starts_with("Not exported"));
+
+        // Without cut cells, the same result exports.
+        state
+            .result
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .cells_truncated = 0;
+        assert!(export_document(
+            &state,
+            crate::export::Kind::Csv,
+            crate::export::Mode::Raw,
+            10
+        )
+        .is_ok());
+    }
+
     fn filter_fixture() -> StoredResult {
         let mut stored = StoredResult {
             columns: vec![
@@ -5314,6 +6336,7 @@ mod tests {
             store: tuplenest_result_stream::RowStore::new(100),
             order: None,
             filter: None,
+            cells_truncated: 0,
         };
         for row in [
             serde_json::json!([3, "Émile Zola", 1.0, "{\"tag\":\"Novel\"}"]),
@@ -6193,7 +7216,7 @@ mod engine_routing_tests {
             .unwrap();
         assert_eq!(*sink.0.lock().unwrap(), vec![vec![CellValue::Int(0)]]);
         // PostgreSQL-only: refused with a reason, not a broken answer.
-        let e = s.admin_backend(1, false).await.unwrap_err();
+        let e = s.admin_backend(1, 0, false).await.unwrap_err();
         assert_eq!(e.category, ErrorCategory::Unsupported);
         let e = s
             .metadata(MetadataRequest::ServerActivity)

@@ -38,7 +38,7 @@ describe("useTransaction — begin", () => {
     vi.useFakeTimers().setSystemTime(new Date("2026-07-16T00:00:00Z"));
     const { result } = renderHook(() => useTransaction());
     await act(async () => void (await result.current.begin(OWNER)));
-    expect(invokeMock).toHaveBeenCalledWith("pg_begin");
+    expect(invokeMock).toHaveBeenCalledWith("pg_begin", { owner: "tab:t1" });
     expect(result.current.inTx).toBe(true);
     expect(result.current.openSince).toBe(Date.parse("2026-07-16T00:00:00Z"));
   });
@@ -62,7 +62,7 @@ describe("useTransaction — commit", () => {
     await open(result);
     let out;
     await act(async () => void (out = await result.current.commit()));
-    expect(invokeMock).toHaveBeenCalledWith("pg_commit");
+    expect(invokeMock).toHaveBeenCalledWith("pg_commit", { owner: null });
     expect(out).toEqual({ ok: true });
     expect(result.current.inTx).toBe(false);
     expect(result.current.openSince).toBeNull();
@@ -114,7 +114,7 @@ describe("useTransaction — rollback", () => {
     await open(result);
     let out;
     await act(async () => void (out = await result.current.rollback()));
-    expect(invokeMock).toHaveBeenCalledWith("pg_rollback");
+    expect(invokeMock).toHaveBeenCalledWith("pg_rollback", { owner: null });
     expect(out).toEqual({ ok: true });
     expect(result.current.inTx).toBe(false);
   });
@@ -134,8 +134,8 @@ describe("useTransaction — rollback", () => {
     await open(result);
     invokeMock.mockClear();
     await act(async () => void (await result.current.rollback()));
-    expect(invokeMock).toHaveBeenCalledWith("pg_rollback");
-    expect(invokeMock).not.toHaveBeenCalledWith("pg_commit");
+    expect(invokeMock).toHaveBeenCalledWith("pg_rollback", { owner: null });
+    expect(invokeMock).not.toHaveBeenCalledWith("pg_commit", expect.anything());
   });
 });
 

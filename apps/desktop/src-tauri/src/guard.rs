@@ -219,6 +219,72 @@ pub fn guard_reason(sql: &str) -> Option<GuardReason> {
 /// word. Anything else — SET, COPY, CALL, a DDL verb — is not a plain read.
 const READ_VERBS: [&str; 6] = ["select", "with", "values", "table", "show", "explain"];
 
+/// Does this statement need the user's confirmation before it runs on a
+/// connection tagged `env`? The window asks the same question before it runs
+/// anything (`needsGuard`, `writeReason` and the dry-run prompt in
+/// `lib/sql.tsx`); this is the answer `pg_query` and `pg_dry_run` enforce,
+/// so no caller in the window can run such a statement without having asked.
+///
+/// - prod and staging: anything the guard calls destructive, and every
+///   statement that writes rows (`writes_rows`). A dry run is exempt from the
+///   second (it is rolled back) but on prod asks anyway: it really executes.
+/// - elsewhere: only the worst cases, a DROP, a TRUNCATE, or an UPDATE or
+///   DELETE that reaches every row.
+///
+/// It reads the text, so it is a check on the app's own paths, not a
+/// security boundary: database roles are that.
+pub fn needs_confirmation(sql: &str, env: Option<&str>, dry_run: bool) -> bool {
+    let reason = guard_reason(sql);
+    match env {
+        Some("prod" | "staging") => {
+            reason.is_some()
+                || if dry_run {
+                    env == Some("prod")
+                } else {
+                    writes_rows(sql)
+                }
+        }
+        _ => reason.is_some_and(|r| {
+            matches!(
+                r.verb.to_ascii_uppercase().as_str(),
+                "DROP" | "TRUNCATE" | "UPDATE" | "DELETE"
+            )
+        }),
+    }
+}
+
+/// Does the statement write rows? `INSERT`, `UPDATE`, `DELETE`, `MERGE` or
+/// `SELECT … INTO` anywhere outside literals and comments, a writing CTE
+/// included; `FOR UPDATE` and `FOR NO KEY UPDATE` lock rows and are not
+/// writes, and a plain `EXPLAIN` only plans. The window's `hasWriteVerb`.
+pub fn writes_rows(sql: &str) -> bool {
+    let masked = lower(&mask_chars(&sql.chars().collect::<Vec<_>>()));
+    if first_keyword(&masked).as_deref() == Some("explain") {
+        let analyzes = explain_head(&masked).is_some_and(|(opts, _)| analyzes(&opts));
+        if !analyzes {
+            return false;
+        }
+    }
+    let mut previous = String::new();
+    let mut i = 0;
+    while i < masked.len() {
+        if !is_word(masked[i]) || (i > 0 && is_word(masked[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let word: String = masked[i..].iter().take_while(|c| is_word(**c)).collect();
+        let len = word.chars().count();
+        match word.as_str() {
+            "insert" | "delete" | "merge" | "into" => return true,
+            "update" if !matches!(previous.as_str(), "for" | "key") => return true,
+            _ => {}
+        }
+        previous = word;
+        i += len;
+    }
+    false
+}
+
 /// Why this statement is not a plain read, or None when it only reads.
 ///
 /// Stricter than [`guard_reason`], which asks only about the destructive
@@ -1071,5 +1137,80 @@ mod dry_run_tests {
             dry_run_record("DELETE FROM t"),
             "-- tuplenest:dry-run\nDELETE FROM t"
         );
+    }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn prod_and_staging_ask_for_every_write_and_every_destructive_statement() {
+        for env in ["prod", "staging"] {
+            for sql in [
+                "delete from orders where status = 'new'",
+                "update users set a = 1 where id = 7",
+                "insert into t default values",
+                "with d as (delete from t where id = 1 returning *) select * from d",
+                "select * into t2 from t",
+                "merge into t using s on t.id = s.id when matched then delete",
+                "do $$ begin delete from orders; end $$",
+                "call purge()",
+                "copy t from '/tmp/rows.csv'",
+                "explain analyze update t set a = 1 where id = 1",
+                "drop table t",
+                "alter table t add column c int",
+                "delete from t",
+            ] {
+                assert!(needs_confirmation(sql, Some(env), false), "{env}: {sql}");
+            }
+            for sql in [
+                "select 1",
+                "select * from t where id = 1 for update",
+                "select * from t for no key update",
+                "explain delete from t where id = 1",
+                "select 'insert into' as text",
+                "-- update t set a = 1\nselect 1",
+                "BEGIN",
+                "SAVEPOINT tuplenest_edit",
+                "SET search_path = app",
+                "select updated_at from t",
+            ] {
+                assert!(!needs_confirmation(sql, Some(env), false), "{env}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dry_run_asks_on_prod_and_only_for_destructive_statements_on_staging() {
+        let bounded = "delete from t where id = 1";
+        assert!(needs_confirmation(bounded, Some("prod"), true));
+        assert!(!needs_confirmation(bounded, Some("staging"), true));
+        assert!(needs_confirmation("delete from t", Some("staging"), true));
+        assert!(!needs_confirmation(bounded, Some("dev"), true));
+    }
+
+    #[test]
+    fn elsewhere_only_the_worst_cases_ask() {
+        for env in [Some("dev"), Some("test"), None] {
+            for sql in [
+                "delete from t",
+                "update t set a = 1",
+                "delete from t where 1 = 1",
+                "drop table t",
+                "truncate t",
+            ] {
+                assert!(needs_confirmation(sql, env, false), "{env:?}: {sql}");
+            }
+            for sql in [
+                "delete from t where id = 1",
+                "insert into t values (1)",
+                "alter table t add column c int",
+                "create table x (id int)",
+                "select 1",
+            ] {
+                assert!(!needs_confirmation(sql, env, false), "{env:?}: {sql}");
+            }
+        }
     }
 }

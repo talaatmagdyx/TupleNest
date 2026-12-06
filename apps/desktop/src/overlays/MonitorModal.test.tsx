@@ -8,6 +8,7 @@ const invokeMock = vi.mocked(invoke);
 
 const session = (over: Record<string, unknown> = {}) => ({
   pid: 4242,
+  backendStart: 1_700_000_000_000_000,
   user: "appuser",
   database: "appdb",
   application: "psql",
@@ -82,12 +83,13 @@ describe("MonitorModal — stats", () => {
   });
 });
 
-
 /** Kill is a two-step action now: the button arms a confirmation naming the
  *  backend, and the terminate happens when that is accepted. */
 const killAndConfirm = async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
-  await userEvent.click(await screen.findByRole("button", { name: /Terminate pid/ }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: /Terminate pid/ }),
+  );
 };
 
 describe("MonitorModal — sessions", () => {
@@ -100,7 +102,9 @@ describe("MonitorModal — sessions", () => {
   });
 
   it("says idle rather than showing an empty query cell", async () => {
-    serve(activity({ sessions: [session({ query: null, state: "sleeping" })] }));
+    serve(
+      activity({ sessions: [session({ query: null, state: "sleeping" })] }),
+    );
     const { container } = render(<MonitorModal {...base} />);
     await screen.findByText("sleeping");
     // The placeholder is emphasised so it reads as a note, not as SQL.
@@ -108,7 +112,11 @@ describe("MonitorModal — sessions", () => {
   });
 
   it("dashes an unknown age and wait rather than inventing zeros", async () => {
-    serve(activity({ sessions: [session({ seconds: null, waitEvent: null, state: null })] }));
+    serve(
+      activity({
+        sessions: [session({ seconds: null, waitEvent: null, state: null })],
+      }),
+    );
     render(<MonitorModal {...base} />);
     expect(await screen.findAllByText("—")).toHaveLength(3);
   });
@@ -122,15 +130,28 @@ describe("MonitorModal — sessions", () => {
   it("cancels a query without killing the backend", async () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", { pid: 4242, terminate: false });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Cancel" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", {
+      pid: 4242,
+      backendStart: 1_700_000_000_000_000,
+      terminate: false,
+      confirm: null,
+    });
   });
 
   it("kills a backend only when Kill is chosen and confirmed", async () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
     await killAndConfirm();
-    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", { pid: 4242, terminate: true });
+    // The session's start time goes with the pid: a reused pid is refused.
+    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", {
+      pid: 4242,
+      backendStart: 1_700_000_000_000_000,
+      terminate: true,
+      confirm: "",
+    });
   });
 
   it("does not kill anything on the Kill click alone", async () => {
@@ -139,17 +160,28 @@ describe("MonitorModal — sessions", () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
     await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
-    expect(invokeMock).not.toHaveBeenCalledWith("pg_admin_backend", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "pg_admin_backend",
+      expect.anything(),
+    );
   });
 
   it("asks through a named alertdialog inside the named monitor dialog", async () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
-    expect(screen.getByRole("dialog", { name: "MONITOR Server activity" })).toBeInTheDocument();
-    expect(await screen.findByRole("tablist", { name: "Activity views" })).toBeInTheDocument();
-    expect(screen.getByRole("tabpanel", { name: /Sessions/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole("dialog", { name: "MONITOR Server activity" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("tablist", { name: "Activity views" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("tabpanel", { name: /Sessions/ }),
+    ).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
-    expect(screen.getByRole("alertdialog", { name: /Terminate/ })).toHaveAttribute("aria-modal", "true");
+    expect(
+      screen.getByRole("alertdialog", { name: /Terminate/ }),
+    ).toHaveAttribute("aria-modal", "true");
   });
 
   it("names the backend it is about to kill, not just the pid", async () => {
@@ -157,7 +189,9 @@ describe("MonitorModal — sessions", () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
     await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
-    expect(await screen.findByText(/uncommitted work in it is lost/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/uncommitted work in it is lost/i),
+    ).toBeInTheDocument();
     expect(screen.getAllByText(/4242/).length).toBeGreaterThan(0);
   });
 
@@ -165,8 +199,13 @@ describe("MonitorModal — sessions", () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
     await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
-    await userEvent.click(screen.getByRole("button", { name: /Don't terminate/ }));
-    expect(invokeMock).not.toHaveBeenCalledWith("pg_admin_backend", expect.anything());
+    await userEvent.click(
+      screen.getByRole("button", { name: /Don't terminate/ }),
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "pg_admin_backend",
+      expect.anything(),
+    );
   });
 
   it("on prod, makes you type the pid", async () => {
@@ -181,12 +220,28 @@ describe("MonitorModal — sessions", () => {
     expect(go).toBeEnabled();
   });
 
+  it("on staging too, makes you type the pid, and sends what was typed", async () => {
+    serve(activity(), true);
+    render(<MonitorModal {...base} env="staging" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
+    const go = screen.getByRole("button", { name: /Terminate pid/ });
+    expect(go).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/type the process id/i), "4242");
+    await userEvent.click(go);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "pg_admin_backend",
+      expect.objectContaining({ confirm: "4242" }),
+    );
+  });
+
   it("on prod, the wrong pid does not arm it", async () => {
     serve(activity(), true);
     render(<MonitorModal {...base} env="prod" />);
     await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
     await userEvent.type(screen.getByLabelText(/type the process id/i), "4243");
-    expect(screen.getByRole("button", { name: /Terminate pid/ })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Terminate pid/ }),
+    ).toBeDisabled();
   });
 
   it("reports what actually happened, not what was asked", async () => {
@@ -194,8 +249,12 @@ describe("MonitorModal — sessions", () => {
     const onToast = vi.fn();
     serve(activity(), false);
     render(<MonitorModal {...base} onToast={onToast} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(onToast).toHaveBeenCalledWith("pid 4242 not affected"));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Cancel" }),
+    );
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith("pid 4242 not affected"),
+    );
   });
 
   it("says why the kill failed rather than nothing at all", async () => {
@@ -203,12 +262,20 @@ describe("MonitorModal — sessions", () => {
     // silently does nothing reads as a broken button.
     const onToast = vi.fn();
     render(<MonitorModal {...base} onToast={onToast} />);
-    const p = Promise.reject("must be a member of the role whose process is being terminated");
+    const p = Promise.reject(
+      "must be a member of the role whose process is being terminated",
+    );
     p.catch(() => {});
     await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
     invokeMock.mockReturnValueOnce(p);
-    await userEvent.click(await screen.findByRole("button", { name: /Terminate pid/ }));
-    await waitFor(() => expect(onToast).toHaveBeenCalledWith(expect.stringContaining("must be a member")));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Terminate pid/ }),
+    );
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        expect.stringContaining("must be a member"),
+      ),
+    );
   });
 
   it("confirms a successful terminate", async () => {
@@ -216,7 +283,9 @@ describe("MonitorModal — sessions", () => {
     serve(activity(), true);
     render(<MonitorModal {...base} onToast={onToast} />);
     await killAndConfirm();
-    await waitFor(() => expect(onToast).toHaveBeenCalledWith("Terminated pid 4242"));
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith("Terminated pid 4242"),
+    );
   });
 });
 
@@ -242,7 +311,9 @@ describe("MonitorModal — locks", () => {
   it("shows the lock detail on its tab", async () => {
     serve(locked);
     render(<MonitorModal {...base} />);
-    await userEvent.click(await screen.findByRole("tab", { name: /Blocking locks/ }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: /Blocking locks/ }),
+    );
     expect(screen.getByText("99")).toBeInTheDocument();
     expect(screen.getByText("ShareLock")).toBeInTheDocument();
     expect(screen.getByText("public.users")).toBeInTheDocument();
@@ -250,20 +321,40 @@ describe("MonitorModal — locks", () => {
 
   it("calls no locks healthy rather than just empty", async () => {
     render(<MonitorModal {...base} />);
-    await userEvent.click(await screen.findByRole("tab", { name: /Blocking locks/ }));
-    expect(screen.getByText("No blocking locks — healthy.")).toBeInTheDocument();
+    await userEvent.click(
+      await screen.findByRole("tab", { name: /Blocking locks/ }),
+    );
+    expect(
+      screen.getByText("No blocking locks — healthy."),
+    ).toBeInTheDocument();
   });
 
   it("dashes an unknown user and mode", async () => {
-    serve(activity({ locks: [{ blockedPid: 1, blockedUser: null, lockType: "relation", mode: null, object: "t" }] }));
+    serve(
+      activity({
+        locks: [
+          {
+            blockedPid: 1,
+            blockedUser: null,
+            lockType: "relation",
+            mode: null,
+            object: "t",
+          },
+        ],
+      }),
+    );
     render(<MonitorModal {...base} />);
-    await userEvent.click(await screen.findByRole("tab", { name: /Blocking locks/ }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: /Blocking locks/ }),
+    );
     expect(screen.getAllByText("—").length).toBe(2);
   });
 
   it("switches back to sessions", async () => {
     render(<MonitorModal {...base} />);
-    await userEvent.click(await screen.findByRole("tab", { name: /Blocking locks/ }));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: /Blocking locks/ }),
+    );
     await userEvent.click(screen.getByRole("tab", { name: /Sessions/ }));
     expect(screen.getByRole("tab", { name: /Sessions/ })).toHaveClass("on");
   });

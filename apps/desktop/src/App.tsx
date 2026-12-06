@@ -16,7 +16,10 @@ import Welcome from "./app-shell/Welcome";
 import SavedList from "./connections/SavedList";
 import ExplorerTree from "./explorer/ExplorerTree";
 import TabsBar, { queryTabId } from "./editor/TabsBar";
-import QueryPanel, { type ChartDatum, type ResultTab } from "./editor/QueryPanel";
+import QueryPanel, {
+  type ChartDatum,
+  type ResultTab,
+} from "./editor/QueryPanel";
 import {
   About,
   Cheatsheet,
@@ -35,27 +38,74 @@ import type { Catalog, CatalogTable } from "./lib/complete";
 import type { PlanSummary } from "./lib/intel";
 import type { ExportablePlan } from "./lib/explain";
 import { loadedExplain } from "./lib/explain-load";
-import { FILTERS, abortSave, baseName, beginSave, finishSave, saveText } from "./lib/save";
-import { DROPPED_EVENT, DROP_ERROR_EVENT, openSqlFile, saveTab, type OpenedFile } from "./lib/sqlfile";
-import { MAX_BARS, chartSubtitle, chartTitle, pickChartColumns } from "./lib/chart";
+import {
+  FILTERS,
+  abortSave,
+  baseName,
+  beginSave,
+  finishSave,
+  saveText,
+} from "./lib/save";
+import {
+  DROPPED_EVENT,
+  DROP_ERROR_EVENT,
+  openSqlFile,
+  saveTab,
+  type OpenedFile,
+} from "./lib/sqlfile";
+import {
+  MAX_BARS,
+  chartSubtitle,
+  chartTitle,
+  pickChartColumns,
+} from "./lib/chart";
 import type { Pane as IntelPane } from "./overlays/IntelModal";
 import type { ObjectDetails } from "./overlays/DetailsModal";
-import { HAS_STRUCTURE, loadStructure, type TableStructure } from "./lib/structure";
+import {
+  HAS_STRUCTURE,
+  loadStructure,
+  type TableStructure,
+} from "./lib/structure";
 import { FIRST_TAB, useQueryTabs } from "./hooks/useQueryTabs";
 import { useTabRestore } from "./hooks/useTabRestore";
 import { useSearch } from "./hooks/useSearch";
 import { useHealth } from "./hooks/useHealth";
-import { useConnectionForm, timeoutMs, parseSsh } from "./hooks/useConnectionForm";
+import {
+  useConnectionForm,
+  timeoutMs,
+  parseSsh,
+} from "./hooks/useConnectionForm";
 import { matchShortcut } from "./lib/shortcuts";
 import type { AssistantRequest } from "./assistant/AssistantPanel";
-import { getSettings as getAssistantSettings, type AssistantSettings as AssistantCfg, type ResultShape } from "./assistant/api";
-import { isCancelled, isConnectionLost, isNotRolledBack, resultSummary, useQuery } from "./hooks/useQuery";
+import {
+  getSettings as getAssistantSettings,
+  type AssistantSettings as AssistantCfg,
+  type ResultShape,
+} from "./assistant/api";
+import {
+  isCancelled,
+  isConnectionLost,
+  isNotRolledBack,
+  resultSummary,
+  useQuery,
+} from "./hooks/useQuery";
 import { useRunNotifier } from "./hooks/useRunNotifier";
 import { NotifySettings } from "./settings/NotifySettings";
-import { runTarget, scriptLine, scriptStatements, type ScriptReport, type ScriptStep } from "./lib/script";
+import {
+  runTarget,
+  scriptLine,
+  scriptStatements,
+  type ScriptReport,
+  type ScriptStep,
+} from "./lib/script";
 import { defaultSearchPath } from "./lib/nodes";
 import { useTransaction } from "./hooks/useTransaction";
 import { serverInTransaction } from "./lib/tx";
+import {
+  activeTabOwner,
+  setActiveTab as setExecTab,
+  tabOwner,
+} from "./lib/exec";
 import { lostDetail, useConnectionLost } from "./hooks/useConnectionLost";
 import { useExplain } from "./hooks/useExplain";
 import { useRowEdits } from "./hooks/useRowEdits";
@@ -65,7 +115,13 @@ import { useConnection } from "./hooks/useConnection";
 import { suggestName, useSnippets } from "./hooks/useSnippets";
 import type { HealthTab } from "./overlays/HealthModal";
 import { analyzeEditability, qualifiedName } from "./lib/dml";
-import { fileName, sessionKey, unsupported, type Engine, type Feature } from "./lib/engine";
+import {
+  fileName,
+  sessionKey,
+  unsupported,
+  type Engine,
+  type Feature,
+} from "./lib/engine";
 import type { SchemaExtra } from "./overlays/SchemaModal";
 import {
   AuditModal,
@@ -109,7 +165,13 @@ import {
   type ExportKind,
 } from "./lib/sql";
 import { stepTabName } from "./lib/locks";
-import { estimate, heavyCandidate, isHeavy, shouldPrecheck, type HeavyEstimate } from "./lib/heavy";
+import {
+  estimate,
+  heavyCandidate,
+  isHeavy,
+  shouldPrecheck,
+  type HeavyEstimate,
+} from "./lib/heavy";
 import { useRunSettings } from "./hooks/useRunSettings";
 import type {
   AppInfo,
@@ -169,9 +231,15 @@ const ConnectionForm = lazyModal(() => import("./connections/ConnectionForm"));
 const HistoryPage = lazyModal(() => import("./pages/HistoryPage"));
 const SavedPage = lazyModal(() => import("./pages/SavedPage"));
 const AssistantPanel = lazyModal(() => import("./assistant/AssistantPanel"));
-const AssistantSettings = lazyModal(() => import("./settings/AssistantSettings"));
-const McpSection = lazyModal(async () => ({ default: (await import("./settings/McpSection")).McpSection }));
-const ShareSection = lazyModal(async () => ({ default: (await import("./settings/ShareSection")).ShareSection }));
+const AssistantSettings = lazyModal(
+  () => import("./settings/AssistantSettings"),
+);
+const McpSection = lazyModal(async () => ({
+  default: (await import("./settings/McpSection")).McpSection,
+}));
+const ShareSection = lazyModal(async () => ({
+  default: (await import("./settings/ShareSection")).ShareSection,
+}));
 const RunSettingsGroup = lazyModal(() => import("./settings/RunSettingsGroup"));
 
 /**
@@ -187,7 +255,9 @@ async function hideWindow() {
   document.documentElement.classList.add("tn-asleep");
   // Let WebKit draw that empty frame first: once the window is hidden it
   // draws nothing more, and would keep the last frame's layers.
-  await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  await new Promise<void>((r) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => r())),
+  );
   await getCurrentWindow().hide();
 }
 
@@ -203,10 +273,26 @@ export default function App() {
   // through `form.set`.
   const form = useConnectionForm();
   const {
-    host, port, database, username, password, secretRef, tlsMode, tlsCaPath,
-    sshEnabled, sshHost, sshPort, sshUser, sshKeyPath, sshFingerprint,
-    sshPassphrase, sshPassphraseRef,
-    profileId, profileName, environment, engine,
+    host,
+    port,
+    database,
+    username,
+    password,
+    secretRef,
+    tlsMode,
+    tlsCaPath,
+    sshEnabled,
+    sshHost,
+    sshPort,
+    sshUser,
+    sshKeyPath,
+    sshFingerprint,
+    sshPassphrase,
+    sshPassphraseRef,
+    profileId,
+    profileName,
+    environment,
+    engine,
   } = form;
 
   const [saved, setSaved] = useState<ConnectionRecord[]>([]);
@@ -214,11 +300,25 @@ export default function App() {
   // The session. `connected` follows the server, never the form — the hook
   // owns that rule.
   const session = useConnection();
-  const { connected, connectedEnv, connectedTo, serverVersion, status, setStatus, stages, testing, testSummary } = session;
+  const {
+    connected,
+    connectedEnv,
+    connectedTo,
+    serverVersion,
+    status,
+    setStatus,
+    stages,
+    testing,
+    testSummary,
+  } = session;
   /** The live session's engine: what the explorer, the guard's dialect and
    *  the PostgreSQL-only panels follow. */
-  const liveEngine: Engine = connected && connectedTo ? connectedTo.engine : engine;
-  const [updateInfo, setUpdateInfo] = useState<{ version: string; notes: string } | null>(null);
+  const liveEngine: Engine =
+    connected && connectedTo ? connectedTo.engine : engine;
+  const [updateInfo, setUpdateInfo] = useState<{
+    version: string;
+    notes: string;
+  } | null>(null);
   // Execution and its result state live in a hook; App keeps the overlays.
   // A long run that ends while the window is in the background gets a
   // system notification (timing and counts only).
@@ -230,7 +330,9 @@ export default function App() {
   /** Recent EXPLAIN summaries, oldest first — Phase 3 plan comparison. */
   // The raw root is kept beside the summary: a node-by-node diff needs the tree,
   // and the summary deliberately throws the tree away.
-  const [plans, setPlans] = useState<{ label: string; summary: PlanSummary; root: Record<string, unknown> }[]>([]);
+  const [plans, setPlans] = useState<
+    { label: string; summary: PlanSummary; root: Record<string, unknown> }[]
+  >([]);
   /** Server major version, so options the server is too old for are disabled
    *  rather than offered and rejected. */
   const serverMajor = useMemo(() => {
@@ -270,7 +372,8 @@ export default function App() {
      the SQL that was being written. Adjusted during render, not in an effect,
      so the editor never flashes in first. */
   const [welcome, setWelcome] = useState(true);
-  const pristine = tabs.length === 1 && tabs[0].id === FIRST_TAB.id && !tabs[0].dirty;
+  const pristine =
+    tabs.length === 1 && tabs[0].id === FIRST_TAB.id && !tabs[0].dirty;
   if (welcome && (connected || !pristine)) setWelcome(false);
   const showWelcome = welcome && !connected && pristine;
   const [overlay, setOverlay] = useState<OverlayKind>(null);
@@ -283,7 +386,9 @@ export default function App() {
   // The assistant: a right-hand island panel. Everything it produces lands in
   // the editor only on the user's click, and runs only on the user's Run.
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [assistantReq, setAssistantReq] = useState<AssistantRequest | null>(null);
+  const [assistantReq, setAssistantReq] = useState<AssistantRequest | null>(
+    null,
+  );
   const [assistantReload, setAssistantReload] = useState(0);
   const [settingsAssistant, setSettingsAssistant] = useState(false);
   // What the assistant may receive, for hiding the buttons a switch turns
@@ -352,9 +457,13 @@ export default function App() {
   const runSettings = useRunSettings();
   /** Reads the editor's selection, so Run takes the statement under the
    *  cursor or the selected text. Filled by SqlEditor. */
-  const editorSelection = useRef<(() => { start: number; end: number }) | null>(null);
+  const editorSelection = useRef<(() => { start: number; end: number }) | null>(
+    null,
+  );
   /** The statement just sent, highlighted in the editor for a moment. */
-  const [flash, setFlash] = useState<{ start: number; end: number } | null>(null);
+  const [flash, setFlash] = useState<{ start: number; end: number } | null>(
+    null,
+  );
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Run script's progress and outcome; null when the last run was a Run. */
   const [script, setScript] = useState<ScriptReport | null>(null);
@@ -372,8 +481,16 @@ export default function App() {
   const [pendingNoTimeout, setPendingNoTimeout] = useState(false);
   const [connLostDetail, setConnLostDetail] = useState("");
   const [rowsInfo, setRowsInfo] = useState("");
-  const [chart, setChart] = useState<{ title: string; sub: string; data: ChartDatum[] } | null>(null);
-  const [schemaTarget, setSchemaTarget] = useState<{ schema: string; name: string; kind: string } | null>(null);
+  const [chart, setChart] = useState<{
+    title: string;
+    sub: string;
+    data: ChartDatum[];
+  } | null>(null);
+  const [schemaTarget, setSchemaTarget] = useState<{
+    schema: string;
+    name: string;
+    kind: string;
+  } | null>(null);
   const [schemaCols, setSchemaCols] = useState<DbColumn[] | null>(null);
   const [schemaExtra, setSchemaExtra] = useState<SchemaExtra | null>(null);
   const [inspectCol, setInspectCol] = useState<string | undefined>(undefined);
@@ -387,6 +504,9 @@ export default function App() {
     busy: explainBusy,
     run: runExplainRaw,
   } = useExplain(serverMajor);
+  // The core knows which tab is acting (transaction ownership): the tab in
+  // front, read once by each action as it starts.
+  useEffect(() => setExecTab(tabs[activeTab]?.id ?? null), [tabs, activeTab]);
 
   // Explorer
   const [schemas, setSchemas] = useState<string[] | null>(null);
@@ -422,7 +542,11 @@ export default function App() {
     clear: clearHistory,
   } = useHistory();
 
-  const { items: snippets, refresh: refreshSnippets, save: saveSnippetRecord } = useSnippets();
+  const {
+    items: snippets,
+    refresh: refreshSnippets,
+    save: saveSnippetRecord,
+  } = useSnippets();
 
   /** True while an export pages rows out of the backend's single result
    *  store. Anything that runs SQL would replace that store mid-export and
@@ -449,11 +573,16 @@ export default function App() {
       if (toastTimer.current) clearTimeout(toastTimer.current);
       if (flashTimer.current) clearTimeout(flashTimer.current);
     },
-    []
+    [],
   );
   /* Tabs reopen after a restart: names and text only, from the local store
      (hooks/useTabRestore). Never results, connections or file handles. */
-  const tabRestore = useTabRestore({ tabs, activeTab, restore: restoreTabs, notify: showToast });
+  const tabRestore = useTabRestore({
+    tabs,
+    activeTab,
+    restore: restoreTabs,
+    notify: showToast,
+  });
   const flushTabsRef = useRef(tabRestore.flush);
   const restoreOnRef = useRef(tabRestore.enabled);
   useEffect(() => {
@@ -462,12 +591,15 @@ export default function App() {
   }, [tabRestore.flush, tabRestore.enabled]);
 
   /** Highlight a statement that has just been sent, for a moment. */
-  const flashStatement = useCallback((span: { start: number; end: number } | null) => {
-    if (!span) return;
-    setFlash(span);
-    if (flashTimer.current) clearTimeout(flashTimer.current);
-    flashTimer.current = setTimeout(() => setFlash(null), 900);
-  }, []);
+  const flashStatement = useCallback(
+    (span: { start: number; end: number } | null) => {
+      if (!span) return;
+      setFlash(span);
+      if (flashTimer.current) clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => setFlash(null), 900);
+    },
+    [],
+  );
 
   /* ---------------- bootstrap ---------------- */
 
@@ -521,13 +653,15 @@ export default function App() {
 
   /* ---------------- params & connection ---------------- */
 
-
   const savePassword = useCallback(async () => {
     if (!password) return null;
     // Reuse the ref the form already holds so repeated Test/connect (or editing
     // a profile) overwrites one keychain entry instead of orphaning a new one
     // each time (CRED-01).
-    const ref = await invoke<string>("pg_secret_save", { password, reuseRef: secretRef });
+    const ref = await invoke<string>("pg_secret_save", {
+      password,
+      reuseRef: secretRef,
+    });
     form.set("password", "");
     form.set("secretRef", ref);
     return ref;
@@ -551,24 +685,57 @@ export default function App() {
    *  hook's business. */
   const withSecret = useCallback(async (): Promise<PgParams> => {
     const ref = password ? await savePassword() : secretRef;
-    const passphraseRef = sshPassphrase ? await savePassphrase() : sshPassphraseRef;
+    const passphraseRef = sshPassphrase
+      ? await savePassphrase()
+      : sshPassphraseRef;
     return form.toParams(ref, passphraseRef);
-  }, [password, savePassword, secretRef, sshPassphrase, savePassphrase, sshPassphraseRef, form]);
+  }, [
+    password,
+    savePassword,
+    secretRef,
+    sshPassphrase,
+    savePassphrase,
+    sshPassphraseRef,
+    form,
+  ]);
 
   const metaFetch = useCallback(
-    async (request: Record<string, unknown>): Promise<MetadataOut<unknown> | null> => {
-      if (connected) return await invoke<MetadataOut<unknown>>("pg_metadata", { request });
+    async (
+      request: Record<string, unknown>,
+    ): Promise<MetadataOut<unknown> | null> => {
+      if (connected)
+        return await invoke<MetadataOut<unknown>>("pg_metadata", { request });
       return await invoke<MetadataOut<unknown> | null>("pg_metadata_cached", {
-        params: { engine, host, port, database, username, secretRef: null, tlsMode, tlsCaPath: null },
+        params: {
+          engine,
+          host,
+          port,
+          database,
+          username,
+          secretRef: null,
+          tlsMode,
+          tlsCaPath: null,
+        },
         request,
       });
     },
-    [connected, engine, host, port, database, username, tlsMode]
+    [connected, engine, host, port, database, username, tlsMode],
   );
 
   /** The lazy schema tree. Declared after `metaFetch` because it takes it. */
   const tree = useExplorerTree(metaFetch, setStatus);
-  const { openNodes, objects, columns, indexes, constraints, partitions, types, routines, metaCached, setMetaCached } = tree;
+  const {
+    openNodes,
+    objects,
+    columns,
+    indexes,
+    constraints,
+    partitions,
+    types,
+    routines,
+    metaCached,
+    setMetaCached,
+  } = tree;
   const toggleNode = tree.toggle;
 
   /** A new connection is a new catalog. */
@@ -581,7 +748,9 @@ export default function App() {
   /** Load the catalog for a session the hook has just opened. */
   const afterConnect = useCallback(() => {
     resetExplorer();
-    invoke<MetadataOut<string[]>>("pg_metadata", { request: { kind: "list_schemas" } })
+    invoke<MetadataOut<string[]>>("pg_metadata", {
+      request: { kind: "list_schemas" },
+    })
       .then((r) => {
         setSchemas(r.payload);
         setMetaCached(r.cached);
@@ -616,18 +785,39 @@ export default function App() {
     setSchemaExtra(null);
   }, [query, tx]);
 
-  const doConnect = useCallback(async (savedId?: string) => {
-    // `savedId`: Save & Connect has the new profile's id before the form's
-    // state has caught up with it.
-    const out = await session.connect(await withSecret(), environment, savedId ?? profileId);
-    if (!out.ok) {
-      showToast(out.message.slice(0, 90));
-      return;
-    }
-    forgetSession(); // connecting replaces whatever session there was
-    afterConnect();
-    showToast(`Connected — ${engine === "sqlite" ? fileName(database) : `${username}@${host}/${database}`}`);
-  }, [session, withSecret, environment, profileId, forgetSession, afterConnect, showToast, engine, username, host, database]);
+  const doConnect = useCallback(
+    async (savedId?: string) => {
+      // `savedId`: Save & Connect has the new profile's id before the form's
+      // state has caught up with it.
+      const out = await session.connect(
+        await withSecret(),
+        environment,
+        savedId ?? profileId,
+      );
+      if (!out.ok) {
+        showToast(out.message.slice(0, 90));
+        return;
+      }
+      forgetSession(); // connecting replaces whatever session there was
+      afterConnect();
+      showToast(
+        `Connected — ${engine === "sqlite" ? fileName(database) : `${username}@${host}/${database}`}`,
+      );
+    },
+    [
+      session,
+      withSecret,
+      environment,
+      profileId,
+      forgetSession,
+      afterConnect,
+      showToast,
+      engine,
+      username,
+      host,
+      database,
+    ],
+  );
 
   const reallyDisconnect = useCallback(async () => {
     await session.disconnect();
@@ -649,7 +839,10 @@ export default function App() {
    * to lose with it.
    */
   const transactionOpen = useCallback(
-    async () => inTx || (connected && (await invoke<boolean>("pg_in_transaction").catch(() => false))),
+    async () =>
+      inTx ||
+      (connected &&
+        (await invoke<boolean>("pg_in_transaction").catch(() => false))),
     [inTx, connected],
   );
 
@@ -690,7 +883,7 @@ export default function App() {
         })
         .catch(() => {});
     },
-    [form, connected, resetExplorer, setMetaCached]
+    [form, connected, resetExplorer, setMetaCached],
   );
 
   /** Titlebar switcher: load profile AND connect (HUD behavior). */
@@ -741,7 +934,15 @@ export default function App() {
       afterConnect();
       showToast(`Connected — ${c.name}`);
     },
-    [transactionOpen, session, forgetSession, loadProfile, afterConnect, showToast, setStatus]
+    [
+      transactionOpen,
+      session,
+      forgetSession,
+      loadProfile,
+      afterConnect,
+      showToast,
+      setStatus,
+    ],
   );
 
   /* ---------------- test / save profile ---------------- */
@@ -750,49 +951,77 @@ export default function App() {
     await session.test(await withSecret());
   }, [session, withSecret]);
 
-  const doSaveProfile = useCallback(async (): Promise<ConnectionRecord | null> => {
-    try {
-      const rec = await invoke<ConnectionRecord>("connection_save", {
-        input: {
-          id: profileId,
-          engine,
-          name:
-            profileName ||
-            (engine === "sqlite" ? fileName(database) || "SQLite file" : `${username || "user"}@${host}/${database}`),
-          environment,
-          color: null,
-          readOnly: form.readOnly,
-          host,
-          port,
-          database,
-          username,
-          password: password || null,
-          // Adopt the ref created during a prior Test (which cleared the typed
-          // password) instead of leaving it orphaned and saving no password.
-          secretRef: password ? null : secretRef,
-          tlsMode,
-          tlsCaPath: tlsCaPath || null,
-          // The passphrase as the password: typed → sent once, consumed by the
-          // backend; otherwise the ref from a prior Test, to be adopted.
-          sshJson: form.ssh() ? JSON.stringify(form.ssh(sshPassphrase ? null : sshPassphraseRef)) : null,
-          sshPassphrase: sshPassphrase || null,
-          statementTimeoutMs: timeoutMs(form.statementTimeoutSec),
-        },
-      });
-      form.set("password", "");
-      form.set("profileId", rec.id);
-      form.set("profileName", rec.name);
-      form.set("secretRef", rec.secretRef);
-      form.set("sshPassphrase", "");
-      form.set("sshPassphraseRef", parseSsh(rec.sshJson)?.passphraseRef || null);
-      setStatus(`Saved "${rec.name}"`);
-      await refreshSaved();
-      return rec;
-    } catch (e) {
-      setStatus(`Save error: ${errText(e)}`);
-      return null;
-    }
-  }, [profileId, engine, profileName, environment, host, port, database, username, password, secretRef, sshPassphrase, sshPassphraseRef, tlsMode, tlsCaPath, form, refreshSaved, setStatus]);
+  const doSaveProfile =
+    useCallback(async (): Promise<ConnectionRecord | null> => {
+      try {
+        const rec = await invoke<ConnectionRecord>("connection_save", {
+          input: {
+            id: profileId,
+            engine,
+            name:
+              profileName ||
+              (engine === "sqlite"
+                ? fileName(database) || "SQLite file"
+                : `${username || "user"}@${host}/${database}`),
+            environment,
+            color: null,
+            readOnly: form.readOnly,
+            host,
+            port,
+            database,
+            username,
+            password: password || null,
+            // Adopt the ref created during a prior Test (which cleared the typed
+            // password) instead of leaving it orphaned and saving no password.
+            secretRef: password ? null : secretRef,
+            tlsMode,
+            tlsCaPath: tlsCaPath || null,
+            // The passphrase as the password: typed → sent once, consumed by the
+            // backend; otherwise the ref from a prior Test, to be adopted.
+            sshJson: form.ssh()
+              ? JSON.stringify(
+                  form.ssh(sshPassphrase ? null : sshPassphraseRef),
+                )
+              : null,
+            sshPassphrase: sshPassphrase || null,
+            statementTimeoutMs: timeoutMs(form.statementTimeoutSec),
+          },
+        });
+        form.set("password", "");
+        form.set("profileId", rec.id);
+        form.set("profileName", rec.name);
+        form.set("secretRef", rec.secretRef);
+        form.set("sshPassphrase", "");
+        form.set(
+          "sshPassphraseRef",
+          parseSsh(rec.sshJson)?.passphraseRef || null,
+        );
+        setStatus(`Saved "${rec.name}"`);
+        await refreshSaved();
+        return rec;
+      } catch (e) {
+        setStatus(`Save error: ${errText(e)}`);
+        return null;
+      }
+    }, [
+      profileId,
+      engine,
+      profileName,
+      environment,
+      host,
+      port,
+      database,
+      username,
+      password,
+      secretRef,
+      sshPassphrase,
+      sshPassphraseRef,
+      tlsMode,
+      tlsCaPath,
+      form,
+      refreshSaved,
+      setStatus,
+    ]);
 
   const saveAndConnect = useCallback(async () => {
     const rec = await doSaveProfile();
@@ -834,7 +1063,7 @@ export default function App() {
       if (needsPassword(c)) setStatus(PASSWORD_PROMPT);
       setOverlay("connEditor");
     },
-    [loadProfile, session, setStatus]
+    [loadProfile, session, setStatus],
   );
 
   const doDeleteProfile = useCallback(
@@ -862,7 +1091,7 @@ export default function App() {
         setStatus(`Delete error: ${errText(e)}`);
       }
     },
-    [profileId, refreshSaved, showToast, form, setStatus]
+    [profileId, refreshSaved, showToast, form, setStatus],
   );
 
   /* ---------------- explorer ---------------- */
@@ -873,11 +1102,18 @@ export default function App() {
   const showDetails = useCallback(
     async (schema: string, name: string, kind: string) => {
       const tabular = HAS_STRUCTURE.has(kind);
-      setDetails({ schema, name, data: null, error: null, structure: tabular ? null : undefined });
+      setDetails({
+        schema,
+        name,
+        data: null,
+        error: null,
+        structure: tabular ? null : undefined,
+      });
       setOverlay("details");
       // Only the answer for the object still on screen is kept: a slow read
       // for the last table must not fill in the next one's dialog.
-      const mine = (d: { schema: string; name: string }) => d.schema === schema && d.name === name;
+      const mine = (d: { schema: string; name: string }) =>
+        d.schema === schema && d.name === name;
       if (tabular) {
         void loadStructure(metaFetch, schema, name).then((s) =>
           setDetails((d) => (d && mine(d) ? { ...d, structure: s } : d)),
@@ -887,12 +1123,16 @@ export default function App() {
         const r = await invoke<MetadataOut<ObjectDetails>>("pg_metadata", {
           request: { kind: "object_details", schema, name, objectKind: kind },
         });
-        setDetails((d) => (d && mine(d) ? { ...d, data: r.payload, error: null } : d));
+        setDetails((d) =>
+          d && mine(d) ? { ...d, data: r.payload, error: null } : d,
+        );
       } catch (e) {
-        setDetails((d) => (d && mine(d) ? { ...d, data: null, error: String(e) } : d));
+        setDetails((d) =>
+          d && mine(d) ? { ...d, data: null, error: String(e) } : d,
+        );
       }
     },
-    [metaFetch]
+    [metaFetch],
   );
 
   /** Open the health report on a tab. The fetching and caching live in the
@@ -904,7 +1144,6 @@ export default function App() {
     },
     [health],
   );
-
 
   /** Partitions of one table, with bounds and sizes. */
   const showPartitions = useCallback(async (schema: string, table: string) => {
@@ -934,7 +1173,6 @@ export default function App() {
     [newTab, showToast],
   );
 
-
   /* ---------------- completion catalog ---------------- */
 
   const searchPath = useMemo(() => defaultSearchPath(schemas), [schemas]);
@@ -957,19 +1195,18 @@ export default function App() {
     if (connected && schemas) void prefetchSchemaObjects(searchPath[0]);
   }, [connected, schemas, searchPath, prefetchSchemaObjects]);
 
-
-
   const insertSelect = useCallback(
     (schema: string, name: string) => {
       setActiveSql(`select * from ${qualifiedName(schema, name)} limit 100`);
       showToast(`Inserted select for ${schema}.${name}`);
     },
-    [setActiveSql, showToast]
+    [setActiveSql, showToast],
   );
 
   const describeObject = useCallback(
     async (schema: string, name: string) => {
-      const kind = (objects[schema] ?? []).find((o) => o.name === name)?.kind ?? "table";
+      const kind =
+        (objects[schema] ?? []).find((o) => o.name === name)?.kind ?? "table";
       setSchemaTarget({ schema, name, kind });
       setSchemaCols(null);
       setSchemaExtra(null);
@@ -996,7 +1233,7 @@ export default function App() {
         showToast(`Describe failed: ${String(e).slice(0, 60)}`);
       }
     },
-    [objects, metaFetch, showToast]
+    [objects, metaFetch, showToast],
   );
 
   const doFormat = useCallback(() => {
@@ -1038,9 +1275,6 @@ export default function App() {
 
   /* ---------------- tabs ---------------- */
 
-
-
-
   /* ---------------- run / transactions / explain ---------------- */
 
   const currentSql = tabs[activeTab]?.sql ?? "";
@@ -1049,7 +1283,8 @@ export default function App() {
    *  run — the toast says so, because a read-only suggestion looks runnable. */
   const insertFromAssistant = useCallback(
     (sql: string) => {
-      if (tabs.length === 0) newTab({ name: "assistant.sql", sql, dirty: true });
+      if (tabs.length === 0)
+        newTab({ name: "assistant.sql", sql, dirty: true });
       else {
         // Behind the welcome screen the tab holds only its starter text,
         // which nobody has seen: replace it rather than append to it.
@@ -1070,9 +1305,15 @@ export default function App() {
       } else {
         const cur = tabs[activeTab]?.sql ?? "";
         const target = fixTarget.current;
-        setActiveSql(target && cur !== target && cur.includes(target) ? cur.replace(target, sql) : sql);
+        setActiveSql(
+          target && cur !== target && cur.includes(target)
+            ? cur.replace(target, sql)
+            : sql,
+        );
       }
-      showToast("Applied the fix in the editor — nothing runs until you press Run");
+      showToast(
+        "Applied the fix in the editor — nothing runs until you press Run",
+      );
     },
     [tabs, activeTab, newTab, setActiveSql, showToast],
   );
@@ -1081,7 +1322,12 @@ export default function App() {
     const sql = ranSql.trim() ? ranSql : currentSql;
     fixTarget.current = sql;
     setAssistantOpen(true);
-    setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "fix", sql, error: lastError }));
+    setAssistantReq((r) => ({
+      n: (r?.n ?? 0) + 1,
+      action: "fix",
+      sql,
+      error: lastError,
+    }));
   }, [ranSql, currentSql, lastError]);
 
   /** Ask about this plan: the plan the user pressed the button on, and the
@@ -1090,7 +1336,12 @@ export default function App() {
   const askAboutPlan = useCallback((plan: string, sql: string | null) => {
     setOverlay(null);
     setAssistantOpen(true);
-    setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "explainPlan", sql: sql ?? "", plan }));
+    setAssistantReq((r) => ({
+      n: (r?.n ?? 0) + 1,
+      action: "explainPlan",
+      sql: sql ?? "",
+      plan,
+    }));
   }, []);
 
   /** Ask about this result: the statement that ran, its error if it failed,
@@ -1154,8 +1405,15 @@ export default function App() {
    */
   const heavyCheck = useCallback(
     async (sql: string, params: unknown[] | undefined): Promise<boolean> => {
-      const settings = { enabled: runSettings.settings.heavyWarn, rows: runSettings.settings.heavyRows };
-      if (!shouldPrecheck({ env: connectedEnv, engine: liveEngine, settings }) || !heavyCandidate(sql)) return true;
+      const settings = {
+        enabled: runSettings.settings.heavyWarn,
+        rows: runSettings.settings.heavyRows,
+      };
+      if (
+        !shouldPrecheck({ env: connectedEnv, engine: liveEngine, settings }) ||
+        !heavyCandidate(sql)
+      )
+        return true;
       // Never inside an open transaction: an EXPLAIN that fails there aborts
       // the whole transaction (25P02), even when the statement itself would
       // have run. The server is asked, so a typed BEGIN counts too; a failed
@@ -1163,7 +1421,14 @@ export default function App() {
       // skipped rather than risk the user's transaction.
       if (inTx || (await serverInTransaction())) return true;
       const est = await estimate(
-        (q, p) => invoke<QueryResult>("pg_query", { sql: q, params: p ?? null, detached: true, maxRows: 1 }),
+        (q, p) =>
+          invoke<QueryResult>("pg_query", {
+            sql: q,
+            params: p ?? null,
+            detached: true,
+            maxRows: 1,
+            owner: activeTabOwner(),
+          }),
         sql,
         params,
       );
@@ -1178,13 +1443,23 @@ export default function App() {
   );
 
   const doRun = useCallback(
-    async (force = false, boundParams?: unknown[], sqlOverride?: string, dryRun = false, noTimeout = false) => {
+    async (
+      force = false,
+      boundParams?: unknown[],
+      sqlOverride?: string,
+      dryRun = false,
+      noTimeout = false,
+    ) => {
       if (exportingRef.current) {
-        showToast("Wait for the export to finish — it is still reading this result");
+        showToast(
+          "Wait for the export to finish — it is still reading this result",
+        );
         return;
       }
       if (writingRef.current) {
-        showToast("Wait — the app is writing in its own transaction, and this would run inside it");
+        showToast(
+          "Wait — the app is writing in its own transaction, and this would run inside it",
+        );
         return;
       }
       if (scriptBusy.current) {
@@ -1204,10 +1479,15 @@ export default function App() {
       // (TN-032: one prepared statement per call). A dry run judges the
       // editor's text, as its button does.
       if (sqlOverride === undefined && !dryRun) {
-        const sel = editorSelection.current?.() ?? { start: editorSql.length, end: editorSql.length };
+        const sel = editorSelection.current?.() ?? {
+          start: editorSql.length,
+          end: editorSql.length,
+        };
         const target = runTarget(editorSql, sel.start, sel.end, liveEngine);
         if (target.kind === "many") {
-          showToast(`The selection holds ${target.count} statements — Run script (${kbd("mod", "shift", "enter")}) runs them in order`);
+          showToast(
+            `The selection holds ${target.count} statements — Run script (${kbd("mod", "shift", "enter")}) runs them in order`,
+          );
           return;
         }
         if (target.kind === "one") {
@@ -1217,12 +1497,18 @@ export default function App() {
       }
       if (dryRun) {
         // The server would refuse the write; the button is not offered.
-        if (connectedTo?.readOnly) return showToast("Dry run is not offered on a read-only connection");
+        if (connectedTo?.readOnly)
+          return showToast("Dry run is not offered on a read-only connection");
         // It runs inside the open transaction (to a savepoint), so it is held
         // to the owner rule like Commit and Rollback (TN-035).
         const cur = tabs[activeTab];
         if (tx.owner && cur && tx.owner.tabId !== cur.id) {
-          return showToast(`The open transaction belongs to ${tx.owner.tabName}. Dry-run from that tab.`.slice(0, 90));
+          return showToast(
+            `The open transaction belongs to ${tx.owner.tabName}. Dry-run from that tab.`.slice(
+              0,
+              90,
+            ),
+          );
         }
       }
       const wrong = endsTransaction(sql) ? notOwner() : null;
@@ -1258,11 +1544,14 @@ export default function App() {
       // The span Run picked, not a text search: with the same statement
       // twice, indexOf lit the first copy while the cursor was on the second.
       const at = editorSql.indexOf(sql);
-      flashStatement(span ?? (at === -1 ? null : { start: at, end: at + sql.length }));
+      flashStatement(
+        span ?? (at === -1 ? null : { start: at, end: at + sql.length }),
+      );
       // A COMMIT or ROLLBACK typed in the owning tab ends the transaction
       // without the hook hearing of it; left alone, the stale owner would
       // keep refusing the other tabs (TN-035). The server says which.
-      if (endsTransaction(sql) && tx.inTx && !(await serverInTransaction())) tx.forget();
+      if (endsTransaction(sql) && tx.inTx && !(await serverInTransaction()))
+        tx.forget();
 
       setChart(null);
       if (out.kind === "error" && dryRun && isNotRolledBack(out.message)) {
@@ -1282,17 +1571,35 @@ export default function App() {
         // The tab matches what the server just ran, so it is no longer dirty.
         // Not for a tab with a file: there dirty means "differs from the
         // file", and running it saved nothing.
-        if (sql === editorSql && !dryRun) setTabs((ts) => {
-          const o = [...ts];
-          if (o[activeTab] && !o[activeTab].file) o[activeTab] = { ...o[activeTab], dirty: false };
-          return o;
-        });
+        if (sql === editorSql && !dryRun)
+          setTabs((ts) => {
+            const o = [...ts];
+            if (o[activeTab] && !o[activeTab].file)
+              o[activeTab] = { ...o[activeTab], dirty: false };
+            return o;
+          });
       } else if (out.connectionLost) {
         noticeLost(out.message);
       }
       void refreshHistory();
     },
-    [tabs, activeTab, connected, connectedEnv, connectedTo, liveEngine, query, setTabs, refreshHistory, showToast, noticeLost, notOwner, tx, flashStatement, heavyCheck]
+    [
+      tabs,
+      activeTab,
+      connected,
+      connectedEnv,
+      connectedTo,
+      liveEngine,
+      query,
+      setTabs,
+      refreshHistory,
+      showToast,
+      noticeLost,
+      notOwner,
+      tx,
+      flashStatement,
+      heavyCheck,
+    ],
   );
 
   /** What the script loop reads between statements: the transaction and its
@@ -1361,8 +1668,14 @@ export default function App() {
    * everything after it.
    */
   const runScript = useCallback(async () => {
-    if (exportingRef.current) return showToast("Wait for the export to finish — it is still reading this result");
-    if (writingRef.current) return showToast("Wait — the app is writing in its own transaction, and this would run inside it");
+    if (exportingRef.current)
+      return showToast(
+        "Wait for the export to finish — it is still reading this result",
+      );
+    if (writingRef.current)
+      return showToast(
+        "Wait — the app is writing in its own transaction, and this would run inside it",
+      );
     if (!connected || running || scriptBusy.current) return;
     const editorSql = tabs[activeTab]?.sql ?? "";
     const sel = editorSelection.current?.() ?? { start: 0, end: 0 };
@@ -1370,8 +1683,13 @@ export default function App() {
     if (stmts.length === 0) return;
     scriptBusy.current = true;
     scriptCancel.current = false;
-    const steps: ScriptStep[] = stmts.map((st) => ({ sql: st.text, span: { start: st.start, end: st.end }, status: "pending" }));
-    const publish = (at: number, done: boolean) => setScript({ steps: steps.map((x) => ({ ...x })), at, done });
+    const steps: ScriptStep[] = stmts.map((st) => ({
+      sql: st.text,
+      span: { start: st.start, end: st.end },
+      status: "pending",
+    }));
+    const publish = (at: number, done: boolean) =>
+      setScript({ steps: steps.map((x) => ({ ...x })), at, done });
     setResultTab("results");
     setChart(null);
     const t0 = Date.now();
@@ -1394,7 +1712,10 @@ export default function App() {
           st.error = wrong;
           break;
         }
-        if ((needsGuard(st.sql, env) || writeReason(st.sql, env)) && !(await askGuard(st.sql))) {
+        if (
+          (needsGuard(st.sql, env) || writeReason(st.sql, env)) &&
+          !(await askGuard(st.sql))
+        ) {
           st.status = "declined";
           break;
         }
@@ -1420,12 +1741,22 @@ export default function App() {
           precheck: heavyCheck,
         });
         if (out.kind === "ok") {
-          if (!shown || out.result.columns.length > 0 || shown.columns.length === 0) shown = out.result;
+          if (
+            !shown ||
+            out.result.columns.length > 0 ||
+            shown.columns.length === 0
+          )
+            shown = out.result;
           st.status = "ok";
           st.ms = out.result.elapsedMs;
           st.summary = resultSummary(out.result, st.sql);
           const { tx: t } = live.current;
-          if (endsTransaction(st.sql) && t.inTx && !(await serverInTransaction())) t.forget();
+          if (
+            endsTransaction(st.sql) &&
+            t.inTx &&
+            !(await serverInTransaction())
+          )
+            t.forget();
           continue;
         }
         if (out.kind === "error") {
@@ -1438,14 +1769,17 @@ export default function App() {
         st.status = out.kind === "declined" ? "declined" : "cancelled";
         break;
       }
-      for (const st of steps) if (st.status === "pending") st.status = "skipped";
+      for (const st of steps)
+        if (st.status === "pending") st.status = "skipped";
       publish(-1, true);
     } finally {
       scriptBusy.current = false;
       // Once, for the whole script: a long one notifies once when it ends.
       // Stopped by the user (Cancel, Don't run it) is "cancelled".
       const failed = steps.some((s) => s.status === "error");
-      const stopped = steps.some((s) => s.status === "cancelled" || s.status === "declined");
+      const stopped = steps.some(
+        (s) => s.status === "cancelled" || s.status === "declined",
+      );
       void runEnded({
         kind: "script",
         ms: Date.now() - t0,
@@ -1454,14 +1788,35 @@ export default function App() {
       });
       void refreshHistory();
     }
-  }, [connected, running, tabs, activeTab, liveEngine, query, askGuard, askParams, flashStatement, noticeLost, refreshHistory, showToast, runEnded, heavyCheck]);
+  }, [
+    connected,
+    running,
+    tabs,
+    activeTab,
+    liveEngine,
+    query,
+    askGuard,
+    askParams,
+    flashStatement,
+    noticeLost,
+    refreshHistory,
+    showToast,
+    runEnded,
+    heavyCheck,
+  ]);
 
   /** Dry run: the statement runs and is rolled back, in one backend call. */
-  const doDryRun = useCallback(() => doRun(false, undefined, undefined, true), [doRun]);
+  const doDryRun = useCallback(
+    () => doRun(false, undefined, undefined, true),
+    [doRun],
+  );
 
   /** Run for real what the dry run ran: the normal Run path, guard and all,
    *  with the values it was run with. Never `force`. */
-  const runForReal = useCallback(() => doRun(false, ranParams, ranSql), [doRun, ranParams, ranSql]);
+  const runForReal = useCallback(
+    () => doRun(false, ranParams, ranSql),
+    [doRun, ranParams, ranSql],
+  );
 
   /* ---------------- safe row editing ---------------- */
 
@@ -1480,10 +1835,15 @@ export default function App() {
   const editability = useMemo(
     // A dry run's rows were rolled back: nothing to edit.
     () =>
-      result && result.columns.length > 0 && !result.dryRun
+      // Nor one whose cells were cut for display: their text is not the data,
+      // and an edit would compare against, or keep, the cut text.
+      result &&
+      result.columns.length > 0 &&
+      !result.dryRun &&
+      !result.cellsTruncated
         ? analyzeEditability(ranSql, result.columns, catalog)
         : null,
-    [result, ranSql, catalog]
+    [result, ranSql, catalog],
   );
   const editTarget = editability?.editable ? editability.target : null;
 
@@ -1516,7 +1876,17 @@ export default function App() {
     // With the values it was run with: a parameterised query used to prompt
     // for its `$1` again here, and leave the grid stale if dismissed.
     void doRun(false, ranParams, ranSql);
-  }, [applyRowEdits, editTarget, inTx, doRun, ranSql, ranParams, refreshHistory, showToast, noticeLost]);
+  }, [
+    applyRowEdits,
+    editTarget,
+    inTx,
+    doRun,
+    ranSql,
+    ranParams,
+    refreshHistory,
+    showToast,
+    noticeLost,
+  ]);
 
   const doCancel = useCallback(async () => {
     // A script stops here too: the statement running now is cancelled, and
@@ -1535,7 +1905,11 @@ export default function App() {
     if (!cur) return;
     const r = await tx.begin({ tabId: cur.id, tabName: cur.name });
     if (!r.ok && noticeLost(String(r.message))) return;
-    showToast(r.ok ? `Transaction started in ${cur.name}` : String(r.message).slice(0, 80));
+    showToast(
+      r.ok
+        ? `Transaction started in ${cur.name}`
+        : String(r.message).slice(0, 80),
+    );
   }, [tx, showToast, tabs, activeTab, noticeLost]);
 
   const doCommit = useCallback(async () => {
@@ -1543,7 +1917,9 @@ export default function App() {
     if (wrong) return showToast(wrong.slice(0, 90));
     const r = await tx.commit();
     if (!r.ok && noticeLost(String(r.message))) return;
-    showToast(r.ok ? "COMMIT" : `Commit error: ${String(r.message).slice(0, 70)}`);
+    showToast(
+      r.ok ? "COMMIT" : `Commit error: ${String(r.message).slice(0, 70)}`,
+    );
   }, [tx, showToast, notOwner, noticeLost]);
 
   const doRollback = useCallback(async () => {
@@ -1551,7 +1927,9 @@ export default function App() {
     if (wrong) return showToast(wrong.slice(0, 90));
     const r = await tx.rollback();
     if (!r.ok && noticeLost(String(r.message))) return;
-    showToast(r.ok ? "ROLLBACK" : `Rollback error: ${String(r.message).slice(0, 70)}`);
+    showToast(
+      r.ok ? "ROLLBACK" : `Rollback error: ${String(r.message).slice(0, 70)}`,
+    );
   }, [tx, showToast, notOwner, noticeLost]);
 
   /* ---------------- .sql files ----------------
@@ -1581,7 +1959,9 @@ export default function App() {
       setWelcome(false);
       setPage("explorer");
       const already = openFile(file);
-      showToast(already ? `${file.name} is already open` : `Opened ${file.name}`);
+      showToast(
+        already ? `${file.name} is already open` : `Opened ${file.name}`,
+      );
     },
     [openFile, showToast],
   );
@@ -1602,8 +1982,12 @@ export default function App() {
     openedFileRef.current = openedFile;
   }, [openedFile]);
   useEffect(() => {
-    const dropped = listen<OpenedFile>(DROPPED_EVENT, (e) => openedFileRef.current(e.payload));
-    const failed = listen<string>(DROP_ERROR_EVENT, (e) => showToast(`Open failed: ${e.payload}`.slice(0, 120)));
+    const dropped = listen<OpenedFile>(DROPPED_EVENT, (e) =>
+      openedFileRef.current(e.payload),
+    );
+    const failed = listen<string>(DROP_ERROR_EVENT, (e) =>
+      showToast(`Open failed: ${e.payload}`.slice(0, 120)),
+    );
     return () => {
       void dropped.then((off) => off());
       void failed.then((off) => off());
@@ -1623,7 +2007,12 @@ export default function App() {
           t.file
             ? `${t.name} has unsaved changes. Close it and lose them?`
             : `${t.name} has never been saved. Close it and lose its text?`,
-          { title: "Close tab", kind: "warning", okLabel: "Close without saving", cancelLabel: "Keep open" },
+          {
+            title: "Close tab",
+            kind: "warning",
+            okLabel: "Close without saving",
+            cancelLabel: "Keep open",
+          },
         );
         if (!ok) return;
       }
@@ -1636,7 +2025,9 @@ export default function App() {
   /** Names of tabs whose file has unsaved changes, for the quit prompt. */
   const dirtyFilesRef = useRef<string[]>([]);
   useEffect(() => {
-    dirtyFilesRef.current = tabs.filter((t) => t.file && t.dirty).map((t) => t.name);
+    dirtyFilesRef.current = tabs
+      .filter((t) => t.file && t.dirty)
+      .map((t) => t.name);
   }, [tabs]);
 
   /**
@@ -1667,7 +2058,8 @@ export default function App() {
   // Draw the page again when the hidden window comes back (see hideWindow).
   useEffect(() => {
     const wake = () => {
-      if (!document.hidden) document.documentElement.classList.remove("tn-asleep");
+      if (!document.hidden)
+        document.documentElement.classList.remove("tn-asleep");
     };
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
@@ -1695,17 +2087,23 @@ export default function App() {
       // the transaction is.
       const unsaved = dirtyFilesRef.current;
       if (!keepRunning && unsaved.length > 0) {
-        const list = unsaved.length === 1 ? unsaved[0] : `${unsaved.length} files (${unsaved.slice(0, 3).join(", ")}${unsaved.length > 3 ? ", …" : ""})`;
+        const list =
+          unsaved.length === 1
+            ? unsaved[0]
+            : `${unsaved.length} files (${unsaved.slice(0, 3).join(", ")}${unsaved.length > 3 ? ", …" : ""})`;
         // With tabs reopening, the text is not lost, only not in the file.
         const question = restoreOnRef.current
           ? "Quit without saving them to the file? They reopen as unsaved tabs."
           : "Quit and lose them?";
-        const ok = await ask(`${list} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. ${question}`, {
-          title: "Unsaved changes",
-          kind: "warning",
-          okLabel: "Quit without saving",
-          cancelLabel: "Keep open",
-        });
+        const ok = await ask(
+          `${list} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. ${question}`,
+          {
+            title: "Unsaved changes",
+            kind: "warning",
+            okLabel: "Quit without saving",
+            cancelLabel: "Keep open",
+          },
+        );
         if (!ok) {
           e.preventDefault();
           return;
@@ -1715,7 +2113,8 @@ export default function App() {
       // typing BEGIN (or joined by an import) closed silently, rolled back.
       const open =
         inTxRef.current ||
-        (connectedRef.current && (await invoke<boolean>("pg_in_transaction").catch(() => false)));
+        (connectedRef.current &&
+          (await invoke<boolean>("pg_in_transaction").catch(() => false)));
       if (!open) {
         if (keepRunning) {
           e.preventDefault();
@@ -1742,8 +2141,11 @@ export default function App() {
     else await getCurrentWindow().destroy();
   }, []);
 
+  /** The prompts that end the session act for the transaction's own tab. */
+  const txOwnerId = tx.owner ? tabOwner(tx.owner.tabId) : undefined;
+
   const commitAndDisconnect = useCallback(async () => {
-    const r = await tx.commit();
+    const r = await tx.commit(txOwnerId);
     if (!r.ok) {
       // Still open on the server. Disconnecting now would abandon it silently,
       // so stop and let the user see what happened.
@@ -1753,16 +2155,16 @@ export default function App() {
     }
     await reallyDisconnect();
     showToast("Committed & disconnected");
-  }, [tx, reallyDisconnect, showToast]);
+  }, [tx, txOwnerId, reallyDisconnect, showToast]);
 
   const rollbackAndDisconnect = useCallback(async () => {
     // Best-effort: we are dropping the session either way, and an unreachable
     // server has already rolled it back for us.
-    await tx.rollback();
+    await tx.rollback(txOwnerId);
     tx.forget();
     await reallyDisconnect();
     showToast("Rolled back & disconnected");
-  }, [tx, reallyDisconnect, showToast]);
+  }, [tx, txOwnerId, reallyDisconnect, showToast]);
 
   /**
    * Run EXPLAIN for the active tab and show it.
@@ -1778,7 +2180,9 @@ export default function App() {
   const runExplain = useCallback(
     async (override?: unknown) => {
       if (writingRef.current) {
-        showToast("Wait — the app is writing in its own transaction, and this would run inside it");
+        showToast(
+          "Wait — the app is writing in its own transaction, and this would run inside it",
+        );
         return;
       }
       const title = tabs[activeTab]?.name ?? "query";
@@ -1802,7 +2206,9 @@ export default function App() {
         onStart: () => setOverlay("explain"),
       });
       if (out.kind === "blocked" && out.reason === "guard") {
-        showToast("ANALYZE would run this for real — untick it, or run EXPLAIN ANALYZE from the editor to confirm");
+        showToast(
+          "ANALYZE would run this for real — untick it, or run EXPLAIN ANALYZE from the editor to confirm",
+        );
       }
       if (out.kind !== "ok") return;
       // Phase 3: keep the last few summaries so two runs can be compared.
@@ -1810,11 +2216,28 @@ export default function App() {
         const { summarizePlan } = await import("./lib/intel");
         const summary = summarizePlan(out.root);
         setPlans((ps) =>
-          [...ps, { label: `${title} · ${new Date().toLocaleTimeString()}`, summary, root: out.root! }].slice(-6),
+          [
+            ...ps,
+            {
+              label: `${title} · ${new Date().toLocaleTimeString()}`,
+              summary,
+              root: out.root!,
+            },
+          ].slice(-6),
         );
       }
     },
-    [tabs, activeTab, connected, connectedEnv, liveEngine, doRun, runExplainRaw, catalog, showToast],
+    [
+      tabs,
+      activeTab,
+      connected,
+      connectedEnv,
+      liveEngine,
+      doRun,
+      runExplainRaw,
+      catalog,
+      showToast,
+    ],
   );
 
   /** Everything the exporters need from the current plan. */
@@ -1834,7 +2257,11 @@ export default function App() {
   // they are reached synchronously here (see lib/explain-load).
   const renderPlan = (kind: "json" | "txt" | "md", p: ExportablePlan) => {
     const { planToJson, planToMarkdown, planToText } = loadedExplain()!;
-    return kind === "json" ? planToJson(p) : kind === "txt" ? planToText(p) : planToMarkdown(p);
+    return kind === "json"
+      ? planToJson(p)
+      : kind === "txt"
+        ? planToText(p)
+        : planToMarkdown(p);
   };
 
   const exportPlan = useCallback(
@@ -1846,13 +2273,17 @@ export default function App() {
       const { planFilename, rawExtension } = loadedExplain()!;
       const ext = kind === "json" ? rawExtension(p.options) : kind;
       try {
-        const path = await saveText(planFilename(explain?.title ?? "query", ext), renderPlan(kind, p), FILTERS[ext]);
+        const path = await saveText(
+          planFilename(explain?.title ?? "query", ext),
+          renderPlan(kind, p),
+          FILTERS[ext],
+        );
         if (path) showToast(`Saved ${baseName(path)}`);
       } catch (e) {
         showToast(`Export failed: ${String(e).slice(0, 60)}`);
       }
     },
-    [exportablePlan, explain, showToast]
+    [exportablePlan, explain, showToast],
   );
 
   const copyPlan = useCallback(
@@ -1862,13 +2293,16 @@ export default function App() {
       await navigator.clipboard.writeText(renderPlan(kind, p));
       showToast(`Plan ${kind.toUpperCase()} copied`);
     },
-    [exportablePlan, showToast]
+    [exportablePlan, showToast],
   );
 
   /* ---------------- export / chart ---------------- */
 
   /** Progress of a running file export, or null when none is running. */
-  const [exportRun, setExportRun] = useState<{ written: number; total: number } | null>(null);
+  const [exportRun, setExportRun] = useState<{
+    written: number;
+    total: number;
+  } | null>(null);
   /** Set by the Cancel button; read between pages by the export loop. A ref
    *  rather than state because the loop closes over it and must see the change
    *  without being re-created. */
@@ -1902,7 +2336,10 @@ export default function App() {
 
       const mode = csvSafe ? "spreadsheet-safe" : "raw";
       const cap = EXPORT_CAPS[kind];
-      const total = cap === undefined ? result.storedRows : Math.min(result.storedRows, cap);
+      const total =
+        cap === undefined
+          ? result.storedRows
+          : Math.min(result.storedRows, cap);
       let written = 0;
       cancelExport.current = false;
       setExportRun({ written: 0, total });
@@ -1921,7 +2358,13 @@ export default function App() {
             return;
           }
           const limit = Math.min(1000, total - off);
-          const n = await invoke<number>("export_result_page", { kind, mode, offset: off, limit, total });
+          const n = await invoke<number>("export_result_page", {
+            kind,
+            mode,
+            offset: off,
+            limit,
+            total,
+          });
           written += n;
           setExportRun({ written, total });
           if (n < limit) break; // the result ended early
@@ -1938,7 +2381,7 @@ export default function App() {
         setExportRun(null);
       }
     },
-    [result, showToast, tabs, activeTab, csvSafe]
+    [result, showToast, tabs, activeTab, csvSafe],
   );
 
   const doCopyResult = useCallback(
@@ -1954,14 +2397,19 @@ export default function App() {
       const mode = csvSafe ? "spreadsheet-safe" : "raw";
       // Formatted by the backend and put on the clipboard there: the text never
       // enters the page, only the count of rows it held.
-      const rows = await invoke<number>("copy_result_text", { kind, mode, limit: n });
+      const rows = await invoke<number>("copy_result_text", {
+        kind,
+        mode,
+        limit: n,
+      });
       showToast(`${kind.toUpperCase()} copied — ${rowCountNote(rows, result)}`);
     },
-    [result, showToast, csvSafe]
+    [result, showToast, csvSafe],
   );
 
   const buildChart = useCallback(async () => {
-    const pick = result && result.storedRows > 0 ? pickChartColumns(result.columns) : null;
+    const pick =
+      result && result.storedRows > 0 ? pickChartColumns(result.columns) : null;
     if (!result || !pick) {
       setChart(null);
       return;
@@ -1974,7 +2422,11 @@ export default function App() {
     });
     setChart({
       title: chartTitle(result.columns, pick),
-      sub: chartSubtitle(out.rows, result.totalRows, result.totalKnown !== false),
+      sub: chartSubtitle(
+        out.rows,
+        result.totalRows,
+        result.totalKnown !== false,
+      ),
       data: out.bars,
     });
   }, [result]);
@@ -1984,7 +2436,7 @@ export default function App() {
       setResultTab(t);
       if (t === "chart" && !chart) void buildChart();
     },
-    [chart, buildChart]
+    [chart, buildChart],
   );
 
   /* ---------------- splitter / shortcuts / palette ---------------- */
@@ -1994,13 +2446,18 @@ export default function App() {
       dragRef.current = { y: e.clientY, h: editorH };
       document.body.style.cursor = "row-resize";
     },
-    [editorH]
+    [editorH],
   );
 
   useEffect(() => {
     const move = (e: MouseEvent) => {
       if (!dragRef.current) return;
-      setEditorH(Math.max(120, Math.min(480, dragRef.current.h + (e.clientY - dragRef.current.y))));
+      setEditorH(
+        Math.max(
+          120,
+          Math.min(480, dragRef.current.h + (e.clientY - dragRef.current.y)),
+        ),
+      );
     };
     const up = () => {
       dragRef.current = null;
@@ -2018,7 +2475,8 @@ export default function App() {
   useEffect(() => {
     const move = (e: MouseEvent) => {
       if (!sidebarDragRef.current) return;
-      const w = sidebarDragRef.current.w + (e.clientX - sidebarDragRef.current.x);
+      const w =
+        sidebarDragRef.current.w + (e.clientX - sidebarDragRef.current.x);
       setSidebarWidth(Math.max(200, Math.min(480, w)));
     };
     const up = () => {
@@ -2046,7 +2504,7 @@ export default function App() {
         }
       } else setPage(page === v ? "explorer" : v);
     },
-    [page, sidebarCollapsed]
+    [page, sidebarCollapsed],
   );
 
   useEffect(() => {
@@ -2118,7 +2576,8 @@ export default function App() {
           const el = e.target as HTMLElement | null;
           // Not from the rename field itself: that tab is already being renamed.
           const here =
-            (!!el?.closest?.(".qtabs") && tag !== "INPUT") || el?.getAttribute?.("aria-label") === "SQL editor";
+            (!!el?.closest?.(".qtabs") && tag !== "INPUT") ||
+            el?.getAttribute?.("aria-label") === "SQL editor";
           const cur = tabs[activeTab];
           if (here && cur && !overlay) {
             e.preventDefault();
@@ -2129,7 +2588,8 @@ export default function App() {
         case "copyCell": {
           // Deliberately no preventDefault: with a real selection this must
           // stay the browser's own copy.
-          const noSel = !window.getSelection || String(window.getSelection()) === "";
+          const noSel =
+            !window.getSelection || String(window.getSelection()) === "";
           if (copyable.current !== null && noSel) {
             navigator.clipboard.writeText(copyable.current).catch(() => {});
             showToast(`Copied cell: ${copyable.current.slice(0, 48)}`);
@@ -2166,7 +2626,25 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [doRun, runScript, newTab, overlay, page, running, doCancel, showToast, doFormat, applyTheme, theme, connected, search, doSave, doOpenFile, tabs, activeTab]);
+  }, [
+    doRun,
+    runScript,
+    newTab,
+    overlay,
+    page,
+    running,
+    doCancel,
+    showToast,
+    doFormat,
+    applyTheme,
+    theme,
+    connected,
+    search,
+    doSave,
+    doOpenFile,
+    tabs,
+    activeTab,
+  ]);
 
   /**
    * Everything the palette can do.
@@ -2181,36 +2659,178 @@ export default function App() {
   const paletteItems = useMemo<PaletteItem[]>(() => {
     // A PostgreSQL-only command is not offered on a session of another
     // engine: it would open a panel that can only fail.
-    const lacks = (f: Feature) => connected && unsupported(liveEngine, f) !== null;
+    const lacks = (f: Feature) =>
+      connected && unsupported(liveEngine, f) !== null;
     const items: PaletteItem[] = [
-      { icon: "▶", label: "Run query", type: "Action", kbd: kbd("mod", "enter"), exec: () => doRun() },
-      { icon: "▶", label: "Run script (every statement, in order)", type: "Action", kbd: kbd("mod", "shift", "enter"), exec: () => void runScript() },
+      {
+        icon: "▶",
+        label: "Run query",
+        type: "Action",
+        kbd: kbd("mod", "enter"),
+        exec: () => doRun(),
+      },
+      {
+        icon: "▶",
+        label: "Run script (every statement, in order)",
+        type: "Action",
+        kbd: kbd("mod", "shift", "enter"),
+        exec: () => void runScript(),
+      },
       ...(connected && liveEngine === "postgres"
-        ? [{ icon: "▶", label: "Run without timeout", type: "Action", exec: () => void doRun(false, undefined, undefined, false, true) } as PaletteItem]
+        ? [
+            {
+              icon: "▶",
+              label: "Run without timeout",
+              type: "Action",
+              exec: () => void doRun(false, undefined, undefined, false, true),
+            } as PaletteItem,
+          ]
         : []),
-      { icon: "⧉", label: "Format SQL", type: "Action", kbd: kbd("mod", "shift", "F"), exec: doFormat },
-      { icon: "✎", label: "Save current query as snippet", type: "Action", exec: saveSnippet },
-      { icon: "＋", label: "New query tab", type: "Action", kbd: kbd("mod", "T"), exec: newTab },
-      { icon: "⇩", label: "Save", type: "Action", kbd: kbd("mod", "S"), exec: () => doSave(false) },
-      { icon: "⇩", label: "Save As…", type: "Action", kbd: kbd("mod", "shift", "S"), exec: () => doSave(true) },
-      { icon: "⇧", label: "Open SQL file…", type: "Action", kbd: kbd("mod", "shift", "O"), exec: doOpenFile },
+      {
+        icon: "⧉",
+        label: "Format SQL",
+        type: "Action",
+        kbd: kbd("mod", "shift", "F"),
+        exec: doFormat,
+      },
+      {
+        icon: "✎",
+        label: "Save current query as snippet",
+        type: "Action",
+        exec: saveSnippet,
+      },
+      {
+        icon: "＋",
+        label: "New query tab",
+        type: "Action",
+        kbd: kbd("mod", "T"),
+        exec: newTab,
+      },
+      {
+        icon: "⇩",
+        label: "Save",
+        type: "Action",
+        kbd: kbd("mod", "S"),
+        exec: () => doSave(false),
+      },
+      {
+        icon: "⇩",
+        label: "Save As…",
+        type: "Action",
+        kbd: kbd("mod", "shift", "S"),
+        exec: () => doSave(true),
+      },
+      {
+        icon: "⇧",
+        label: "Open SQL file…",
+        type: "Action",
+        kbd: kbd("mod", "shift", "O"),
+        exec: doOpenFile,
+      },
       ...(tabs[activeTab]
-        ? [{ icon: "✎", label: "Rename tab", type: "Action", kbd: "F2", exec: () => setRenaming(tabs[activeTab].id) } as PaletteItem]
+        ? [
+            {
+              icon: "✎",
+              label: "Rename tab",
+              type: "Action",
+              kbd: "F2",
+              exec: () => setRenaming(tabs[activeTab].id),
+            } as PaletteItem,
+          ]
         : []),
-      { icon: "◐", label: "Toggle theme", type: "Action", kbd: kbd("mod", "shift", "L"), exec: () => applyTheme(theme === "dark" ? "light" : "dark") },
-      { icon: "⛁", label: "Open connection…", type: "Action", kbd: kbd("mod", "O"), exec: () => setOverlay("connEditor") },
+      {
+        icon: "◐",
+        label: "Toggle theme",
+        type: "Action",
+        kbd: kbd("mod", "shift", "L"),
+        exec: () => applyTheme(theme === "dark" ? "light" : "dark"),
+      },
+      {
+        icon: "⛁",
+        label: "Open connection…",
+        type: "Action",
+        kbd: kbd("mod", "O"),
+        exec: () => setOverlay("connEditor"),
+      },
       // Works with no connection at all: the plan came from somewhere else.
-      { icon: "📋", label: "Analyze a pasted plan…", type: "Action", exec: () => setOverlay("pastePlan") },
-      { icon: "＋", label: "New connection…", type: "Action", exec: newProfile },
-      { icon: "⌥", label: "Show EXPLAIN plan", type: "Action", exec: () => runExplain() },
-      ...(lacks("csvImport") ? [] : [{ icon: "⤓", label: "Import CSV…", type: "Action", exec: () => setOverlay("import") } as PaletteItem]),
-      { icon: "⌕", label: "Find usages & rename…", type: "Action", exec: () => openIntel("usages") },
-      ...(lacks("schemaCompare") ? [] : [{ icon: "⇄", label: "Compare schemas…", type: "Action", exec: () => openIntel("diff") } as PaletteItem]),
-      ...(lacks("planCompare") ? [] : [{ icon: "◫", label: "Compare EXPLAIN plans…", type: "Action", exec: () => openIntel("plans") } as PaletteItem]),
-      { icon: "↺", label: "Show query history", type: "Action", exec: () => setPage("history") },
-      { icon: "★", label: "Show saved queries", type: "Action", exec: () => setPage("saved") },
-      { icon: "⚙", label: "Open settings", type: "Action", exec: () => setOverlay("settings") },
-      { icon: "◈", label: "About TupleNest", type: "Action", exec: () => setOverlay("about") },
+      {
+        icon: "📋",
+        label: "Analyze a pasted plan…",
+        type: "Action",
+        exec: () => setOverlay("pastePlan"),
+      },
+      {
+        icon: "＋",
+        label: "New connection…",
+        type: "Action",
+        exec: newProfile,
+      },
+      {
+        icon: "⌥",
+        label: "Show EXPLAIN plan",
+        type: "Action",
+        exec: () => runExplain(),
+      },
+      ...(lacks("csvImport")
+        ? []
+        : [
+            {
+              icon: "⤓",
+              label: "Import CSV…",
+              type: "Action",
+              exec: () => setOverlay("import"),
+            } as PaletteItem,
+          ]),
+      {
+        icon: "⌕",
+        label: "Find usages & rename…",
+        type: "Action",
+        exec: () => openIntel("usages"),
+      },
+      ...(lacks("schemaCompare")
+        ? []
+        : [
+            {
+              icon: "⇄",
+              label: "Compare schemas…",
+              type: "Action",
+              exec: () => openIntel("diff"),
+            } as PaletteItem,
+          ]),
+      ...(lacks("planCompare")
+        ? []
+        : [
+            {
+              icon: "◫",
+              label: "Compare EXPLAIN plans…",
+              type: "Action",
+              exec: () => openIntel("plans"),
+            } as PaletteItem,
+          ]),
+      {
+        icon: "↺",
+        label: "Show query history",
+        type: "Action",
+        exec: () => setPage("history"),
+      },
+      {
+        icon: "★",
+        label: "Show saved queries",
+        type: "Action",
+        exec: () => setPage("saved"),
+      },
+      {
+        icon: "⚙",
+        label: "Open settings",
+        type: "Action",
+        exec: () => setOverlay("settings"),
+      },
+      {
+        icon: "◈",
+        label: "About TupleNest",
+        type: "Action",
+        exec: () => setOverlay("about"),
+      },
     ];
 
     /** Needs a live server: every one of these reads the catalog or the
@@ -2218,24 +2838,105 @@ export default function App() {
     const live: PaletteItem[] = !connected
       ? []
       : [
-          { icon: "⌕", label: "Find anything (all schemas)…", type: "Action", kbd: kbd("mod", "P"), exec: () => setOverlay("search") },
-          ...(lacks("health") ? [] : [{ icon: "◱", label: "Index health (unused & recoverable)…", type: "Action", exec: () => loadHealth("indexes") } as PaletteItem]),
-          ...(lacks("health") ? [] : [{ icon: "☰", label: "Vacuum & bloat…", type: "Action", exec: () => loadHealth("tables") } as PaletteItem]),
-          ...(lacks("health") ? [] : [{ icon: "⏱", label: "Top queries…", type: "Action", exec: () => loadHealth("queries") } as PaletteItem]),
-          ...(lacks("monitor") ? [] : [{ icon: "📊", label: "Server monitor (sessions & locks)", type: "Action", exec: () => setOverlay("monitor") } as PaletteItem]),
-          { icon: "◫", label: "ER diagram (relationships)", type: "Action", exec: () => setOverlay("diagram") },
-          { icon: "▤", label: "Export data dictionary…", type: "Action", exec: () => openDictionary(null) },
+          {
+            icon: "⌕",
+            label: "Find anything (all schemas)…",
+            type: "Action",
+            kbd: kbd("mod", "P"),
+            exec: () => setOverlay("search"),
+          },
+          ...(lacks("health")
+            ? []
+            : [
+                {
+                  icon: "◱",
+                  label: "Index health (unused & recoverable)…",
+                  type: "Action",
+                  exec: () => loadHealth("indexes"),
+                } as PaletteItem,
+              ]),
+          ...(lacks("health")
+            ? []
+            : [
+                {
+                  icon: "☰",
+                  label: "Vacuum & bloat…",
+                  type: "Action",
+                  exec: () => loadHealth("tables"),
+                } as PaletteItem,
+              ]),
+          ...(lacks("health")
+            ? []
+            : [
+                {
+                  icon: "⏱",
+                  label: "Top queries…",
+                  type: "Action",
+                  exec: () => loadHealth("queries"),
+                } as PaletteItem,
+              ]),
+          ...(lacks("monitor")
+            ? []
+            : [
+                {
+                  icon: "📊",
+                  label: "Server monitor (sessions & locks)",
+                  type: "Action",
+                  exec: () => setOverlay("monitor"),
+                } as PaletteItem,
+              ]),
+          {
+            icon: "◫",
+            label: "ER diagram (relationships)",
+            type: "Action",
+            exec: () => setOverlay("diagram"),
+          },
+          {
+            icon: "▤",
+            label: "Export data dictionary…",
+            type: "Action",
+            exec: () => openDictionary(null),
+          },
           // The log only records statements run against prod and staging.
           ...(connectedEnv === "prod" || connectedEnv === "staging"
-            ? [{ icon: "🛡", label: "Audit log", type: "Action", exec: () => setOverlay("audit") } as PaletteItem]
+            ? [
+                {
+                  icon: "🛡",
+                  label: "Audit log",
+                  type: "Action",
+                  exec: () => setOverlay("audit"),
+                } as PaletteItem,
+              ]
             : []),
-          { icon: "⏻", label: "Disconnect current session", type: "Action", exec: doDisconnect },
+          {
+            icon: "⏻",
+            label: "Disconnect current session",
+            type: "Action",
+            exec: doDisconnect,
+          },
           ...(inTx
             ? [
-                { icon: "✓", label: "Commit transaction", type: "Action", exec: doCommit } as PaletteItem,
-                { icon: "↩", label: "Rollback transaction", type: "Action", exec: doRollback } as PaletteItem,
+                {
+                  icon: "✓",
+                  label: "Commit transaction",
+                  type: "Action",
+                  exec: doCommit,
+                } as PaletteItem,
+                {
+                  icon: "↩",
+                  label: "Rollback transaction",
+                  type: "Action",
+                  exec: doRollback,
+                } as PaletteItem,
               ]
-            : [{ icon: "▣", label: "Begin transaction", type: "Action", exec: doBegin } as PaletteItem]),
+            : [
+                {
+                  icon: "▣",
+                  label: "Begin transaction",
+                  type: "Action",
+                  exec: doBegin,
+                } as PaletteItem,
+              ]),
         ];
 
     const connections: PaletteItem[] = saved.map((c) => ({
@@ -2245,21 +2946,22 @@ export default function App() {
       exec: () => selectProfile(c),
     }));
 
-    const catalogItems: PaletteItem[] = Object.entries(objects).flatMap(([schema, objs]) =>
-      objs.flatMap((o): PaletteItem[] => [
-        {
-          icon: o.kind === "view" || o.kind === "matview" ? "V" : "T",
-          label: `${schema}.${o.name}`,
-          type: "Table",
-          exec: () => insertSelect(schema, o.name),
-        },
-        {
-          icon: "▤",
-          label: `Describe ${schema}.${o.name}`,
-          type: "Table",
-          exec: () => describeObject(schema, o.name),
-        },
-      ]),
+    const catalogItems: PaletteItem[] = Object.entries(objects).flatMap(
+      ([schema, objs]) =>
+        objs.flatMap((o): PaletteItem[] => [
+          {
+            icon: o.kind === "view" || o.kind === "matview" ? "V" : "T",
+            label: `${schema}.${o.name}`,
+            type: "Table",
+            exec: () => insertSelect(schema, o.name),
+          },
+          {
+            icon: "▤",
+            label: `Describe ${schema}.${o.name}`,
+            type: "Table",
+            exec: () => describeObject(schema, o.name),
+          },
+        ]),
     );
 
     const snippetItems: PaletteItem[] = snippets.map((sn) => ({
@@ -2282,8 +2984,50 @@ export default function App() {
         exec: () => setActiveSql(h.sqlText),
       }));
 
-    return [...items, ...pageCommands(setPage, lacks), ...live, ...connections, ...catalogItems, ...snippetItems, ...recent];
-  }, [doRun, runScript, doFormat, saveSnippet, newTab, doSave, doOpenFile, tabs, activeTab, applyTheme, theme, newProfile, runExplain, openIntel, connected, connectedEnv, liveEngine, inTx, doDisconnect, doBegin, doCommit, doRollback, saved, selectProfile, objects, insertSelect, describeObject, snippets, historyItems, setActiveSql, showToast, loadHealth, openDictionary]);
+    return [
+      ...items,
+      ...pageCommands(setPage, lacks),
+      ...live,
+      ...connections,
+      ...catalogItems,
+      ...snippetItems,
+      ...recent,
+    ];
+  }, [
+    doRun,
+    runScript,
+    doFormat,
+    saveSnippet,
+    newTab,
+    doSave,
+    doOpenFile,
+    tabs,
+    activeTab,
+    applyTheme,
+    theme,
+    newProfile,
+    runExplain,
+    openIntel,
+    connected,
+    connectedEnv,
+    liveEngine,
+    inTx,
+    doDisconnect,
+    doBegin,
+    doCommit,
+    doRollback,
+    saved,
+    selectProfile,
+    objects,
+    insertSelect,
+    describeObject,
+    snippets,
+    historyItems,
+    setActiveSql,
+    showToast,
+    loadHealth,
+    openDictionary,
+  ]);
 
   /* ---------------- render ---------------- */
 
@@ -2299,9 +3043,20 @@ export default function App() {
   const liveTls = connected && connectedTo ? connectedTo.tlsMode : tlsMode;
   const liveProfile = saved.find((c) => c.id === liveId) ?? null;
   // A SQLite session is named by its file; there is no user or host.
-  const liveFile = liveEngine === "sqlite" ? (connected && connectedTo ? connectedTo.database : database) : null;
-  const liveLabel = liveFile !== null ? fileName(liveFile) : `${liveUser || "?"}@${liveHost}`;
-  const liveTarget = liveFile !== null ? liveFile : liveHost ? `${liveUser || "?"}@${liveHost}:${livePort}` : "";
+  const liveFile =
+    liveEngine === "sqlite"
+      ? connected && connectedTo
+        ? connectedTo.database
+        : database
+      : null;
+  const liveLabel =
+    liveFile !== null ? fileName(liveFile) : `${liveUser || "?"}@${liveHost}`;
+  const liveTarget =
+    liveFile !== null
+      ? liveFile
+      : liveHost
+        ? `${liveUser || "?"}@${liveHost}:${livePort}`
+        : "";
   const pageCtx = useMemo<AppPageContext>(
     () => ({
       live: connected,
@@ -2313,11 +3068,24 @@ export default function App() {
       currentSql,
       toast: showToast,
     }),
-    [connected, liveEngine, connectedEnv, liveProfile, saved, snippets, currentSql, showToast],
+    [
+      connected,
+      liveEngine,
+      connectedEnv,
+      liveProfile,
+      saved,
+      snippets,
+      currentSql,
+      showToast,
+    ],
   );
   // HUD design: two-state label — live when connected, cached otherwise.
   const explorerSource: "live" | "cached" | "—" =
-    connected && !metaCached ? "live" : schemas !== null || metaCached ? "cached" : "—";
+    connected && !metaCached
+      ? "live"
+      : schemas !== null || metaCached
+        ? "cached"
+        : "—";
 
   /* ---------------- auto-update ---------------- */
 
@@ -2330,21 +3098,25 @@ export default function App() {
     let cancelled = false;
     // Not during start-up: the check is a TLS round trip to GitHub, and the
     // window has better things to do in its first seconds than wait on it.
-    const timer = setTimeout(() => void (async () => {
-      try {
-        const up = await check();
-        if (!up || cancelled) return;
-        // Anti-rollback floor (UPD-01): refuse an update advertised below the
-        // compiled-in minimum, so an honestly-advertised downgrade to a known
-        // bad line is never offered. Not a full defense — see lib/version.ts.
-        if (!meetsUpdateFloor(up.version)) return;
-        pendingUpdate.current = up;
-        setUpdateInfo({ version: up.version, notes: up.body ?? "" });
-      } catch {
-        // No endpoint configured, offline, or a dev build — never bother the
-        // user about a failed update check.
-      }
-    })(), UPDATE_CHECK_DELAY_MS);
+    const timer = setTimeout(
+      () =>
+        void (async () => {
+          try {
+            const up = await check();
+            if (!up || cancelled) return;
+            // Anti-rollback floor (UPD-01): refuse an update advertised below the
+            // compiled-in minimum, so an honestly-advertised downgrade to a known
+            // bad line is never offered. Not a full defense — see lib/version.ts.
+            if (!meetsUpdateFloor(up.version)) return;
+            pendingUpdate.current = up;
+            setUpdateInfo({ version: up.version, notes: up.body ?? "" });
+          } catch {
+            // No endpoint configured, offline, or a dev build — never bother the
+            // user about a failed update check.
+          }
+        })(),
+      UPDATE_CHECK_DELAY_MS,
+    );
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -2369,7 +3141,9 @@ export default function App() {
       const why = /release JSON|404|not found/i.test(errText(e))
         ? "no update information was found on GitHub"
         : errText(e).slice(0, 80);
-      showToast(`Could not check for updates: ${why}. New versions are also on the Releases page.`);
+      showToast(
+        `Could not check for updates: ${why}. New versions are also on the Releases page.`,
+      );
     }
   }, [showToast]);
 
@@ -2392,12 +3166,17 @@ export default function App() {
   }, [transactionOpen, showToast]);
 
   return (
-    <div className={`shell ${connected ? `env-frame env-${connectedEnv ?? "dev"}` : ""}`}>
+    <div
+      className={`shell ${connected ? `env-frame env-${connectedEnv ?? "dev"}` : ""}`}
+    >
       {connected && <div className="env-glow" aria-hidden />}
       <Titlebar
         theme={theme}
         connected={connected}
-        activeName={liveProfile?.name ?? (connected ? liveLabel : profileName || "No connection")}
+        activeName={
+          liveProfile?.name ??
+          (connected ? liveLabel : profileName || "No connection")
+        }
         activeUserHost={liveTarget}
         activeEnv={connected ? (connectedEnv ?? "dev") : environment}
         activeEngine={liveEngine}
@@ -2432,12 +3211,16 @@ export default function App() {
           connected={connected}
           onView={handleRailView}
           onMonitor={() => setOverlay("monitor")}
-          monitorUnavailable={connected ? unsupported(liveEngine, "monitor") : null}
+          monitorUnavailable={
+            connected ? unsupported(liveEngine, "monitor") : null
+          }
           onPastePlan={() => setOverlay("pastePlan")}
           onDiagram={() => setOverlay("diagram")}
           onAudit={() => setOverlay("audit")}
           onSettings={() => setOverlay("settings")}
-          onPage={(next) => setPage((cur) => (cur === next ? "explorer" : next))}
+          onPage={(next) =>
+            setPage((cur) => (cur === next ? "explorer" : next))
+          }
         />
         <aside
           className={`sidebar ${sidebarCollapsed ? "collapsed" : ""}`}
@@ -2485,7 +3268,13 @@ export default function App() {
             }}
           />
         )}
-        {isRegistryPage(page) && <PageHost page={page} ctx={pageCtx} onClose={() => setPage("explorer")} />}
+        {isRegistryPage(page) && (
+          <PageHost
+            page={page}
+            ctx={pageCtx}
+            onClose={() => setPage("explorer")}
+          />
+        )}
         {/* Hidden rather than unmounted while a page is up: the editor keeps
             its scroll, selection and undo history for the way back. */}
         <main className="main-col" hidden={page !== "explorer"}>
@@ -2516,8 +3305,8 @@ export default function App() {
                 </div>
                 <div className="big">No query open</div>
                 <p>
-                  Open a new query tab, pick a table from the Explorer to insert a select, or jump
-                  anywhere with the command palette.
+                  Open a new query tab, pick a table from the Explorer to insert
+                  a select, or jump anywhere with the command palette.
                 </p>
                 <div className="row">
                   {/* Not `onClick={newTab}` — that hands the MouseEvent to
@@ -2526,7 +3315,8 @@ export default function App() {
                     New query <span className="kbd">{kbd("mod", "T")}</span>
                   </button>
                   <button className="btn" onClick={() => setOverlay("palette")}>
-                    Command palette <span className="kbd">{kbd("mod", "K")}</span>
+                    Command palette{" "}
+                    <span className="kbd">{kbd("mod", "K")}</span>
                   </button>
                 </div>
               </div>
@@ -2546,18 +3336,28 @@ export default function App() {
               selectionRef={editorSelection}
               flash={flash}
               onRunScript={() => void runScript()}
-              onRunNoTimeout={connected && liveEngine === "postgres" ? () => void doRun(false, undefined, undefined, false, true) : undefined}
+              onRunNoTimeout={
+                connected && liveEngine === "postgres"
+                  ? () => void doRun(false, undefined, undefined, false, true)
+                  : undefined
+              }
               result={result}
               lastError={lastError}
               onFix={fixWithAssistant}
               ranSql={ranSql}
-              onAskPlan={plansAllowed ? (plan) => askAboutPlan(plan, ranSql) : undefined}
+              onAskPlan={
+                plansAllowed ? (plan) => askAboutPlan(plan, ranSql) : undefined
+              }
               onAskResult={resultShapeAllowed ? askAboutResult : undefined}
               queryEpoch={queryEpoch}
               resultTab={resultTab}
               onResultTab={pickResultTab}
               onRun={() => doRun()}
-              onDryRun={connected && !connectedTo?.readOnly && dryRunVerb(currentSql) ? doDryRun : undefined}
+              onDryRun={
+                connected && !connectedTo?.readOnly && dryRunVerb(currentSql)
+                  ? doDryRun
+                  : undefined
+              }
               onRunForReal={runForReal}
               onCancel={doCancel}
               onBegin={doBegin}
@@ -2587,13 +3387,19 @@ export default function App() {
                 // "of 20,000" turns the cap into the answer and hides that
                 // there is anything else — the one number a person reads to
                 // decide whether they have seen it all.
-                setRowsInfo(result ? `rows ${a.toLocaleString()}–${b.toLocaleString()} of ${rowCountNote(result.storedRows, result)}` : "")
+                setRowsInfo(
+                  result
+                    ? `rows ${a.toLocaleString()}–${b.toLocaleString()} of ${rowCountNote(result.storedRows, result)}`
+                    : "",
+                )
               }
               catalog={catalog}
               onPrefetchTables={prefetchTables}
               onPrefetchSchema={prefetchSchemaObjects}
               editTarget={editTarget}
-              editReason={editability && !editability.editable ? editability.reason : null}
+              editReason={
+                editability && !editability.editable ? editability.reason : null
+              }
               edits={edits}
               onStageEdit={stageEdit}
               onReviewEdits={() => setReviewOpen(true)}
@@ -2606,7 +3412,8 @@ export default function App() {
                   await clearHistory();
                   showToast("Cleared history — favorites kept");
                 },
-                onToggleFavorite: (h) => toggleHistoryFavorite(h.id, !h.favorite),
+                onToggleFavorite: (h) =>
+                  toggleHistoryFavorite(h.id, !h.favorite),
                 onLoad: (sql) => {
                   setActiveSql(sql);
                   showToast("Loaded into editor");
@@ -2620,7 +3427,9 @@ export default function App() {
             items={historyItems}
             search={historySearch}
             onSearch={setHistorySearch}
-            connectionKey={connected && connectedTo ? sessionKey(connectedTo) : null}
+            connectionKey={
+              connected && connectedTo ? sessionKey(connectedTo) : null
+            }
             onClear={async () => {
               await clearHistory();
               showToast("Cleared history — favorites kept");
@@ -2653,7 +3462,7 @@ export default function App() {
         {assistantOpen && (
           <AssistantPanel
             sql={currentSql}
-            env={connected ? connectedEnv ?? "dev" : null}
+            env={connected ? (connectedEnv ?? "dev") : null}
             request={assistantReq}
             reloadKey={assistantReload}
             onInsert={insertFromAssistant}
@@ -2691,8 +3500,16 @@ export default function App() {
           grid appearing says nothing to a screen reader, and a toast can be
           replaced before it is read. Keyed by run, so a second "42 rows" is a
           new node and is announced again rather than ignored as unchanged. */}
-      <div role="status" aria-live="polite" aria-atomic="true" aria-label="Query result" className="sr-only">
-        {query.announcement && <span key={query.announcement.n}>{query.announcement.text}</span>}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        aria-label="Query result"
+        className="sr-only"
+      >
+        {query.announcement && (
+          <span key={query.announcement.n}>{query.announcement.text}</span>
+        )}
       </div>
 
       {/* A running export gets its own persistent strip rather than the toast:
@@ -2702,15 +3519,22 @@ export default function App() {
           <div className="ep-bar">
             <div
               className="ep-fill"
-              style={{ width: `${exportRun.total > 0 ? Math.round((exportRun.written / exportRun.total) * 100) : 0}%` }}
+              style={{
+                width: `${exportRun.total > 0 ? Math.round((exportRun.written / exportRun.total) * 100) : 0}%`,
+              }}
             />
           </div>
           <span className="ep-text">
-            Exporting {exportRun.written.toLocaleString()} of {exportRun.total.toLocaleString()} rows
+            Exporting {exportRun.written.toLocaleString()} of{" "}
+            {exportRun.total.toLocaleString()} rows
           </span>
           {/* "Cancel export", not "Cancel": the toolbar already has a Cancel,
               for the running query, and two of them is a coin toss. */}
-          <button className="btn xs" aria-label="Cancel export" onClick={() => (cancelExport.current = true)}>
+          <button
+            className="btn xs"
+            aria-label="Cancel export"
+            onClick={() => (cancelExport.current = true)}
+          >
             Cancel
           </button>
         </div>
@@ -2732,7 +3556,12 @@ export default function App() {
           }}
           onAsk={(text) => {
             setAssistantOpen(true);
-            setAssistantReq((r) => ({ n: (r?.n ?? 0) + 1, action: "chat", sql: currentSql, draft: text }));
+            setAssistantReq((r) => ({
+              n: (r?.n ?? 0) + 1,
+              action: "chat",
+              sql: currentSql,
+              draft: text,
+            }));
           }}
           onClose={() => setOverlay(null)}
         />
@@ -2747,7 +3576,9 @@ export default function App() {
             try {
               // The native panel runs in the backend; only the chosen path
               // comes back. A new file is picked with the save panel.
-              const path = await invoke<string | null>("sqlite_choose_file", { create: form.createFile });
+              const path = await invoke<string | null>("sqlite_choose_file", {
+                create: form.createFile,
+              });
               if (path) form.set("database", path);
             } catch (e) {
               setStatus(`Could not open the file chooser: ${errText(e)}`);
@@ -2891,7 +3722,11 @@ export default function App() {
           onSearch={search.run}
           onPick={(h: SearchHit) => {
             setOverlay(null);
-            void showDetails(h.schema, h.name, h.kind === "column" ? "table" : h.kind);
+            void showDetails(
+              h.schema,
+              h.name,
+              h.kind === "column" ? "table" : h.kind,
+            );
           }}
           onClose={() => setOverlay(null)}
         />
@@ -2906,7 +3741,8 @@ export default function App() {
           onRename={(tabIndex, sql) =>
             setTabs((ts) => {
               const out = [...ts];
-              if (out[tabIndex]) out[tabIndex] = { ...out[tabIndex], sql, dirty: true };
+              if (out[tabIndex])
+                out[tabIndex] = { ...out[tabIndex], sql, dirty: true };
               return out;
             })
           }
@@ -2946,9 +3782,15 @@ export default function App() {
             // as it was.
             if (form.kind === "steps") {
               newTabs(
-                form.steps.map((st, i) => ({ name: stepTabName(i, form.steps.length, st.label), sql: st.sql, dirty: true })),
+                form.steps.map((st, i) => ({
+                  name: stepTabName(i, form.steps.length, st.label),
+                  sql: st.sql,
+                  dirty: true,
+                })),
               );
-              showToast(`Opened ${form.steps.length} steps in new tabs. Run them in order. Nothing was run.`);
+              showToast(
+                `Opened ${form.steps.length} steps in new tabs. Run them in order. Nothing was run.`,
+              );
               return;
             }
             // One statement takes the guarded statement's place. One that is
@@ -2958,7 +3800,12 @@ export default function App() {
               const cur = out[activeTab];
               if (!cur) return out;
               const at = cur.sql.indexOf(guarded);
-              const sql = at === -1 ? form.sql : cur.sql.slice(0, at) + form.sql + cur.sql.slice(at + guarded.length);
+              const sql =
+                at === -1
+                  ? form.sql
+                  : cur.sql.slice(0, at) +
+                    form.sql +
+                    cur.sql.slice(at + guarded.length);
               out[activeTab] = { ...cur, sql, dirty: true };
               return out;
             });
@@ -2981,7 +3828,13 @@ export default function App() {
             if (answer) return answer(true);
             // Run exactly what the user confirmed, not the editor's text, and
             // as what was asked for: a dry run stays a dry run.
-            void doRun(true, undefined, confirmed, pendingDry, pendingNoTimeout);
+            void doRun(
+              true,
+              undefined,
+              confirmed,
+              pendingDry,
+              pendingNoTimeout,
+            );
           }}
         />
       )}
@@ -3027,7 +3880,12 @@ export default function App() {
           onNews={() => reopenFirstRun("news")}
           onTour={() => reopenFirstRun("tour")}
           mcp={<McpSection />}
-          share={<ShareSection connections={saved} onImported={() => void refreshSaved()} />}
+          share={
+            <ShareSection
+              connections={saved}
+              onImported={() => void refreshSaved()}
+            />
+          }
           notify={
             <NotifySettings
               settings={notifier.settings}
@@ -3048,14 +3906,19 @@ export default function App() {
             setOverlay(null);
           }}
         >
-          <AssistantSettings focus={settingsAssistant} onChanged={() => setAssistantReload((n) => n + 1)} />
+          <AssistantSettings
+            focus={settingsAssistant}
+            onChanged={() => setAssistantReload((n) => n + 1)}
+          />
         </Settings>
       )}
       {overlay === "params" && (
         <ParamPrompt
           count={paramValues.length}
           values={paramValues}
-          onChange={(i, v) => setParamValues((vs) => vs.map((x, j) => (j === i ? v : x)))}
+          onChange={(i, v) =>
+            setParamValues((vs) => vs.map((x, j) => (j === i ? v : x)))
+          }
           onRun={() => {
             const answer = paramsAsk.current;
             paramsAsk.current = null;
@@ -3063,7 +3926,13 @@ export default function App() {
             if (answer) return answer(paramValues.map(coerceParam));
             // Bind to the statement the prompt was opened for. The guard has
             // already been answered for it, which is why `force` is safe here.
-            void doRun(true, paramValues.map(coerceParam), paramSql ?? undefined, pendingDry, pendingNoTimeout);
+            void doRun(
+              true,
+              paramValues.map(coerceParam),
+              paramSql ?? undefined,
+              pendingDry,
+              pendingNoTimeout,
+            );
           }}
           onCancel={() => {
             const answer = paramsAsk.current;
@@ -3076,11 +3945,19 @@ export default function App() {
       {overlay === "monitor" && (
         // `connectedEnv` and not the form's `environment`: the form may have
         // been edited since, and a kill is aimed at the live session.
-        <MonitorModal env={connectedEnv} onToast={showToast} onClose={() => setOverlay(null)} />
+        <MonitorModal
+          env={connectedEnv}
+          onToast={showToast}
+          onClose={() => setOverlay(null)}
+        />
       )}
       {overlay === "diagram" && (
         <DiagramModal
-          schema={(schemas ?? []).includes("public") ? "public" : schemas?.[0] ?? "public"}
+          schema={
+            (schemas ?? []).includes("public")
+              ? "public"
+              : (schemas?.[0] ?? "public")
+          }
           onClose={() => setOverlay(null)}
         />
       )}
@@ -3106,7 +3983,9 @@ export default function App() {
           onCancel={() => setOverlay(null)}
         />
       )}
-      {overlay === "cheatsheet" && <Cheatsheet onClose={() => setOverlay(null)} />}
+      {overlay === "cheatsheet" && (
+        <Cheatsheet onClose={() => setOverlay(null)} />
+      )}
       {overlay === "about" && (
         <About
           version={info?.version ?? ""}
@@ -3119,7 +3998,11 @@ export default function App() {
       )}
       <FirstRun version={info?.version ?? ""} request={firstRun} />
       {overlay === "inspect" && (
-        <Inspector text={inspectText} colName={inspectCol} onClose={() => setOverlay(null)} />
+        <Inspector
+          text={inspectText}
+          colName={inspectCol}
+          onClose={() => setOverlay(null)}
+        />
       )}
       {overlay === "schema" && schemaTarget && (
         <SchemaModal
@@ -3143,7 +4026,9 @@ export default function App() {
       {overlay === "pastePlan" && (
         <PastePlanModal
           onClose={() => setOverlay(null)}
-          onAskAssistant={plansAllowed ? (plan) => askAboutPlan(plan, null) : undefined}
+          onAskAssistant={
+            plansAllowed ? (plan) => askAboutPlan(plan, null) : undefined
+          }
         />
       )}
 
@@ -3153,7 +4038,9 @@ export default function App() {
           sql={explain.sql}
           statement={explain.statement}
           raw={explain.raw}
-          stale={JSON.stringify(explain.ranOpts) !== JSON.stringify(explainOpts)}
+          stale={
+            JSON.stringify(explain.ranOpts) !== JSON.stringify(explainOpts)
+          }
           options={explainOpts}
           serverMajor={serverMajor}
           nodes={explain.nodes}
@@ -3167,7 +4054,11 @@ export default function App() {
           onRerun={() => runExplain(explainOpts)}
           onExport={exportPlan}
           onCopy={copyPlan}
-          onAskAssistant={plansAllowed ? () => askAboutPlan(explain.raw, explain.sql) : undefined}
+          onAskAssistant={
+            plansAllowed
+              ? () => askAboutPlan(explain.raw, explain.sql)
+              : undefined
+          }
           planId={explain.historyId}
           onClose={() => setOverlay(null)}
         />

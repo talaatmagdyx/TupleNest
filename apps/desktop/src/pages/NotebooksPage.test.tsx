@@ -9,8 +9,16 @@ import type { Notebook } from "../lib/notebook";
 
 const invokeMock = vi.mocked(invoke);
 
-const PROFILE = { id: "p1", name: "orders-prod", engine: "postgres" } as ConnectionRecord;
-const OTHER = { id: "p2", name: "analytics", engine: "postgres" } as ConnectionRecord;
+const PROFILE = {
+  id: "p1",
+  name: "orders-prod",
+  engine: "postgres",
+} as ConnectionRecord;
+const OTHER = {
+  id: "p2",
+  name: "analytics",
+  engine: "postgres",
+} as ConnectionRecord;
 
 const ctx = (over: Partial<PageContext> = {}): PageContext => ({
   live: true,
@@ -51,9 +59,16 @@ const SAVED: Notebook = {
 let handlers: Record<string, (a: Record<string, unknown>) => unknown>;
 beforeEach(() => {
   handlers = {
-    notebook_list: () => [{ id: "n1", name: "Refunds", connectionId: "p1", updatedAt: 1 }],
+    notebook_list: () => [
+      { id: "n1", name: "Refunds", connectionId: "p1", updatedAt: 1 },
+    ],
     notebook_get: () => structuredClone(SAVED),
-    notebook_save: (a) => ({ id: (a.id as string) ?? "n-new", name: a.name, connectionId: a.connectionId, cells: a.cells }),
+    notebook_save: (a) => ({
+      id: (a.id as string) ?? "n-new",
+      name: a.name,
+      connectionId: a.connectionId,
+      cells: a.cells,
+    }),
     notebook_delete: () => undefined,
     export_save: () => "/tmp/Refunds.md",
     pg_query: () => ({
@@ -63,20 +78,30 @@ beforeEach(() => {
       rowsAffected: null,
     }),
   };
+  handlers.pg_approve = () => "approval";
   invokeMock.mockReset();
-  invokeMock.mockImplementation((async (cmd: string, args?: Record<string, unknown>) => {
+  invokeMock.mockImplementation((async (
+    cmd: string,
+    args?: Record<string, unknown>,
+  ) => {
     const h = handlers[cmd];
     if (!h) throw new Error(`no handler for ${cmd}`);
     return h(args ?? {});
   }) as never);
 });
 
-const calls = (cmd: string) => invokeMock.mock.calls.filter((c) => c[0] === cmd).map((c) => c[1] as Record<string, unknown>);
+const calls = (cmd: string) =>
+  invokeMock.mock.calls
+    .filter((c) => c[0] === cmd)
+    .map((c) => c[1] as Record<string, unknown>);
 
 const openSaved = async (c = ctx()) => {
   const user = userEvent.setup();
   render(<NotebooksPage ctx={c} />);
-  await user.selectOptions(await screen.findByRole("combobox", { name: "Open notebook" }), "n1");
+  await user.selectOptions(
+    await screen.findByRole("combobox", { name: "Open notebook" }),
+    "n1",
+  );
   await screen.findByRole("heading", { name: "Refunds" });
   return user;
 };
@@ -84,7 +109,9 @@ const openSaved = async (c = ctx()) => {
 describe("NotebooksPage", () => {
   it("opens a notebook as it was saved, running nothing", async () => {
     await openSaved();
-    expect(screen.getByRole("heading", { name: "Why did refunds rise?" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Why did refunds rise?" }),
+    ).toBeInTheDocument();
     // Raw HTML is text, not markup.
     expect(screen.getByText("<b>not bold</b>")).toBeInTheDocument();
     expect(screen.getAllByText("late delivery")).toHaveLength(2); // table and chart
@@ -95,7 +122,16 @@ describe("NotebooksPage", () => {
     const user = await openSaved();
     await user.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() =>
-      expect(calls("pg_query")).toEqual([{ sql: "select reason, n from r", detached: true, maxRows: 200 }]),
+      expect(calls("pg_query")).toEqual([
+        // A notebook acts as itself, not as an editor tab; a read needs no confirmation.
+        {
+          sql: "select reason, n from r",
+          detached: true,
+          maxRows: 200,
+          owner: "notebook:n1",
+          approval: null,
+        },
+      ]),
     );
     expect(await screen.findByText("7")).toBeInTheDocument();
     expect(screen.getByText("unsaved")).toBeInTheDocument();
@@ -103,45 +139,73 @@ describe("NotebooksPage", () => {
     await waitFor(() => expect(calls("notebook_save")).toHaveLength(1));
     const sent = calls("notebook_save")[0];
     expect(sent.id).toBe("n1");
-    expect((sent.cells as Notebook["cells"])[1]).toMatchObject({ result: { rows: [[7]] } });
-    await waitFor(() => expect(screen.queryByText("unsaved")).not.toBeInTheDocument());
+    expect((sent.cells as Notebook["cells"])[1]).toMatchObject({
+      result: { rows: [[7]] },
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("unsaved")).not.toBeInTheDocument(),
+    );
   });
 
   it("asks the guard first on staging, and runs only what was confirmed", async () => {
     const user = await openSaved(ctx({ env: "staging" }));
     await user.clear(screen.getByLabelText("SQL of cell 2"));
-    await user.type(screen.getByLabelText("SQL of cell 2"), "update t set x = 1");
+    await user.type(
+      screen.getByLabelText("SQL of cell 2"),
+      "update t set x = 1",
+    );
     await user.click(screen.getByRole("button", { name: "Run" }));
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Don't run it" }));
     expect(calls("pg_query")).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Run" }));
     // Staging wants the name typed back for a write to every row (TN-034).
-    await user.type(await screen.findByRole("textbox", { name: /Type t to confirm/i }), "t");
+    await user.type(
+      await screen.findByRole("textbox", { name: /Type t to confirm/i }),
+      "t",
+    );
     await user.click(await screen.findByRole("button", { name: "Run anyway" }));
     await waitFor(() => expect(calls("pg_query")).toHaveLength(1));
+    // What was confirmed goes with the statement.
+    expect(calls("pg_query")[0]).toMatchObject({
+      approval: "approval",
+      owner: "notebook:n1",
+    });
   });
 
   it("keeps an error on the cell, and a statement with no rows says how many it changed", async () => {
     handlers.pg_query = () => Promise.reject('column "boom" does not exist');
     const user = await openSaved();
     await user.click(screen.getByRole("button", { name: "Run" }));
-    expect(await screen.findByText('column "boom" does not exist')).toBeInTheDocument();
-    expect(screen.getByText("Run the SQL cell to draw this chart.")).toBeInTheDocument();
-    handlers.pg_query = () => ({ columns: [], rows: [], truncated: false, rowsAffected: 3 });
+    expect(
+      await screen.findByText('column "boom" does not exist'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Run the SQL cell to draw this chart."),
+    ).toBeInTheDocument();
+    handlers.pg_query = () => ({
+      columns: [],
+      rows: [],
+      truncated: false,
+      rowsAffected: 3,
+    });
     await user.click(screen.getByRole("button", { name: "Run" }));
     expect(await screen.findByText("3 rows affected")).toBeInTheDocument();
   });
 
   it("does not run on another connection", async () => {
     await openSaved(ctx({ liveProfile: OTHER }));
-    expect(screen.getByText("Connect to orders-prod to run cells.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Connect to orders-prod to run cells."),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
   });
 
   it("does not run without a session", async () => {
     await openSaved(ctx({ live: false, liveProfile: null }));
-    expect(screen.getByText("Connect to a database to run cells.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Connect to a database to run cells."),
+    ).toBeInTheDocument();
   });
 
   it("builds a new notebook of text, SQL and chart cells", async () => {
@@ -160,8 +224,13 @@ describe("NotebooksPage", () => {
     await user.type(screen.getByLabelText("SQL of cell 2"), "select 1");
     await user.click(screen.getByRole("button", { name: "+ Chart" }));
     const chart = screen.getByRole("article", { name: "Cell 3, chart" });
-    expect(within(chart).getByLabelText("Chart source")).toHaveDisplayValue(/SQL cell 1: select 1/);
-    await user.selectOptions(within(chart).getByLabelText("Chart kind"), "number");
+    expect(within(chart).getByLabelText("Chart source")).toHaveDisplayValue(
+      /SQL cell 1: select 1/,
+    );
+    await user.selectOptions(
+      within(chart).getByLabelText("Chart kind"),
+      "number",
+    );
     await user.selectOptions(within(chart).getByLabelText("Chart source"), "");
     await user.click(screen.getByRole("button", { name: "+ Text" }));
     expect(screen.getByText("Empty text cell")).toBeInTheDocument();
@@ -172,11 +241,17 @@ describe("NotebooksPage", () => {
     const name = screen.getByLabelText("Notebook name");
     await user.clear(name);
     await user.type(name, "Ops checks{Enter}");
-    expect(screen.getByRole("heading", { name: "Ops checks" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Ops checks" }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls("notebook_save")).toHaveLength(1));
-    expect(calls("notebook_save")[0]).toMatchObject({ id: null, name: "Ops checks", connectionId: "p2" });
+    expect(calls("notebook_save")[0]).toMatchObject({
+      id: null,
+      name: "Ops checks",
+      connectionId: "p2",
+    });
     expect((calls("notebook_save")[0].cells as unknown[]).length).toBe(3);
   });
 
@@ -186,14 +261,20 @@ describe("NotebooksPage", () => {
     const user = await openSaved(c);
     await user.click(screen.getByRole("button", { name: "Delete cell 1" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(c.toast).toHaveBeenCalledWith("Not saved: a notebook needs a name"));
+    await waitFor(() =>
+      expect(c.toast).toHaveBeenCalledWith(
+        "Not saved: a notebook needs a name",
+      ),
+    );
   });
 
   it("exports Markdown through the save panel, and deletes", async () => {
     const c = ctx();
     const user = await openSaved(c);
     await user.click(screen.getByRole("button", { name: "Export Markdown" }));
-    await waitFor(() => expect(c.toast).toHaveBeenCalledWith("Exported Refunds.md"));
+    await waitFor(() =>
+      expect(c.toast).toHaveBeenCalledWith("Exported Refunds.md"),
+    );
     const sent = calls("export_save")[0];
     expect(sent.defaultName).toBe("Refunds.md");
     expect(sent.contents).toContain("```sql\nselect reason, n from r\n```");
@@ -203,15 +284,21 @@ describe("NotebooksPage", () => {
     expect(c.toast).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(calls("notebook_delete")).toEqual([{ id: "n1" }]));
-    expect(await screen.findByText("Open a notebook, or start one")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls("notebook_delete")).toEqual([{ id: "n1" }]),
+    );
+    expect(
+      await screen.findByText("Open a notebook, or start one"),
+    ).toBeInTheDocument();
   });
 
   it("deletes a notebook that was never saved without asking the store", async () => {
     handlers.notebook_list = () => [];
     const user = userEvent.setup();
     render(<NotebooksPage ctx={ctx()} />);
-    await user.click(await screen.findByRole("button", { name: "New notebook" }));
+    await user.click(
+      await screen.findByRole("button", { name: "New notebook" }),
+    );
     await user.click(screen.getByRole("button", { name: "Delete" }));
     expect(calls("notebook_delete")).toHaveLength(0);
   });
@@ -220,15 +307,22 @@ describe("NotebooksPage", () => {
     handlers.notebook_list = () => Promise.reject("locked");
     const c = ctx();
     render(<NotebooksPage ctx={c} />);
-    await waitFor(() => expect(c.toast).toHaveBeenCalledWith("Notebooks did not load: locked"));
+    await waitFor(() =>
+      expect(c.toast).toHaveBeenCalledWith("Notebooks did not load: locked"),
+    );
   });
 
   it("does nothing when the notebook picked has been deleted elsewhere", async () => {
     handlers.notebook_get = () => null;
     const user = userEvent.setup();
     render(<NotebooksPage ctx={ctx()} />);
-    await user.selectOptions(await screen.findByRole("combobox", { name: "Open notebook" }), "n1");
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: "Open notebook" }),
+      "n1",
+    );
     await waitFor(() => expect(calls("notebook_get")).toHaveLength(1));
-    expect(screen.getByRole("heading", { name: "Notebooks" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Notebooks" }),
+    ).toBeInTheDocument();
   });
 });

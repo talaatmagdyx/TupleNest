@@ -159,9 +159,14 @@ impl Session {
 
     /// Cancel or terminate another server session (the monitor's actions).
     /// SQLite has no server and no other sessions.
-    pub async fn admin_backend(&self, pid: i32, terminate: bool) -> Result<bool, Box<DriverError>> {
+    pub async fn admin_backend(
+        &self,
+        pid: i32,
+        backend_start: i64,
+        terminate: bool,
+    ) -> Result<Option<bool>, Box<DriverError>> {
         match self {
-            Self::Postgres(s) => s.admin_backend(pid, terminate).await,
+            Self::Postgres(s) => s.admin_backend(pid, backend_start, terminate).await,
             Self::Sqlite(_) => Err(unsupported(Engine::Sqlite, "The server monitor")),
         }
     }
