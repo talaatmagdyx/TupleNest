@@ -1204,7 +1204,17 @@ async fn terminated_idle_backend_fires_the_close_watch_without_a_statement() {
         .unwrap();
     let pid: i32 = sink.0.lock().unwrap().clone().unwrap().parse().unwrap();
 
-    assert!(killer.admin_backend(pid, true).await.unwrap());
+    let started = backend_started(&killer, pid).await;
+    // The same pid with another session's start time is not this session:
+    // nothing is done to it.
+    assert_eq!(
+        killer.admin_backend(pid, started - 1, true).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        killer.admin_backend(pid, started, true).await.unwrap(),
+        Some(true)
+    );
 
     // Nothing is sent on the victim; the watch alone must notice.
     let lost = tokio::time::timeout(Duration::from_secs(5), watch.wait())
@@ -1215,8 +1225,8 @@ async fn terminated_idle_backend_fires_the_close_watch_without_a_statement() {
     assert!(lost.message.contains("ended this session"), "{lost:?}");
 
     // The server really did roll it back: the backend is gone.
-    let still_there = killer.admin_backend(pid, false).await.unwrap();
-    assert!(!still_there, "pid {pid} should no longer exist");
+    let still_there = killer.admin_backend(pid, started, false).await.unwrap();
+    assert_eq!(still_there, None, "pid {pid} should no longer exist");
 
     // An intentional close: dropping the session ends the connection cleanly.
     let mut other = PostgresDriver
@@ -1277,8 +1287,9 @@ async fn live_terminate_backend_kills_target_session() {
         .unwrap();
     let pid: i32 = sink.0.lock().unwrap().clone().unwrap().parse().unwrap();
 
-    let ok = admin.admin_backend(pid, true).await.unwrap();
-    assert!(ok, "pg_terminate_backend returned true");
+    let started = backend_started(&admin, pid).await;
+    let ok = admin.admin_backend(pid, started, true).await.unwrap();
+    assert_eq!(ok, Some(true), "pg_terminate_backend returned true");
     tokio::time::sleep(Duration::from_millis(300)).await;
     // Victim's next statement fails — its backend is gone.
     assert!(victim.execute(req("select 1"), &NullSink).await.is_err());
@@ -3186,7 +3197,7 @@ async fn read_only_session_sends_only_statements_that_read() {
         .parse::<i32>()
         .unwrap();
     for terminate in [false, true] {
-        let err = ro.admin_backend(pid, terminate).await.unwrap_err();
+        let err = ro.admin_backend(pid, 0, terminate).await.unwrap_err();
         assert_eq!(err.category, ErrorCategory::Authorization);
     }
 
@@ -4720,4 +4731,20 @@ async fn a_limited_merge_dry_run_counts_every_row_from_pg17() {
         500
     );
     drop_table(&mut s, t).await;
+}
+
+/// When the server session `pid` started, as the monitor reports it.
+async fn backend_started(s: &tuplenest_driver_postgres::PostgresSession, pid: i32) -> i64 {
+    let activity = s
+        .metadata(MetadataRequest::ServerActivity)
+        .await
+        .unwrap()
+        .payload;
+    activity["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["pid"] == pid)
+        .and_then(|r| r["backendStart"].as_i64())
+        .expect("the session is listed")
 }

@@ -14,6 +14,8 @@ type Session = {
   waitEvent: string | null;
   seconds: number | null;
   query: string | null;
+  /** When the server session started: with the pid, names the session. */
+  backendStart: number;
 };
 type Lock = {
   blockedPid: number;
@@ -78,9 +80,15 @@ export default function MonitorModal(p: {
     return () => clearInterval(id);
   }, [auto, refresh]);
 
-  const act = async (pid: number, terminate: boolean) => {
+  const act = async (s: Session, terminate: boolean, confirm?: string) => {
+    const pid = s.pid;
     try {
-      const ok = await invoke<boolean>("pg_admin_backend", { pid, terminate });
+      const ok = await invoke<boolean>("pg_admin_backend", {
+        pid,
+        backendStart: s.backendStart,
+        terminate,
+        confirm: confirm ?? null,
+      });
       p.onToast(ok ? `${terminate ? "Terminated" : "Cancelled"} pid ${pid}` : `pid ${pid} not affected`);
       void refresh();
     } catch (e) {
@@ -178,7 +186,7 @@ export default function MonitorModal(p: {
                     {s.query || <em className="muted">idle</em>}
                   </span>
                   <span style={{ width: 120, display: "flex", gap: 6 }}>
-                    <button className="btn" style={{ height: 22, padding: "0 8px", fontSize: 11 }} onClick={() => act(s.pid, false)}>
+                    <button className="btn" style={{ height: 22, padding: "0 8px", fontSize: 11 }} onClick={() => act(s, false)}>
                       Cancel
                     </button>
                     {/* Cancel stops a query; Kill drops someone's whole
@@ -225,10 +233,10 @@ export default function MonitorModal(p: {
           session={confirmKill}
           env={p.env ?? null}
           onCancel={() => setConfirmKill(null)}
-          onConfirm={() => {
-            const pid = confirmKill.pid;
+          onConfirm={(typed) => {
+            const s = confirmKill;
             setConfirmKill(null);
-            void act(pid, true);
+            void act(s, true, typed);
           }}
         />
       )}
@@ -252,13 +260,15 @@ function KillPrompt(p: {
   session: Session;
   env: string | null;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (typed: string) => void;
 }) {
+  // Prod and staging: the core refuses a terminate there without the pid.
+  const guarded = p.env === "prod" || p.env === "staging";
   const prod = p.env === "prod";
   const [typed, setTyped] = useState("");
   // On prod, a click is too cheap. Typing the pid forces the eye onto the
   // number that is actually about to be killed.
-  const armed = !prod || typed.trim() === String(p.session.pid);
+  const armed = !guarded || typed.trim() === String(p.session.pid);
   return (
     <Overlay onClose={p.onCancel} center alert>
       <div className="modal" style={{ width: 460 }}>
@@ -286,7 +296,7 @@ function KillPrompt(p: {
               {p.session.query || "idle"}
             </span>
           </div>
-          {prod && (
+          {guarded && (
             <div className="field" style={{ marginTop: 12 }}>
               <label htmlFor="kill-confirm">Type the process id to confirm</label>
               <input
@@ -300,7 +310,7 @@ function KillPrompt(p: {
             </div>
           )}
           <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-            <button className="btn rollback" disabled={!armed} onClick={p.onConfirm}>
+            <button className="btn rollback" disabled={!armed} onClick={() => p.onConfirm(typed.trim())}>
               Terminate pid {p.session.pid}
             </button>
             <button className="btn" onClick={p.onCancel}>

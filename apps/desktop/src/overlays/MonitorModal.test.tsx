@@ -8,6 +8,7 @@ const invokeMock = vi.mocked(invoke);
 
 const session = (over: Record<string, unknown> = {}) => ({
   pid: 4242,
+  backendStart: 1_700_000_000_000_000,
   user: "appuser",
   database: "appdb",
   application: "psql",
@@ -123,14 +124,25 @@ describe("MonitorModal — sessions", () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
     await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", { pid: 4242, terminate: false });
+    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", {
+      pid: 4242,
+      backendStart: 1_700_000_000_000_000,
+      terminate: false,
+      confirm: null,
+    });
   });
 
   it("kills a backend only when Kill is chosen and confirmed", async () => {
     serve(activity(), true);
     render(<MonitorModal {...base} />);
     await killAndConfirm();
-    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", { pid: 4242, terminate: true });
+    // The session's start time goes with the pid: a reused pid is refused.
+    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", {
+      pid: 4242,
+      backendStart: 1_700_000_000_000_000,
+      terminate: true,
+      confirm: "",
+    });
   });
 
   it("does not kill anything on the Kill click alone", async () => {
@@ -179,6 +191,17 @@ describe("MonitorModal — sessions", () => {
     expect(go).toBeDisabled();
     await userEvent.type(screen.getByLabelText(/type the process id/i), "4242");
     expect(go).toBeEnabled();
+  });
+
+  it("on staging too, makes you type the pid, and sends what was typed", async () => {
+    serve(activity(), true);
+    render(<MonitorModal {...base} env="staging" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Kill" }));
+    const go = screen.getByRole("button", { name: /Terminate pid/ });
+    expect(go).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/type the process id/i), "4242");
+    await userEvent.click(go);
+    expect(invokeMock).toHaveBeenCalledWith("pg_admin_backend", expect.objectContaining({ confirm: "4242" }));
   });
 
   it("on prod, the wrong pid does not arm it", async () => {

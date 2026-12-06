@@ -644,8 +644,19 @@ impl PostgresSession {
     }
 
     /// Cancel (soft) or terminate (hard) another backend by pid — powers the
-    /// monitoring panel's actions. Returns whether the admin call succeeded.
-    pub async fn admin_backend(&self, pid: i32, terminate: bool) -> Result<bool, Box<DriverError>> {
+    /// monitoring panel's actions. Returns whether the admin call succeeded,
+    /// or None when that session is gone.
+    ///
+    /// `backend_start` (microseconds since the epoch, as `ServerActivity`
+    /// reports it) names the session, not just the pid: a pid is reused once
+    /// its session ends, and the monitor's list can be seconds old. The check
+    /// and the call are one statement, so nothing can come between them.
+    pub async fn admin_backend(
+        &self,
+        pid: i32,
+        backend_start: i64,
+        terminate: bool,
+    ) -> Result<Option<bool>, Box<DriverError>> {
         // Cancelling or ending someone else's session is an effect on the
         // server, and the read-only mode does not stop the functions that do
         // it. A read-only profile does not send them.
@@ -654,17 +665,24 @@ impl PostgresSession {
                 DriverError::new(ErrorCategory::Authorization, READ_ONLY_ADMIN_REFUSAL).into(),
             );
         }
-        let sql = if terminate {
-            "SELECT pg_terminate_backend($1)"
+        let call = if terminate {
+            "pg_terminate_backend($1)"
         } else {
-            "SELECT pg_cancel_backend($1)"
+            "pg_cancel_backend($1)"
         };
+        let sql = format!(
+            "SELECT CASE WHEN EXISTS (
+                 SELECT 1 FROM pg_stat_activity
+                 WHERE pid = $1
+                   AND (EXTRACT(EPOCH FROM backend_start) * 1000000)::bigint = $2
+             ) THEN {call} END"
+        );
         let row = self
             .client
-            .query_typed_one(sql, &[(&pid, Type::INT4)])
+            .query_typed_one(&sql, &[(&pid, Type::INT4), (&backend_start, Type::INT8)])
             .await
             .map_err(normalize_error)?;
-        Ok(row.get::<_, bool>(0))
+        Ok(row.get::<_, Option<bool>>(0))
     }
 
     /// Every role but the built-in `pg_*` ones, with what it may do and what
@@ -1981,7 +1999,8 @@ impl DatabaseSession for PostgresSession {
                         "SELECT pid, usename, datname, application_name, client_addr::text,
                                 state, wait_event_type, wait_event,
                                 EXTRACT(EPOCH FROM (now() - query_start))::bigint AS secs,
-                                left(query, 240) AS query
+                                left(query, 240) AS query,
+                                (EXTRACT(EPOCH FROM backend_start) * 1000000)::bigint AS started
                          FROM pg_stat_activity
                          WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
                          ORDER BY query_start NULLS LAST
@@ -2030,6 +2049,9 @@ impl DatabaseSession for PostgresSession {
                         "waitEvent": r.get::<_, Option<String>>(7),
                         "seconds": r.get::<_, Option<i64>>(8),
                         "query": r.get::<_, Option<String>>(9),
+                        // Identifies the session behind the pid: a pid is
+                        // reused once its session ends.
+                        "backendStart": r.get::<_, Option<i64>>(10),
                     })).collect::<Vec<_>>(),
                     "locks": locks.iter().map(|r| serde_json::json!({
                         "blockedPid": r.get::<_, i32>(0),

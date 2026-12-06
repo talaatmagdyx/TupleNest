@@ -3789,16 +3789,60 @@ pub async fn pg_relationships(
 /// Cancel (soft) or terminate (hard) a backend by pid from the monitor.
 #[tauri::command]
 pub async fn pg_admin_backend(
+    app: tauri::AppHandle,
     state: tauri::State<'_, PgState>,
     pid: i32,
+    backend_start: i64,
     terminate: bool,
+    confirm: Option<String>,
 ) -> Result<bool, String> {
     let guard = state.session.lock().await;
     let session = guard.as_ref().ok_or("not connected")?;
-    session
-        .admin_backend(pid, terminate)
+    let (_, env) = session_identity(&state);
+    admin_confirmed(env.as_deref(), pid, terminate, confirm.as_deref())?;
+    // Written before it is sent, on prod and staging, as any statement is.
+    audit_if_audited(&app, &state, &admin_record(pid, backend_start, terminate)).await?;
+    match session
+        .admin_backend(pid, backend_start, terminate)
         .await
-        .map_err(|e| err_to_string(&e))
+        .map_err(|e| err_to_string(&e))?
+    {
+        Some(done) => Ok(done),
+        None => Err(format!(
+            "Process {pid} is no longer the session you chose: it ended, or its process id \
+             now belongs to another session. Nothing was done; refresh the list."
+        )),
+    }
+}
+
+/// Terminating a backend on prod or staging needs its process id typed:
+/// it ends someone's session and rolls back their work. Checked here, not
+/// only in the dialog, so no other caller can skip it. Cancel stops one
+/// statement and asks for nothing more.
+fn admin_confirmed(
+    env: Option<&str>,
+    pid: i32,
+    terminate: bool,
+    confirm: Option<&str>,
+) -> Result<(), String> {
+    let guarded = matches!(env, Some("prod" | "staging"));
+    if terminate && guarded && confirm.map(str::trim) != Some(pid.to_string().as_str()) {
+        return Err(format!(
+            "Not run: terminating a session on {} needs its process id typed to confirm.",
+            env.unwrap_or_default()
+        ));
+    }
+    Ok(())
+}
+
+/// The audit row for an admin call: what is sent, and which session it is for.
+fn admin_record(pid: i32, backend_start: i64, terminate: bool) -> String {
+    let call = if terminate {
+        "pg_terminate_backend"
+    } else {
+        "pg_cancel_backend"
+    };
+    format!("SELECT {call}({pid}) -- session started {backend_start} µs after the epoch")
 }
 
 /// Roles for the users-and-roles page. Read-only: nothing here changes a
@@ -4244,6 +4288,23 @@ mod tests {
         assert_eq!(lift_timeout(&mut session, 0).await, Ok(None));
     }
 
+    /// When the server session `pid` started, as the monitor reports it.
+    async fn backend_started(s: &tuplenest_driver_postgres::PostgresSession, pid: i32) -> i64 {
+        use tuplenest_driver_api::DatabaseSession;
+        let activity = s
+            .metadata(tuplenest_driver_api::MetadataRequest::ServerActivity)
+            .await
+            .unwrap()
+            .payload;
+        activity["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pid"] == pid)
+            .and_then(|r| r["backendStart"].as_i64())
+            .expect("the session is listed")
+    }
+
     /// The whole backend path against a real server: terminate the idle live
     /// session from a second connection, and the close watch — not a failed
     /// statement — closes the slot and produces the event the WebView reads.
@@ -4285,7 +4346,7 @@ mod tests {
                 .await
                 .unwrap();
             let pid = sink.0.lock().unwrap().clone().unwrap();
-            pid.parse().unwrap()
+            pid.parse::<i32>().unwrap()
         };
         // An open transaction, as in the audit case: the server rolls it back.
         session
@@ -4296,7 +4357,11 @@ mod tests {
         *state.session.lock().await = Some(session.into());
         let g = state.next_generation();
 
-        assert!(killer.admin_backend(pid, true).await.unwrap());
+        let started = backend_started(&killer, pid).await;
+        assert_eq!(
+            killer.admin_backend(pid, started, true).await.unwrap(),
+            Some(true)
+        );
         let lost = tokio::time::timeout(std::time::Duration::from_secs(5), watch.wait())
             .await
             .unwrap();
@@ -4614,6 +4679,23 @@ mod tests {
         file.engine = Some("sqlite".into());
         let (_, t) = with_timeout_default(&on, file);
         assert_eq!((t.ms, t.sqlite), (60_000, true));
+    }
+
+    #[test]
+    fn terminating_on_prod_or_staging_needs_the_pid_typed_and_cancel_does_not() {
+        for env in ["prod", "staging"] {
+            assert!(admin_confirmed(Some(env), 42, true, None).is_err());
+            assert!(admin_confirmed(Some(env), 42, true, Some("41")).is_err());
+            assert!(admin_confirmed(Some(env), 42, true, Some(" 42 ")).is_ok());
+            assert!(admin_confirmed(Some(env), 42, false, None).is_ok());
+        }
+        for env in [Some("dev"), Some("test"), None] {
+            assert!(admin_confirmed(env, 42, true, None).is_ok());
+        }
+        assert_eq!(
+            admin_record(42, 1_700_000_000_000_000, true),
+            "SELECT pg_terminate_backend(42) -- session started 1700000000000000 µs after the epoch"
+        );
     }
 
     #[test]
@@ -6232,7 +6314,7 @@ mod engine_routing_tests {
             .unwrap();
         assert_eq!(*sink.0.lock().unwrap(), vec![vec![CellValue::Int(0)]]);
         // PostgreSQL-only: refused with a reason, not a broken answer.
-        let e = s.admin_backend(1, false).await.unwrap_err();
+        let e = s.admin_backend(1, 0, false).await.unwrap_err();
         assert_eq!(e.category, ErrorCategory::Unsupported);
         let e = s
             .metadata(MetadataRequest::ServerActivity)
