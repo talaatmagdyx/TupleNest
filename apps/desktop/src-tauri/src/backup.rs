@@ -1135,12 +1135,21 @@ mod tests {
 
         p.database = dst.clone();
         let t = Target::of(&p).unwrap();
-        let status = std::process::Command::new(&restore)
+        let run = std::process::Command::new(&restore)
             .args(t.restore_args(&out))
             .envs(child_env)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        if !run.status.success() {
+            // pg_restore 17+ sets transaction_timeout, which servers before
+            // 17 do not know. That one error is tolerated; any other fails.
+            let err = String::from_utf8_lossy(&run.stderr);
+            let errors: Vec<_> = err.lines().filter(|l| l.contains("error:")).collect();
+            assert!(
+                !errors.is_empty() && errors.iter().all(|l| l.contains("\"transaction_timeout\"")),
+                "{err}"
+            );
+        }
 
         let (a, b) = (fingerprint(&src), fingerprint(&dst));
         assert!(a.contains(" 490 500 "), "{a}");
