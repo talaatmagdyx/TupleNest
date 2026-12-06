@@ -2961,6 +2961,24 @@ fn install_result(state: &PgState, stored: StoredResult) -> Result<(), String> {
     Ok(())
 }
 
+/// What became of a dry run that failed, said with the error: each case is
+/// stated as what is known, never as a rollback that was not confirmed.
+fn dry_run_outcome(e: &DriverError, lost: bool) -> &'static str {
+    if e.title == tuplenest_driver_api::dry_run::DRY_RUN_NOT_ROLLED_BACK {
+        "Rollback NOT confirmed: the dry run's changes may still be in the open transaction. \
+         Nothing else runs on this connection, Commit included, until it is rolled back."
+    } else if e.title == tuplenest_driver_api::dry_run::UNRESOLVED_TITLE {
+        "Nothing was run."
+    } else if lost {
+        "The dry run was not committed: the server rolls back an open transaction when its \
+         connection ends."
+    } else if e.category == tuplenest_driver_api::ErrorCategory::Cancelled {
+        "The dry run was cancelled and rolled back."
+    } else {
+        "The dry run failed and was rolled back: nothing was changed."
+    }
+}
+
 /// Rows a dry run keeps to show. Enough to check what the change does; the
 /// count is the server's, of every row.
 pub const DRY_RUN_ROW_CAP: usize = 100;
@@ -3050,7 +3068,11 @@ pub async fn pg_dry_run(
             // A lost connection: the server rolls back what it held open
             // when the connection ends, and the session is closed here as
             // for any statement.
-            return Err(lost_or_error(&state, &mut guard, &e));
+            let lost = matches!(e.category, tuplenest_driver_api::ErrorCategory::Network);
+            let mut msg = lost_or_error(&state, &mut guard, &e);
+            msg.push('\n');
+            msg.push_str(dry_run_outcome(&e, lost));
+            return Err(msg);
         }
     };
     let mut stored = sink.inner.into_inner().map_err(|_| "sink lock poisoned")?;
@@ -4592,6 +4614,23 @@ mod tests {
         file.engine = Some("sqlite".into());
         let (_, t) = with_timeout_default(&on, file);
         assert_eq!((t.ms, t.sqlite), (60_000, true));
+    }
+
+    #[test]
+    fn a_failed_dry_run_says_what_became_of_it_and_never_claims_an_unconfirmed_rollback() {
+        use tuplenest_driver_api::{dry_run, DryRunScope, ErrorCategory};
+        let plain = DriverError::new(ErrorCategory::Syntax, "Syntax error");
+        assert!(dry_run_outcome(&plain, false).contains("failed and was rolled back"));
+        let cancelled = DriverError::cancelled();
+        assert!(dry_run_outcome(&cancelled, false).contains("cancelled and rolled back"));
+        let lost = DriverError::new(ErrorCategory::Network, "Connection closed");
+        let said = dry_run_outcome(&lost, true);
+        assert!(said.contains("not committed") && !said.contains("was rolled back"));
+        let unconfirmed = dry_run::not_rolled_back(DryRunScope::Transaction, &lost);
+        let said = dry_run_outcome(&unconfirmed, true);
+        assert!(said.contains("NOT confirmed") && !said.contains("was rolled back"));
+        let refused = dry_run::unresolved_refusal();
+        assert_eq!(dry_run_outcome(&refused, false), "Nothing was run.");
     }
 
     #[test]
