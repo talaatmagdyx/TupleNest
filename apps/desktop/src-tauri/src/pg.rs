@@ -2855,7 +2855,12 @@ async fn ensure_timeout(state: &PgState, session: &mut Session, sql: &str) -> Re
         .map(|t| t.ms)
         .unwrap_or_default();
     if restore_timeout(session, ms).await {
-        state.timeout_unsure.store(false, Ordering::SeqCst);
+        // Inside a transaction a ROLLBACK would undo this SET, so the limit
+        // is in place for now but stays unconfirmed: the next statement
+        // re-applies it, until one finds no transaction open.
+        if matches!(session.server_in_transaction().await, Ok(false)) {
+            state.timeout_unsure.store(false, Ordering::SeqCst);
+        }
         return Ok(());
     }
     if is_rollback(sql) {
@@ -3163,7 +3168,9 @@ async fn run_query(
         row_limit: cap as u64,
     };
     let outcome = session.execute(request, &sink).await;
-    if outcome.is_ok() && is_transaction_control(&sql) {
+    // Also on error: a COMMIT that fails (an aborted transaction, a deferred
+    // constraint) has still ended the transaction.
+    if is_transaction_control(&sql) {
         resync_tx_owner(state, session, owner).await;
     }
     if let Some(ms) = lifted {
@@ -4665,6 +4672,29 @@ mod tests {
         Ok(text)
     }
 
+    /// A COMMIT that fails has still ended the transaction: the owner is
+    /// cleared, so other tabs and notebooks are not refused afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*)"]
+    async fn a_failed_commit_clears_the_transaction_owner() {
+        let pw = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+        let mut session: Session = tuplenest_driver_postgres::PostgresDriver
+            .connect_concrete_with_password(live_config(), pw.as_deref())
+            .await
+            .unwrap()
+            .into();
+        let state = empty_state();
+        first_text(&mut session, "BEGIN").await.unwrap();
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        assert_eq!(state.tx_owner.lock().unwrap().as_deref(), Some("tab:a"));
+        assert!(first_text(&mut session, "SELECT (1 / 0)::text")
+            .await
+            .is_err());
+        assert!(first_text(&mut session, "COMMIT").await.is_err());
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        assert_eq!(*state.tx_owner.lock().unwrap(), None);
+    }
+
     /// "Run without timeout" against a real server: the server's own
     /// timeout stops a statement; lifted, the same statement runs; put back,
     /// the session has its timeout again — also after a failed transaction,
@@ -4728,6 +4758,36 @@ mod tests {
         assert!(ensure_timeout(&state, &mut session, "SELECT 1")
             .await
             .is_ok());
+        assert!(!state
+            .timeout_unsure
+            .load(std::sync::atomic::Ordering::SeqCst));
+
+        // Restored inside a healthy transaction, the SET would be undone by
+        // a ROLLBACK, so the session stays unsure until it is outside one.
+        state
+            .timeout_unsure
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        first_text(&mut session, "SET statement_timeout = 0")
+            .await
+            .unwrap();
+        first_text(&mut session, "BEGIN").await.unwrap();
+        assert!(ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .is_ok());
+        assert!(state
+            .timeout_unsure
+            .load(std::sync::atomic::Ordering::SeqCst));
+        first_text(&mut session, "ROLLBACK").await.unwrap();
+        assert!(ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .is_ok());
+        assert_eq!(
+            first_text(&mut session, "SHOW statement_timeout")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("200ms")
+        );
         assert!(!state
             .timeout_unsure
             .load(std::sync::atomic::Ordering::SeqCst));

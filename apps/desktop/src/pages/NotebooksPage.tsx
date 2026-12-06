@@ -174,6 +174,7 @@ export default function NotebooksPage(p: { ctx: PageContext }) {
         columns: r.columns,
         rows: rows.slice(0, NOTEBOOK_ROWS),
         truncated: r.truncated || rows.length > NOTEBOOK_ROWS,
+        cellsTruncated: r.cellsTruncated,
         rowsAffected: r.rowsAffected,
         ranAt,
       };
