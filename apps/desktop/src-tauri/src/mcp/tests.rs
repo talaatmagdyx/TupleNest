@@ -431,8 +431,9 @@ async fn the_listing_shows_no_secrets() {
     assert_eq!(c["environment"], "prod");
     assert_eq!(c["access"], "read_only");
     assert_eq!(c["engine"], "postgresql");
-    assert_eq!(c["host"], "p.internal");
+    assert!(c.get("host").is_none() && c.get("port").is_none(), "{c}");
     let text = list.to_string();
+    assert!(!text.contains("p.internal"), "no host: {text}");
     assert!(!text.contains("tn-secret"), "{text}");
     assert!(!text.contains("pw-p"), "{text}");
     assert!(!text.contains("ops"), "no user name: {text}");
@@ -1484,10 +1485,8 @@ async fn sqlite_tools_list_describe_query_and_explain() {
 
     let (out, _) = call(&mut s, "list_connections", json!({})).await;
     assert_eq!(out["connections"][0]["engine"], "sqlite");
-    assert!(out["connections"][0]["path"]
-        .as_str()
-        .unwrap()
-        .ends_with("app.db"));
+    assert_eq!(out["connections"][0]["file"], "app.db");
+    assert!(out["connections"][0].get("path").is_none());
     assert!(out["connections"][0].get("host").is_none());
 
     let (out, err) = call(&mut s, "list_schemas", json!({"connection": "lite"})).await;

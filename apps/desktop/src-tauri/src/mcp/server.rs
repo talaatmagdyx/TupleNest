@@ -528,7 +528,11 @@ impl McpServer {
                     "engine": "sqlite",
                     "environment": p.environment,
                     "access": access.as_str(),
-                    "path": p.database,
+                    // The file name only: the full path says where the
+                    // user keeps things, which the client does not need.
+                    "file": std::path::Path::new(&p.database)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned()),
                 }),
                 Engine::Postgres => json!({
                     "id": p.id,
@@ -536,8 +540,8 @@ impl McpServer {
                     "engine": "postgresql",
                     "environment": p.environment,
                     "access": access.as_str(),
-                    "host": p.host,
-                    "port": p.port,
+                    // No host or port: the client names a connection by id
+                    // or name and never needs the network address.
                     "database": p.database,
                 }),
             })

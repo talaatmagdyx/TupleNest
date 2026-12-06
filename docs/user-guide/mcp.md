@@ -73,7 +73,9 @@ way, and prefer *Read only*.
 
 The server offers these tools:
 
-- `list_connections`
+- `list_connections`: each visible connection's id, name, engine, environment
+  and access, plus the database name (PostgreSQL) or the file name (SQLite).
+  It does not give the host, port, user name or full file path.
 - `list_schemas`
 - `list_tables`
 - `describe_table`
