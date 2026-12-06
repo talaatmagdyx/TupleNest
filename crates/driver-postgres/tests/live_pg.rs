@@ -1602,7 +1602,7 @@ async fn large_cells_are_bounded_before_they_are_decoded() {
         "a 2 MB bytea must not be decoded: {shown:.80}"
     );
 
-    // Each cut or placeheld cell is counted, so nothing downstream takes the
+    // Each cut cell, or cell shown as a placeholder, is counted, so nothing downstream takes the
     // display text for the data; whole cells are not.
     let out = s
         .execute(

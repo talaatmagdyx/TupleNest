@@ -437,6 +437,8 @@ struct Ran {
     rows_affected: Option<u64>,
     rows_returned: u64,
     duration_ms: u64,
+    /// Values too large to return whole: their text is a cut preview.
+    cells_truncated: u64,
 }
 
 impl Ran {
@@ -741,6 +743,7 @@ impl McpServer {
                     rows: c.rows,
                     rows_affected: summary.rows_affected,
                     rows_returned: summary.rows_returned,
+                    cells_truncated: summary.cells_truncated,
                     duration_ms: summary.duration_ms,
                 })
             }
@@ -1018,6 +1021,9 @@ impl McpServer {
             "rows": ran.rows_json(),
             "rowCount": ran.rows.len(),
             "truncated": ran.truncated,
+            // A cut value's text is a preview, not the data: say so, so a
+            // client does not reason from it or write it back.
+            "cellsTruncated": ran.cells_truncated,
             "rowsAffected": ran.rows_affected,
             "elapsedMs": ran.duration_ms,
         })))

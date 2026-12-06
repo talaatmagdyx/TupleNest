@@ -1023,41 +1023,127 @@ mod tests {
         assert_eq!(file_name_only("orders.sql"), "orders.sql.dump");
     }
 
-    /// The real tools, when this machine has them and a local server: a
-    /// dump of the test database, restored into a scratch one. Ignored by
-    /// default, like the driver's live suite.
+    /// The real tools against a real server, through the app's own argument
+    /// and environment builders: a database with a schema, table, index,
+    /// constraints, view, sequence and awkward values is dumped, restored
+    /// into a scratch database, and the two compared. The server comes from
+    /// the live-test settings (`TUPLENEST_TEST_PG_*`). Ignored by default,
+    /// like the driver's live suite; skipped when pg_dump is not installed.
     #[test]
-    #[ignore]
+    #[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*) and pg_dump"]
     fn live_dump_and_restore_round_trip() {
         let dirs = search_dirs(None, std::env::var_os("PATH").as_deref());
-        let (Some(dump), Some(restore)) =
-            (find_tool("pg_dump", &dirs), find_tool("pg_restore", &dirs))
-        else {
+        let (Some(dump), Some(restore), Some(psql)) = (
+            find_tool("pg_dump", &dirs),
+            find_tool("pg_restore", &dirs),
+            find_tool("psql", &dirs),
+        ) else {
+            eprintln!("pg_dump, pg_restore or psql not found: skipped");
             return;
         };
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
         let mut p = profile();
-        p.host = std::env::var("TUPLENEST_TEST_PG_HOST").unwrap_or_else(|_| "localhost".into());
-        p.port = 5432;
+        p.host = env("TUPLENEST_TEST_PG_HOST", "localhost");
+        p.port = env("TUPLENEST_TEST_PG_PORT", "5432").parse().unwrap();
         p.username = std::env::var("TUPLENEST_TEST_PG_USER")
             .or_else(|_| std::env::var("USER"))
             .unwrap();
-        p.database = "postgres".into();
         p.tls_mode = "disabled".into();
-        let t = Target::of(&p).unwrap();
+        // The test's own password, for the child processes only.
+        let password = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+        let admin_db = env("TUPLENEST_TEST_PG_DB", "postgres");
+        let tag = std::process::id();
+        let (src, dst) = (format!("tn_bk_src_{tag}"), format!("tn_bk_dst_{tag}"));
+
+        let run = |db: &str, sql: &str| -> Result<String, String> {
+            let out = std::process::Command::new(&psql)
+                .args(["-X", "-At", "-v", "ON_ERROR_STOP=1", "-h", &p.host, "-p"])
+                .arg(p.port.to_string())
+                .args(["-U", &p.username, "-d", db, "-c", sql])
+                .envs(password.iter().map(|pw| ("PGPASSWORD", pw)))
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+            } else {
+                Err(format!("{sql}: {}", String::from_utf8_lossy(&out.stderr)))
+            }
+        };
+        let sql = |db: &str, q: &str| run(db, q).unwrap();
+        struct Cleanup<'a>(
+            &'a dyn Fn(&str, &str) -> Result<String, String>,
+            String,
+            [String; 2],
+        );
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                for db in &self.2 {
+                    let _ = (self.0)(&self.1, &format!("DROP DATABASE IF EXISTS {db}"));
+                }
+            }
+        }
+        let _cleanup = Cleanup(&run, admin_db.clone(), [src.clone(), dst.clone()]);
+        sql(&admin_db, &format!("CREATE DATABASE {src}"));
+        sql(&admin_db, &format!("CREATE DATABASE {dst}"));
+        sql(
+            &src,
+            "CREATE SCHEMA shop;
+             CREATE TABLE shop.orders (
+               id bigserial PRIMARY KEY,
+               ref text NOT NULL UNIQUE,
+               qty int NOT NULL CHECK (qty > 0),
+               doc jsonb,
+               blob bytea,
+               note text);
+             CREATE INDEX orders_qty ON shop.orders (qty) WHERE qty > 10;
+             CREATE VIEW shop.big AS SELECT id, ref FROM shop.orders WHERE qty > 10;
+             INSERT INTO shop.orders (ref, qty, doc, blob, note)
+             SELECT 'r' || g, g, jsonb_build_object('g', g, 'tags', jsonb_build_array('a', 'é')),
+                    decode(md5(g::text), 'hex'),
+                    CASE WHEN g % 7 = 0 THEN NULL ELSE 'line1' || chr(10) || 'ünï ''q''' END
+             FROM generate_series(1, 500) g;",
+        );
+        let fingerprint = |db: &str| {
+            sql(
+                db,
+                "SELECT (SELECT md5(string_agg(o::text, '|' ORDER BY id)) FROM shop.orders o)
+                     || ' ' || (SELECT count(*) FROM shop.big)
+                     || ' ' || (SELECT last_value FROM shop.orders_id_seq)
+                     || ' ' || (SELECT string_agg(pg_get_constraintdef(oid), ';' ORDER BY conname)
+                                FROM pg_constraint WHERE conrelid = 'shop.orders'::regclass)
+                     || ' ' || (SELECT string_agg(indexdef, ';' ORDER BY indexname)
+                                FROM pg_indexes WHERE schemaname = 'shop')
+                     || ' ' || pg_get_viewdef('shop.big'::regclass)",
+            )
+        };
+
         let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("postgres.dump");
+        let out = dir.path().join("src.dump");
+        p.database = src.clone();
+        let t = Target::of(&p).unwrap();
+        let mut child_env = t.env();
+        if let Some(pw) = &password {
+            child_env.push(("PGPASSWORD", OsString::from(pw)));
+        }
         let status = std::process::Command::new(&dump)
             .args(t.dump_args(&out))
-            .envs(t.env())
+            .envs(child_env.clone())
             .status()
             .unwrap();
         assert!(status.success());
         assert!(std::fs::metadata(&out).unwrap().len() > 0);
-        let list = std::process::Command::new(&restore)
-            .arg("--list")
-            .arg(&out)
-            .output()
+
+        p.database = dst.clone();
+        let t = Target::of(&p).unwrap();
+        let status = std::process::Command::new(&restore)
+            .args(t.restore_args(&out))
+            .envs(child_env)
+            .status()
             .unwrap();
-        assert!(list.status.success());
+        assert!(status.success());
+
+        let (a, b) = (fingerprint(&src), fingerprint(&dst));
+        assert!(a.contains(" 490 500 "), "{a}");
+        assert_eq!(a, b, "restored data or schema differs");
     }
 }

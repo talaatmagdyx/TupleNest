@@ -1332,6 +1332,29 @@ async fn live_read_only_reads_and_refuses_writes() {
     .await;
     assert!(!err, "{out}");
     assert_eq!(out["rows"], json!([[42, "a"]]));
+    assert_eq!(out["cellsTruncated"], 0);
+
+    // Text over the cell cap is past the byte cap too: the row is left out
+    // and the result says it is truncated.
+    let (out, err) = call(
+        &mut s,
+        "run_query",
+        json!({"connection": "ro", "sql": "select repeat('x', 2000000) as big"}),
+    )
+    .await;
+    assert!(!err, "{out}");
+    assert_eq!(out["truncated"], true);
+    assert_eq!(out["rows"], json!([]));
+    // A large BYTEA comes back as a cut preview, and says so.
+    let (out, err) = call(
+        &mut s,
+        "run_query",
+        json!({"connection": "ro", "sql": "select decode(repeat('ab', 2000000), 'hex') as big"}),
+    )
+    .await;
+    assert!(!err, "{}", &out.to_string()[..200]);
+    assert_eq!(out["cellsTruncated"], 1);
+    assert_eq!(out["rowCount"], 1);
 
     let (out, err) = call(
         &mut s,

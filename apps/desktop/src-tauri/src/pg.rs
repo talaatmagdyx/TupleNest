@@ -4672,6 +4672,91 @@ mod tests {
         Ok(text)
     }
 
+    /// Savepoints and AND CHAIN: the owner follows the server's own state,
+    /// and a timeout restored inside the transaction stays unconfirmed until
+    /// nothing can undo it — ROLLBACK TO SAVEPOINT undoes the SET, COMMIT AND
+    /// CHAIN keeps a transaction open.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires live PostgreSQL (TUPLENEST_TEST_PG_*)"]
+    async fn savepoints_and_chained_transactions_keep_owner_and_timeout_honest() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let pw = std::env::var("TUPLENEST_TEST_PG_PASSWORD").ok();
+        let mut cfg = live_config();
+        cfg.default_statement_timeout_ms = 200;
+        let mut session: Session = tuplenest_driver_postgres::PostgresDriver
+            .connect_concrete_with_password(cfg, pw.as_deref())
+            .await
+            .unwrap()
+            .into();
+        let state = empty_state();
+        *state.session_timeout.lock().unwrap() = SessionTimeout {
+            ms: 200,
+            ..Default::default()
+        };
+        async fn show(s: &mut Session) -> Option<String> {
+            first_text(s, "SHOW statement_timeout").await.unwrap()
+        }
+
+        // Owner across AND CHAIN.
+        first_text(&mut session, "BEGIN").await.unwrap();
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        for sql in ["COMMIT AND CHAIN", "ROLLBACK AND CHAIN"] {
+            assert!(is_transaction_control(sql), "{sql}");
+            first_text(&mut session, sql).await.unwrap();
+            resync_tx_owner(&state, &session, Some("tab:a")).await;
+            assert_eq!(
+                state.tx_owner.lock().unwrap().as_deref(),
+                Some("tab:a"),
+                "{sql}"
+            );
+        }
+        first_text(&mut session, "ROLLBACK").await.unwrap();
+        resync_tx_owner(&state, &session, Some("tab:a")).await;
+        assert_eq!(*state.tx_owner.lock().unwrap(), None);
+
+        // Timeout lost, then restored inside a savepoint.
+        state.timeout_unsure.store(true, SeqCst);
+        first_text(&mut session, "SET statement_timeout = 0")
+            .await
+            .unwrap();
+        first_text(&mut session, "BEGIN").await.unwrap();
+        first_text(&mut session, "SAVEPOINT s").await.unwrap();
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert_eq!(show(&mut session).await.as_deref(), Some("200ms"));
+        assert!(state.timeout_unsure.load(SeqCst));
+        first_text(&mut session, "ROLLBACK TO SAVEPOINT s")
+            .await
+            .unwrap();
+        // The SET is undone, and the session knew it might be.
+        assert_eq!(show(&mut session).await.as_deref(), Some("0"));
+        assert!(state.timeout_unsure.load(SeqCst));
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert_eq!(show(&mut session).await.as_deref(), Some("200ms"));
+        first_text(&mut session, "COMMIT AND CHAIN").await.unwrap();
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert!(state.timeout_unsure.load(SeqCst), "still in a transaction");
+        first_text(&mut session, "COMMIT").await.unwrap();
+        ensure_timeout(&state, &mut session, "SELECT 1")
+            .await
+            .unwrap();
+        assert!(!state.timeout_unsure.load(SeqCst));
+        assert_eq!(show(&mut session).await.as_deref(), Some("200ms"));
+        // And it really stops a long statement.
+        let e = first_text(&mut session, "SELECT pg_sleep(0.5)::text")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.category,
+            tuplenest_driver_api::ErrorCategory::StatementTimeout
+        );
+    }
+
     /// A COMMIT that fails has still ended the transaction: the owner is
     /// cleared, so other tabs and notebooks are not refused afterwards.
     #[tokio::test(flavor = "multi_thread")]
@@ -5274,6 +5359,40 @@ mod tests {
         approve(&state, del, &none, false, Some("prod"));
         forget_session_context(&state);
         assert!(state.approvals.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_confirmation_is_used_once_even_by_concurrent_requests() {
+        let state = std::sync::Arc::new(empty_state());
+        *state.connected_env.lock().unwrap() = Some("prod".into());
+        let del = "delete from orders where id = 1";
+        let none = params_key(&None);
+        for _ in 0..50 {
+            let t = approve(&state, del, &none, false, Some("prod"));
+            let ok = std::thread::scope(|s| {
+                let runs: Vec<_> = (0..8)
+                    .map(|_| {
+                        let (state, t, none) = (&state, &t, &none);
+                        s.spawn(move || check_confirmed(state, del, none, false, Some(t)).is_ok())
+                    })
+                    .collect();
+                runs.into_iter()
+                    .filter_map(|r| r.join().unwrap().then_some(()))
+                    .count()
+            });
+            assert_eq!(ok, 1);
+        }
+        // A wrong use burns it too: it cannot be retried for the right SQL.
+        let t = approve(&state, del, &none, false, Some("prod"));
+        assert!(check_confirmed(
+            &state,
+            "delete from orders where id = 2",
+            &none,
+            false,
+            Some(&t)
+        )
+        .is_err());
+        assert!(check_confirmed(&state, del, &none, false, Some(&t)).is_err());
     }
 
     #[test]
