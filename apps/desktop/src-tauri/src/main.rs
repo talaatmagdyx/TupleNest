@@ -937,6 +937,22 @@ fn main() {
         });
 }
 
+/// JSON that nests serde_json's reserved RawValue key `layers` deep
+/// (RUSTSEC-2026-0650). Before serde_json 1.0.157, parsing it into a `Value`
+/// skipped the depth limit and overflowed the stack, which aborts the whole
+/// process; about 15 layers (6 KB) were enough on a 2 MB thread.
+#[cfg(test)]
+pub(crate) fn nested_raw_value_json(layers: usize) -> String {
+    let mut nested = "1".to_string();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
 #[cfg(test)]
 mod limit_tests {
     use super::{list_limit, off_runtime, LIST_LIMIT_MAX};

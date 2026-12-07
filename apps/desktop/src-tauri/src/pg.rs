@@ -732,6 +732,23 @@ pub(crate) fn persisted_error(e: &DriverError) -> String {
 }
 
 #[cfg(test)]
+mod hostile_json_tests {
+    use super::*;
+
+    /// A stored row holds JSON cells exactly as the server sent them, so a
+    /// json/jsonb value written by anyone with access to the database reaches
+    /// the grid filter, copy and export, which re-read rows as `Value`s.
+    /// Before serde_json 1.0.157 this row aborted the app (RUSTSEC-2026-0650).
+    #[test]
+    fn a_hostile_json_cell_is_not_matched_and_does_not_crash_the_filter() {
+        let row = format!("[1, {}]", crate::nested_raw_value_json(100));
+        assert!(row.len() < 1_000_000, "{}", row.len());
+        assert!(!row_matches(&row, "1"));
+        assert!(row_matches(r#"[1, {"a": 2}]"#, "1"));
+    }
+}
+
+#[cfg(test)]
 mod persisted_error_tests {
     use super::*;
     use tuplenest_driver_api::ErrorCategory;

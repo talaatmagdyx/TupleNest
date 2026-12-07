@@ -10,6 +10,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 Moves safety checks into the app's core, binds transactions and admin
 actions to where they were started, and makes partial results say so.
 
+### Security
+
+- **serde_json 1.0.157** ([RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650), [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649)). A small, specially built JSON value could crash TupleNest: a json/jsonb value in a database when you filtered, copied or exported its rows, a message from an MCP client, or a shared profiles file. TupleNest never builds the other advisory's affected `RawValue` from a parsed map; it is updated anyway.
+
 ### Changed
 
 - **Confirmations are enforced by the app's core.** A write on prod or staging that needs your OK is refused unless the window asked you first and you said yes; the approval is single-use and expires after two minutes.
