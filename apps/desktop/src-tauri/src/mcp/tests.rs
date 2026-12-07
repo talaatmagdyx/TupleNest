@@ -294,6 +294,11 @@ async fn malformed_and_unknown_messages_get_json_rpc_errors() {
     c.send("{not json").await;
     assert_eq!(c.recv().await["error"]["code"], -32700);
 
+    // Any MCP client can send this line; before serde_json 1.0.157 it
+    // overflowed the stack and aborted the server (RUSTSEC-2026-0650).
+    c.send(&crate::nested_raw_value_json(100)).await;
+    assert_eq!(c.recv().await["error"]["code"], -32700);
+
     c.send(r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#)
         .await;
     assert_eq!(c.recv().await["error"]["code"], -32600);
@@ -1333,6 +1338,21 @@ async fn live_read_only_reads_and_refuses_writes() {
     assert!(!err, "{out}");
     assert_eq!(out["rows"], json!([[42, "a"]]));
     assert_eq!(out["cellsTruncated"], 0);
+
+    // A jsonb value anyone with write access could have stored, read back
+    // through the real driver. Before serde_json 1.0.157 re-reading the rows
+    // aborted the process (RUSTSEC-2026-0650); now the call answers.
+    let (out, err) = call(
+        &mut s,
+        "run_query",
+        json!({"connection": "ro", "sql": "select $1::jsonb as j",
+               "params": [crate::nested_raw_value_json(100)]}),
+    )
+    .await;
+    assert!(!err, "{out}");
+    // Returned as the stored text: not rewritten, not dropped.
+    let cell = out["rows"][0][0].as_str().expect("the jsonb text");
+    assert!(cell.starts_with(r#"{"$serde_json::private::RawValue": "[[["#));
 
     // Text over the cell cap is past the byte cap too: the row is left out
     // and the result says it is truncated.

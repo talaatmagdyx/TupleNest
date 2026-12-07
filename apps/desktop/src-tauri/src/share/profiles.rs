@@ -490,6 +490,11 @@ mod tests {
         assert!(err(&ok.replace("\"profiles\",", "\"backup\",")).contains("not a TupleNest"));
         assert!(err("not json").contains("not JSON"));
         assert!(err("[1,2]").contains("not a TupleNest"));
+        // A shared file is untrusted; this one aborted the app before
+        // serde_json 1.0.157 (RUSTSEC-2026-0650), well under the size cap.
+        let hostile = crate::nested_raw_value_json(100);
+        assert!((hostile.len() as u64) < MAX_FILE_BYTES);
+        assert!(err(&hostile).contains("not JSON"));
         // A secret ref in a file is refused, not quietly dropped.
         assert!(
             err(&ok.replace("\"name\":", "\"secretRef\": \"tn-secret-x\",\n \"name\":"))
